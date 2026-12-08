@@ -13,6 +13,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import '../render/palette.dart';
 import '../render/scene_layout.dart';
+import '../render/thermal_enhance.dart';
 import '../t2s/camera_catalog.dart';
 import '../t2s/flat_field.dart';
 import '../t2s/shutter_correction.dart';
@@ -167,6 +168,23 @@ class ProbeController extends ChangeNotifier {
   /// Flip the thermal image horizontally (after rotation).
   bool mirror = false;
 
+  /// GPU scalar-domain upscaling & RCAS sharpening (V1).
+  bool enhanceEnabled = kDefaultEnhanceEnabled;
+  double enhanceStrength = kDefaultEnhanceStrength;
+
+  /// Plateau Histogram Equalization to compress cold-sky dynamic range.
+  bool plateauHe = kDefaultPlateauHeEnabled;
+
+  /// Asset path of the compiled thermal upscaling fragment shader.
+  static const String enhanceShaderAsset = 'shaders/thermal_upscale.frag';
+
+  ui.FragmentProgram? enhanceProgram;
+  ui.Image? scalarImage;
+  ui.Image? paletteLutImage;
+  final PlateauEqualizer _plateau = PlateauEqualizer();
+  Float32List? _lastToneCurve;
+  bool _enhancerInitStarted = false;
+
   /// Hottest/coldest marker positions in sensor pixels, smoothed so they
   /// glide instead of jumping across evenly warm areas.
   (double, double)? hotMarker;
@@ -305,12 +323,34 @@ class ProbeController extends ChangeNotifier {
     mirror = prefs.getBool('mirror') ?? false;
     viewTurns = prefs.getInt('viewTurns') ?? 0;
     flatFieldEnabled = prefs.getBool('flatFieldEnabled') ?? true;
+    final ThermalEnhanceConfig enhance = ThermalEnhanceConfig.fromPrefs(prefs);
+    enhanceEnabled = enhance.enhanceEnabled;
+    enhanceStrength = enhance.enhanceStrength;
+    plateauHe = enhance.plateauHe;
     final String? paletteName = prefs.getString('palette');
     palette = Palette.all.firstWhere(
       (Palette p) => p.name == paletteName,
       orElse: () => Palette.iron,
     );
+    unawaited(_initEnhancer());
     notifyListeners();
+  }
+
+  Future<void> _initEnhancer() async {
+    if (_enhancerInitStarted) return;
+    _enhancerInitStarted = true;
+    try {
+      final ui.FragmentProgram program = await ui.FragmentProgram.fromAsset(
+        enhanceShaderAsset,
+      );
+      enhanceProgram = program;
+      paletteLutImage = await palette.loadLutImage();
+      log('Loaded GPU enhance shader');
+      _reRenderCurrent();
+      notifyListeners();
+    } catch (e) {
+      debugPrint('[probe] GPU enhance shader unavailable, using fallback: $e');
+    }
   }
 
   /// Display settings shared with the web remote.
@@ -393,6 +433,16 @@ class ProbeController extends ChangeNotifier {
         if (value is! bool) return;
         mirror = value;
         await prefs.setBool('mirror', value);
+      case 'enhanceEnabled':
+        if (value is bool) await setEnhanceEnabled(value);
+        return;
+      case 'enhanceStrength':
+        final double? v = asDouble();
+        if (v != null) await setEnhanceStrength(v);
+        return;
+      case 'plateauHe':
+        if (value is bool) await setPlateauHe(value);
+        return;
       default:
         return;
     }
@@ -413,6 +463,57 @@ class ProbeController extends ChangeNotifier {
     notifyListeners();
     final SharedPreferences prefs = await SharedPreferences.getInstance();
     await prefs.setDouble('minSpan', value);
+  }
+
+  Future<void> setEnhanceEnabled(bool value) async {
+    enhanceEnabled = value;
+    _reRenderCurrent();
+    notifyListeners();
+    final SharedPreferences prefs = await SharedPreferences.getInstance();
+    await prefs.setBool(ThermalEnhanceConfig.keyEnhanceEnabled, value);
+  }
+
+  Future<void> setEnhanceStrength(double value, {bool persist = true}) async {
+    enhanceStrength = value.clamp(0.0, 1.0);
+    notifyListeners();
+    if (!persist) return;
+    final SharedPreferences prefs = await SharedPreferences.getInstance();
+    await prefs.setDouble(
+      ThermalEnhanceConfig.keyEnhanceStrength,
+      enhanceStrength,
+    );
+  }
+
+  Future<void> setPlateauHe(bool value) async {
+    plateauHe = value;
+    _plateau.reset();
+    _lastToneCurve = null;
+    _reRenderCurrent();
+    notifyListeners();
+    final SharedPreferences prefs = await SharedPreferences.getInstance();
+    await prefs.setBool(ThermalEnhanceConfig.keyPlateauHe, value);
+  }
+
+  void _reRenderCurrent() {
+    final T2sFrame? f = frame;
+    final Uint16List? counts = processedCounts;
+    final TemperatureTable? t = table;
+    final FrameStats? s = stats;
+    if (f == null || counts == null || t == null || s == null) return;
+    final bool showTemp =
+        displaySource == DisplaySource.temperature && !s.centerTemp.isNaN;
+    final Uint16List shown =
+        displaySource == DisplaySource.rawCounts ? f.counts : counts;
+    _render(
+      shown,
+      f.width,
+      f.height,
+      t,
+      showTemp,
+      scaleLow,
+      scaleHigh,
+      toneCurve: plateauHe && !fixedScale ? _lastToneCurve : null,
+    );
   }
 
   // ---------------------------------------------------------------------
@@ -640,7 +741,12 @@ class ProbeController extends ChangeNotifier {
     processedCounts = null;
     table = null;
     stats = null;
+    image?.dispose();
     image = null;
+    scalarImage?.dispose();
+    scalarImage = null;
+    _plateau.reset();
+    _lastToneCurve = null;
     correction = null;
     framesReceived = 0;
     undecodableFrames = 0;
@@ -902,9 +1008,19 @@ class ProbeController extends ChangeNotifier {
 
   Future<void> setPalette(Palette p) async {
     palette = p;
+    paletteLutImage = p.lutImage;
     notifyListeners();
     final SharedPreferences prefs = await SharedPreferences.getInstance();
     await prefs.setString('palette', p.name);
+    try {
+      final ui.Image lut = await p.loadLutImage();
+      if (palette == p) {
+        paletteLutImage = lut;
+        notifyListeners();
+      }
+    } catch (e) {
+      debugPrint('[probe] Palette LUT load failed: $e');
+    }
   }
 
   Future<void> rotate() async {
@@ -1205,9 +1321,12 @@ class ProbeController extends ChangeNotifier {
     final double mean = sum / n;
     final double std = math.sqrt(math.max(0, sumSq / n - mean * mean));
 
-    // Robust display range: 0.5 % / 99.5 % percentiles of the counts.
-    final int lowCount = _percentile(histogram, n, 0.005);
-    final int highCount = _percentile(histogram, n, 0.995);
+    // Robust display range: 0.5% / 99.5% in linear mode; 0.1% / 99.9% when
+    // Plateau HE is enabled so small hot wildlife targets are not clipped
+    // while large cold-sky regions are compressed by the plateau curve.
+    final bool usePlateau = plateauHe && !fixedScale;
+    final int lowCount = _percentile(histogram, n, usePlateau ? 0.001 : 0.005);
+    final int highCount = _percentile(histogram, n, usePlateau ? 0.999 : 0.995);
 
     final (int, int) center = (f.width ~/ 2, f.height ~/ 2);
     final int centerCount = _spotCount(counts, f.width, f.height, center);
@@ -1222,6 +1341,7 @@ class ProbeController extends ChangeNotifier {
     double low = t.lookup(lowCount);
     double high = t.lookup(highCount);
     if (low > high) (low, high) = (high, low);
+    final double rawSpan = high - low;
     if (fixedScale && fixedMax > fixedMin) {
       low = fixedMin;
       high = fixedMax;
@@ -1233,6 +1353,31 @@ class ProbeController extends ChangeNotifier {
     scaleLow = low;
     scaleHigh = high;
     _trackExtremes(counts, f.width, t, maxI, minI);
+
+    Float32List? toneCurve;
+    if (usePlateau) {
+      if (showTemp) {
+        toneCurve = _plateau.updateFromTemperatureHistogram(
+          countHistogram: histogram,
+          table: t,
+          loTemp: low,
+          hiTemp: high,
+          rawSpan: rawSpan,
+          minSpan: minSpan,
+        );
+      } else {
+        final Uint16List shownForCurve =
+            displaySource == DisplaySource.rawCounts ? f.counts : counts;
+        toneCurve = _plateau.updateFromCounts(
+          counts: shownForCurve,
+          loCount: lowCount,
+          hiCount: highCount,
+        );
+      }
+      _lastToneCurve = toneCurve;
+    } else {
+      _lastToneCurve = null;
+    }
 
     stats = FrameStats(
       minCount: minC,
@@ -1282,7 +1427,16 @@ class ProbeController extends ChangeNotifier {
     final Uint16List shown = displaySource == DisplaySource.rawCounts
         ? f.counts
         : counts;
-    _render(shown, f.width, f.height, t, showTemp, low, high);
+    _render(
+      shown,
+      f.width,
+      f.height,
+      t,
+      showTemp,
+      low,
+      high,
+      toneCurve: toneCurve,
+    );
   }
 
   /// Moves the hottest/coldest markers: a new extreme only takes over when
@@ -1350,54 +1504,95 @@ class ProbeController extends ChangeNotifier {
     TemperatureTable t,
     bool byTemperature,
     double lo,
-    double hi,
-  ) {
+    double hi, {
+    Float32List? toneCurve,
+  }) {
     if (_rendering) return;
     final Uint32List colors = palette.rgba;
     final Uint32List pixels = Uint32List(w * h);
+    final bool buildScalar = enhanceEnabled && enhanceProgram != null;
+    final Uint32List? scalarPixels = buildScalar ? Uint32List(w * h) : null;
     if (byTemperature) {
       final double span = math.max(hi - lo, 0.5);
-      // Colour per count, then per pixel.
+      // Colour and 16-bit packed scalar per count, then per pixel.
       final Uint32List lut = Uint32List(kTableSize);
+      final Uint32List? scalarLut = buildScalar ? Uint32List(kTableSize) : null;
       for (int c = 0; c < kTableSize; c++) {
         final double temp = t.values[c];
-        lut[c] = temp.isNaN
-            ? 0xFF000000
-            : colors[(((temp - lo) / span) * 255).round().clamp(0, 255)];
+        if (temp.isNaN) {
+          lut[c] = 0xFF000000;
+          if (scalarLut != null) scalarLut[c] = packScalar16(null);
+        } else {
+          double norm = ((temp - lo) / span).clamp(0.0, 1.0);
+          if (toneCurve != null) {
+            norm = PlateauEqualizer.evaluateCurve(toneCurve, norm);
+          }
+          lut[c] = colors[(norm * 255.0).round().clamp(0, 255)];
+          if (scalarLut != null) scalarLut[c] = packScalar16(norm);
+        }
       }
       for (int i = 0; i < w * h; i++) {
-        pixels[i] = lut[counts[i].clamp(0, kTableSize - 1)];
+        final int idx = counts[i].clamp(0, kTableSize - 1);
+        pixels[i] = lut[idx];
+        if (scalarPixels != null) scalarPixels[i] = scalarLut![idx];
       }
     } else {
       // Plain counts, auto-ranged over this frame.
-      int lo = 1 << 30;
-      int hi = -1;
+      int loC = 1 << 30;
+      int hiC = -1;
       for (final int v in counts) {
-        lo = math.min(lo, v);
-        hi = math.max(hi, v);
+        loC = math.min(loC, v);
+        hiC = math.max(hiC, v);
       }
-      final double span = math.max(1, hi - lo).toDouble();
+      final double span = math.max(1, hiC - loC).toDouble();
       for (int i = 0; i < w * h; i++) {
-        pixels[i] = colors[(((counts[i] - lo) / span) * 255).round().clamp(
-          0,
-          255,
-        )];
+        double norm = ((counts[i] - loC) / span).clamp(0.0, 1.0);
+        if (toneCurve != null) {
+          norm = PlateauEqualizer.evaluateCurve(toneCurve, norm);
+        }
+        pixels[i] = colors[(norm * 255.0).round().clamp(0, 255)];
+        if (scalarPixels != null) scalarPixels[i] = packScalar16(norm);
       }
     }
     _rendering = true;
+    ui.Image? nextRgba;
+    ui.Image? nextScalar;
+    int pending = scalarPixels != null ? 2 : 1;
+
+    void finishOne() {
+      pending--;
+      if (pending > 0) return;
+      image?.dispose();
+      image = nextRgba;
+      scalarImage?.dispose();
+      scalarImage = nextScalar;
+      _rendering = false;
+      frameTick.value++;
+      notifyListeners();
+    }
+
     ui.decodeImageFromPixels(
       pixels.buffer.asUint8List(),
       w,
       h,
       ui.PixelFormat.rgba8888,
       (ui.Image img) {
-        image?.dispose();
-        image = img;
-        _rendering = false;
-        frameTick.value++;
-        notifyListeners();
+        nextRgba = img;
+        finishOne();
       },
     );
+    if (scalarPixels != null) {
+      ui.decodeImageFromPixels(
+        scalarPixels.buffer.asUint8List(),
+        w,
+        h,
+        ui.PixelFormat.rgba8888,
+        (ui.Image img) {
+          nextScalar = img;
+          finishOne();
+        },
+      );
+    }
   }
 
   // ---------------------------------------------------------------------
@@ -1528,6 +1723,9 @@ class ProbeController extends ChangeNotifier {
     _deviceEventsSub?.cancel();
     _streamErrorSub?.cancel();
     image?.dispose();
+    image = null;
+    scalarImage?.dispose();
+    scalarImage = null;
     unawaited(disconnect(keepLog: true));
     super.dispose();
   }

@@ -120,6 +120,58 @@ class EditPanel extends StatelessWidget {
             ],
           ),
           _Section(
+            title: 'Enhance',
+            children: <Widget>[
+              _Toggle(
+                icon: Icons.auto_fix_high,
+                label: 'Super-res',
+                on: c.enhanceEnabled,
+                onTap: () => c.setEnhanceEnabled(!c.enhanceEnabled),
+              ),
+              _Toggle(
+                icon: Icons.filter_hdr,
+                label: 'Anti-sky',
+                on: c.plateauHe,
+                onTap: () => c.setPlateauHe(!c.plateauHe),
+              ),
+            ],
+          ),
+          if (c.enhanceEnabled)
+            Padding(
+              padding: const EdgeInsets.only(top: 6),
+              child: Row(
+                children: <Widget>[
+                  Text(
+                    'Sharpness ${(c.enhanceStrength * 100).round()}%',
+                    style: const TextStyle(fontSize: 12, color: Colors.white70),
+                  ),
+                  Expanded(
+                    child: SliderTheme(
+                      data: SliderTheme.of(context).copyWith(
+                        trackHeight: 3,
+                        thumbShape: const RoundSliderThumbShape(
+                          enabledThumbRadius: 7,
+                        ),
+                        overlayShape: const RoundSliderOverlayShape(
+                          overlayRadius: 14,
+                        ),
+                      ),
+                      child: Slider(
+                        value: c.enhanceStrength.clamp(0.0, 1.0),
+                        min: 0.0,
+                        max: 1.0,
+                        divisions: 20,
+                        activeColor: _gold,
+                        onChanged: (double v) =>
+                            c.setEnhanceStrength(v, persist: false),
+                        onChangeEnd: (double v) => c.setEnhanceStrength(v),
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          _Section(
             title: 'View',
             children: <Widget>[
               _Toggle(

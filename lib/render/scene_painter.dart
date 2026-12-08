@@ -79,6 +79,11 @@ class SceneData {
     this.labelOutline = 1,
     this.mirror = false,
     this.overlay,
+    this.scalarImage,
+    this.paletteImage,
+    this.enhanceProgram,
+    this.enhanceEnabled = false,
+    this.enhanceStrength = 0.5,
   });
 
   final ui.Image image;
@@ -109,7 +114,34 @@ class SceneData {
   /// Phone camera layer, null when the overlay is off.
   final OverlayLayer? overlay;
 
-  SceneData withImage(ui.Image other, {OverlayLayer? overlay}) => SceneData(
+  /// 16-bit packed scalar texture (R=hi, G=lo, B=valid) for GPU upscaling.
+  final ui.Image? scalarImage;
+
+  /// 256x1 RGBA8888 palette LUT texture for GPU colour lookup.
+  final ui.Image? paletteImage;
+
+  /// Compiled thermal upscaling & RCAS fragment program, null before load.
+  final ui.FragmentProgram? enhanceProgram;
+
+  /// Whether GPU scalar-domain enhancement is enabled.
+  final bool enhanceEnabled;
+
+  /// RCAS sharpening strength in `0.0 .. 1.0`.
+  final double enhanceStrength;
+
+  /// True when all GPU shader resources are ready and enhancement is active.
+  bool get usesEnhanceShader =>
+      enhanceEnabled &&
+      enhanceProgram != null &&
+      scalarImage != null &&
+      paletteImage != null;
+
+  SceneData withImage(
+    ui.Image other, {
+    OverlayLayer? overlay,
+    ui.Image? scalarImage,
+    ui.Image? paletteImage,
+  }) => SceneData(
     image: other,
     sensorWidth: sensorWidth,
     sensorHeight: sensorHeight,
@@ -125,6 +157,11 @@ class SceneData {
     labelOutline: labelOutline,
     mirror: mirror,
     overlay: overlay ?? this.overlay,
+    scalarImage: scalarImage ?? this.scalarImage,
+    paletteImage: paletteImage ?? this.paletteImage,
+    enhanceProgram: enhanceProgram,
+    enhanceEnabled: enhanceEnabled,
+    enhanceStrength: enhanceStrength,
   );
 
   /// Aspect ratio (width / height) of the rotated image.
@@ -231,6 +268,29 @@ void _paintImage(
   SceneData data, {
   double opacity = 1,
 }) {
+  if (data.usesEnhanceShader) {
+    final ui.Image scalar = data.scalarImage!;
+    final ui.Image pal = data.paletteImage!;
+    final ui.FragmentShader shader = data.enhanceProgram!.fragmentShader();
+    try {
+      shader
+        ..setFloat(0, size.width)
+        ..setFloat(1, size.height)
+        ..setFloat(2, scalar.width.toDouble())
+        ..setFloat(3, scalar.height.toDouble())
+        ..setFloat(4, (data.quarterTurns % 4).toDouble())
+        ..setFloat(5, data.mirror ? 1.0 : 0.0)
+        ..setFloat(6, data.enhanceStrength.clamp(0.0, 1.0))
+        ..setFloat(7, opacity.clamp(0.0, 1.0))
+        ..setImageSampler(0, scalar, filterQuality: FilterQuality.none)
+        ..setImageSampler(1, pal, filterQuality: FilterQuality.low);
+      canvas.drawRect(Offset.zero & size, Paint()..shader = shader);
+    } finally {
+      shader.dispose();
+    }
+    return;
+  }
+
   final ui.Image img = data.image;
   canvas.save();
   canvas.translate(size.width / 2, size.height / 2);
@@ -556,6 +616,8 @@ class ScenePainter extends CustomPainter {
 /// is replaced (and disposed) by the next camera frame while this runs.
 Future<ui.Image> renderScene(SceneData data, Size size) async {
   final ui.Image own = data.image.clone();
+  final ui.Image? ownScalar = data.scalarImage?.clone();
+  final ui.Image? ownPalette = data.paletteImage?.clone();
   final OverlayLayer? o = data.overlay;
   final ui.Image? ownOverlay = o?.image.clone();
   try {
@@ -566,6 +628,8 @@ Future<ui.Image> renderScene(SceneData data, Size size) async {
       size,
       data.withImage(
         own,
+        scalarImage: ownScalar,
+        paletteImage: ownPalette,
         overlay: o == null
             ? null
             : OverlayLayer(
@@ -587,6 +651,8 @@ Future<ui.Image> renderScene(SceneData data, Size size) async {
     }
   } finally {
     own.dispose();
+    ownScalar?.dispose();
+    ownPalette?.dispose();
     ownOverlay?.dispose();
   }
 }

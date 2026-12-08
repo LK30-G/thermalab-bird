@@ -79,6 +79,11 @@ SceneData? buildScene(
     labelOutline: c.labelOutline,
     mirror: c.mirror,
     overlay: _overlayLayer(camera),
+    scalarImage: c.scalarImage,
+    paletteImage: c.paletteLutImage,
+    enhanceProgram: c.enhanceProgram,
+    enhanceEnabled: c.enhanceEnabled,
+    enhanceStrength: c.enhanceStrength,
   );
 }
 

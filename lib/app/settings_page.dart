@@ -101,6 +101,47 @@ class SettingsPage extends StatelessWidget {
               label: '${c.minSpan.toStringAsFixed(0)} °C',
               onChanged: c.fixedScale ? null : c.setMinSpan,
             ),
+            SwitchListTile(
+              title: const Text('Super-resolution & sharpening'),
+              subtitle: Text(
+                c.enhanceEnabled
+                    ? 'Scalar-domain Catmull-Rom + RCAS sharpening'
+                    : 'Off: native bilinear scaling',
+              ),
+              value: c.enhanceEnabled,
+              onChanged: c.setEnhanceEnabled,
+            ),
+            if (c.enhanceEnabled) ...<Widget>[
+              ListTile(
+                title: const Text('Sharpening strength'),
+                subtitle: Text(
+                  'RCAS edge contrast boost: '
+                  '${(c.enhanceStrength * 100).round()} %',
+                ),
+              ),
+              Slider(
+                value: c.enhanceStrength.clamp(0.0, 1.0),
+                min: 0.0,
+                max: 1.0,
+                divisions: 20,
+                label: '${(c.enhanceStrength * 100).round()} %',
+                onChanged: (double v) =>
+                    c.setEnhanceStrength(v, persist: false),
+                onChangeEnd: (double v) => c.setEnhanceStrength(v),
+              ),
+            ],
+            SwitchListTile(
+              title: const Text('Anti-cold-sky contrast (Plateau HE)'),
+              subtitle: Text(
+                c.fixedScale
+                    ? 'Paused while fixed temperature scale is active'
+                    : (c.plateauHe
+                          ? 'Compresses cold sky to highlight canopy and wildlife'
+                          : 'Off: standard linear percentile scale'),
+              ),
+              value: c.plateauHe,
+              onChanged: c.setPlateauHe,
+            ),
             const _Section('Shutter'),
             SwitchListTile(
               title: const Text('Automatic shutter'),
