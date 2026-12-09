@@ -21,6 +21,7 @@ import '../t2s/t2s_commands.dart';
 import '../t2s/t2s_frame.dart';
 import '../t2s/temperature_model.dart';
 import '../t2s/tiny1c_commands.dart';
+import 'probe_diagnostics.dart';
 
 /// USB IDs of cameras known to be T2S+ V2 units.
 final Set<String> kKnownV2UsbIds = <String>{
@@ -93,7 +94,9 @@ class ProbeController extends ChangeNotifier {
       }
     });
     _streamErrorSub = _camera.streamErrors.listen((UvcStreamError e) {
-      log('Stream error: ${e.message}');
+      final StreamErrorClassification classified =
+          _streamErrorClassifier.classify(e.message);
+      log(classified.logMessage);
     });
   }
 
@@ -168,9 +171,14 @@ class ProbeController extends ChangeNotifier {
   /// Flip the thermal image horizontally (after rotation).
   bool mirror = false;
 
-  /// GPU scalar-domain upscaling & RCAS sharpening (V1).
-  bool enhanceEnabled = kDefaultEnhanceEnabled;
+  /// GPU scalar-domain upscaling, temperature-domain DDE & RCAS sharpening.
+  EnhanceMode enhanceMode = kDefaultEnhanceMode;
+  EnhanceMode _lastActiveEnhanceMode = kDefaultEnhanceMode;
   double enhanceStrength = kDefaultEnhanceStrength;
+  double ddeStrength = kDefaultDdeStrength;
+
+  /// Backwards-compatible boolean getter (`true` for V1 or V2).
+  bool get enhanceEnabled => enhanceMode != EnhanceMode.off;
 
   /// Plateau Histogram Equalization to compress cold-sky dynamic range.
   bool plateauHe = kDefaultPlateauHeEnabled;
@@ -182,6 +190,9 @@ class ProbeController extends ChangeNotifier {
   ui.Image? scalarImage;
   ui.Image? paletteLutImage;
   final PlateauEqualizer _plateau = PlateauEqualizer();
+  final GuidedDdeFilter _ddeFilter = GuidedDdeFilter();
+  Float32List _tempScratch = Float32List(0);
+  Float32List _normScratch = Float32List(0);
   Float32List? _lastToneCurve;
   bool _enhancerInitStarted = false;
 
@@ -210,7 +221,17 @@ class ProbeController extends ChangeNotifier {
   int undecodableFrames = 0;
   String lastFrameInfo = '';
 
-  final List<String> logLines = <String>[];
+  final ProbeLogBuffer _logBuffer = ProbeLogBuffer();
+  final StreamErrorClassifier _streamErrorClassifier = StreamErrorClassifier();
+
+  List<String> get logLines => _logBuffer.lines;
+
+  /// Resolved device serial number, falling back to frame metadata on Android
+  /// 10+ where USB descriptor serials are often empty.
+  ResolvedSerial get resolvedSerial => resolveDeviceSerial(
+    usbSerial: device?.serialNumber,
+    metadataSerial: frame?.meta?.serialNumber,
+  );
 
   Timer? _pollTimer;
   int _ticksAtLastStats = 0;
@@ -281,13 +302,7 @@ class ProbeController extends ChangeNotifier {
   static const Duration minReNucInterval = Duration(seconds: 20);
 
   void log(String message) {
-    final DateTime now = DateTime.now();
-    final String ts =
-        '${now.hour.toString().padLeft(2, '0')}:'
-        '${now.minute.toString().padLeft(2, '0')}:'
-        '${now.second.toString().padLeft(2, '0')}';
-    logLines.add('$ts $message');
-    if (logLines.length > 300) logLines.removeAt(0);
+    _logBuffer.add(message);
     debugPrint('[probe] $message');
     notifyListeners();
   }
@@ -333,8 +348,12 @@ class ProbeController extends ChangeNotifier {
     viewTurns = prefs.getInt('viewTurns') ?? 0;
     flatFieldEnabled = prefs.getBool('flatFieldEnabled') ?? true;
     final ThermalEnhanceConfig enhance = ThermalEnhanceConfig.fromPrefs(prefs);
-    enhanceEnabled = enhance.enhanceEnabled;
+    enhanceMode = enhance.enhanceMode;
+    if (enhanceMode != EnhanceMode.off) {
+      _lastActiveEnhanceMode = enhanceMode;
+    }
     enhanceStrength = enhance.enhanceStrength;
+    ddeStrength = enhance.ddeStrength;
     plateauHe = enhance.plateauHe;
     final String? paletteName = prefs.getString('palette');
     palette = Palette.all.firstWhere(
@@ -442,12 +461,22 @@ class ProbeController extends ChangeNotifier {
         if (value is! bool) return;
         mirror = value;
         await prefs.setBool('mirror', value);
+      case 'enhanceMode':
+        if (value is String) {
+          final EnhanceMode? parsed = ThermalEnhanceConfig.parseMode(value);
+          if (parsed != null) await setEnhanceMode(parsed);
+        }
+        return;
       case 'enhanceEnabled':
         if (value is bool) await setEnhanceEnabled(value);
         return;
       case 'enhanceStrength':
         final double? v = asDouble();
         if (v != null) await setEnhanceStrength(v);
+        return;
+      case 'ddeStrength':
+        final double? v = asDouble();
+        if (v != null) await setDdeStrength(v);
         return;
       case 'plateauHe':
         if (value is bool) await setPlateauHe(value);
@@ -474,12 +503,20 @@ class ProbeController extends ChangeNotifier {
     await prefs.setDouble('minSpan', value);
   }
 
-  Future<void> setEnhanceEnabled(bool value) async {
-    enhanceEnabled = value;
+  Future<void> setEnhanceMode(EnhanceMode mode) async {
+    enhanceMode = mode;
+    if (mode != EnhanceMode.off) {
+      _lastActiveEnhanceMode = mode;
+    }
     _reRenderCurrent();
     notifyListeners();
     final SharedPreferences prefs = await SharedPreferences.getInstance();
-    await prefs.setBool(ThermalEnhanceConfig.keyEnhanceEnabled, value);
+    await prefs.setString(ThermalEnhanceConfig.keyEnhanceMode, mode.name);
+    await prefs.setBool(ThermalEnhanceConfig.keyEnhanceEnabled, enhanceEnabled);
+  }
+
+  Future<void> setEnhanceEnabled(bool value) async {
+    await setEnhanceMode(value ? _lastActiveEnhanceMode : EnhanceMode.off);
   }
 
   Future<void> setEnhanceStrength(double value, {bool persist = true}) async {
@@ -490,6 +527,18 @@ class ProbeController extends ChangeNotifier {
     await prefs.setDouble(
       ThermalEnhanceConfig.keyEnhanceStrength,
       enhanceStrength,
+    );
+  }
+
+  Future<void> setDdeStrength(double value, {bool persist = true}) async {
+    ddeStrength = value.clamp(0.0, 1.0);
+    _reRenderCurrent();
+    notifyListeners();
+    if (!persist) return;
+    final SharedPreferences prefs = await SharedPreferences.getInstance();
+    await prefs.setDouble(
+      ThermalEnhanceConfig.keyDdeStrength,
+      ddeStrength,
     );
   }
 
@@ -667,6 +716,9 @@ class ProbeController extends ChangeNotifier {
         cameraName = known?.name ?? 'Xtherm thermal camera';
       }
       log('Starting ${mode!.label}');
+      _streamErrorClassifier.resetForConnect(
+        requiresRawMode: family == CameraFamily.xtherm,
+      );
       final UvcPreviewStartResult result = await _camera.startPreview(
         mode!,
         policy: UvcPreviewPolicy.sequenceOnly,
@@ -676,6 +728,7 @@ class ProbeController extends ChangeNotifier {
           'frames=${result.validFrameCount} errors=${result.errorCount} '
           '${result.lastError ?? ''}');
       if (!result.success) {
+        _streamErrorClassifier.reset();
         status = 'Stream did not start';
         return;
       }
@@ -689,7 +742,9 @@ class ProbeController extends ChangeNotifier {
 
       await Future<void>.delayed(const Duration(milliseconds: 500));
       if (family == CameraFamily.xtherm) {
-        sendCommand(T2sCommand.rawMode, 'raw mode');
+        if (sendCommand(T2sCommand.rawMode, 'raw mode')) {
+          _streamErrorClassifier.markRawModeSent();
+        }
       } else {
         await _setupTiny1c();
       }
@@ -803,12 +858,13 @@ class ProbeController extends ChangeNotifier {
     scalarImage = null;
     _plateau.reset();
     _lastToneCurve = null;
+    _streamErrorClassifier.reset();
     correction = null;
     framesReceived = 0;
     undecodableFrames = 0;
     _lastSequence = -1;
     status = 'Not connected';
-    if (!keepLog) logLines.clear();
+    if (!keepLog) _logBuffer.clear();
     notifyListeners();
   }
 
@@ -1596,27 +1652,61 @@ class ProbeController extends ChangeNotifier {
     final Uint32List? scalarPixels = buildScalar ? Uint32List(w * h) : null;
     if (byTemperature) {
       final double span = math.max(hi - lo, 0.5);
-      // Colour and 16-bit packed scalar per count, then per pixel.
-      final Uint32List lut = Uint32List(kTableSize);
-      final Uint32List? scalarLut = buildScalar ? Uint32List(kTableSize) : null;
-      for (int c = 0; c < kTableSize; c++) {
-        final double temp = t.values[c];
-        if (temp.isNaN) {
-          lut[c] = 0xFF000000;
-          if (scalarLut != null) scalarLut[c] = packScalar16(null);
-        } else {
-          double norm = ((temp - lo) / span).clamp(0.0, 1.0);
-          if (toneCurve != null) {
-            norm = PlateauEqualizer.evaluateCurve(toneCurve, norm);
-          }
-          lut[c] = colors[(norm * 255.0).round().clamp(0, 255)];
-          if (scalarLut != null) scalarLut[c] = packScalar16(norm);
+      final bool useDde = enhanceMode == EnhanceMode.v2 && ddeStrength > 0.001;
+      if (useDde) {
+        final int n = w * h;
+        if (_tempScratch.length < n) {
+          _tempScratch = Float32List(n);
+          _normScratch = Float32List(n);
         }
-      }
-      for (int i = 0; i < w * h; i++) {
-        final int idx = counts[i].clamp(0, kTableSize - 1);
-        pixels[i] = lut[idx];
-        if (scalarPixels != null) scalarPixels[i] = scalarLut![idx];
+        final Float32List temps = _tempScratch;
+        final Float32List norms = _normScratch;
+        for (int i = 0; i < n; i++) {
+          temps[i] = t.values[counts[i].clamp(0, kTableSize - 1)];
+        }
+        _ddeFilter.enhanceToNormalized(
+          temps: temps,
+          width: w,
+          height: h,
+          loTemp: lo,
+          hiTemp: hi,
+          strength: ddeStrength,
+          toneCurve: toneCurve,
+          outNormalized: norms,
+        );
+        for (int i = 0; i < n; i++) {
+          final double norm = norms[i];
+          if (norm.isNaN) {
+            pixels[i] = 0xFF000000;
+            if (scalarPixels != null) scalarPixels[i] = packScalar16(null);
+          } else {
+            pixels[i] = colors[(norm * 255.0).round().clamp(0, 255)];
+            if (scalarPixels != null) scalarPixels[i] = packScalar16(norm);
+          }
+        }
+      } else {
+        // Colour and 16-bit packed scalar per count, then per pixel.
+        final Uint32List lut = Uint32List(kTableSize);
+        final Uint32List? scalarLut = buildScalar ? Uint32List(kTableSize) : null;
+        for (int c = 0; c < kTableSize; c++) {
+          final double temp = t.values[c];
+          if (temp.isNaN) {
+            lut[c] = 0xFF000000;
+            if (scalarLut != null) scalarLut[c] = packScalar16(null);
+          } else {
+            double norm = ((temp - lo) / span).clamp(0.0, 1.0);
+            if (toneCurve != null) {
+              norm = PlateauEqualizer.evaluateCurve(toneCurve, norm);
+            }
+            lut[c] = colors[(norm * 255.0).round().clamp(0, 255)];
+            if (scalarLut != null) scalarLut[c] = packScalar16(norm);
+          }
+        }
+        for (int i = 0; i < w * h; i++) {
+          final int idx = counts[i].clamp(0, kTableSize - 1);
+          pixels[i] = lut[idx];
+          if (scalarPixels != null) scalarPixels[i] = scalarLut![idx];
+        }
       }
     } else {
       // Plain counts, auto-ranged over this frame.
@@ -1712,12 +1802,13 @@ class ProbeController extends ChangeNotifier {
         'timestamp': DateTime.now().toIso8601String(),
         'device': device == null
             ? null
-            : <String, Object?>{
-                'usbId': usbId(device!.vendorId, device!.productId),
-                'manufacturer': device!.manufacturerName,
-                'product': device!.productName,
-                'serial': device!.serialNumber,
-              },
+            : buildDiagnosticsDeviceMap(
+                usbId: usbId(device!.vendorId, device!.productId),
+                manufacturer: device!.manufacturerName,
+                product: device!.productName,
+                usbSerial: device!.serialNumber,
+                metadataSerial: f.meta?.serialNumber,
+              ),
         'modes': modes.map((UvcCameraMode m) => m.label).toList(),
         'mode': mode?.label,
         'frame': <String, Object?>{
@@ -1728,15 +1819,16 @@ class ProbeController extends ChangeNotifier {
           'framesReceived': framesReceived,
           'undecodableFrames': undecodableFrames,
         },
-        'settings': <String, Object?>{
-          'revision': settings.revision.name,
-          'range': settings.range.name,
-          'shutterSource': settings.shutterSource.name,
-          'shutterOffset': settings.shutterOffset,
-          'userOffset': settings.userOffset,
-          'shutterCorrection': correction != null,
-          'deadPixels': correction?.deadPixels.length,
-        },
+        'settings': buildDiagnosticsSettingsMap(
+          modelSettings: settings,
+          shutterCorrection: correction != null,
+          deadPixels: correction?.deadPixels.length,
+          enhanceMode: enhanceMode,
+          enhanceStrength: enhanceStrength,
+          ddeStrength: ddeStrength,
+          plateauHe: plateauHe,
+          shaderLoaded: enhanceProgram != null,
+        ),
         'family': family.name,
         'camera': cameraName,
         'metadata': f.meta?.toJson(),

@@ -8,6 +8,7 @@ import '../probe/probe_page.dart';
 import '../overlay/overlay_engine.dart';
 import '../overlay/overlay_feature.dart';
 import '../overlay/visible_camera.dart';
+import '../render/thermal_enhance.dart';
 import '../t2s/t2s_frame.dart' show CameraFamily;
 import 'overlay_calibration_page.dart';
 
@@ -101,15 +102,41 @@ class SettingsPage extends StatelessWidget {
               label: '${c.minSpan.toStringAsFixed(0)} °C',
               onChanged: c.fixedScale ? null : c.setMinSpan,
             ),
-            SwitchListTile(
-              title: const Text('Super-resolution & sharpening'),
-              subtitle: Text(
-                c.enhanceEnabled
-                    ? 'Scalar-domain Catmull-Rom + RCAS sharpening'
-                    : 'Off: native bilinear scaling',
+            ListTile(
+              title: const Text('Super-resolution & detail mode'),
+              subtitle: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: <Widget>[
+                  Text(switch (c.enhanceMode) {
+                    EnhanceMode.off => 'Off: native bilinear scaling',
+                    EnhanceMode.v1 =>
+                      'V1: scalar Clamped Catmull-Rom + RCAS sharpening',
+                    EnhanceMode.v2 =>
+                      'V2 (recommended): SGSR edge-directed upscale + guided DDE + RCAS',
+                  }),
+                  const SizedBox(height: 8),
+                  SegmentedButton<EnhanceMode>(
+                    showSelectedIcon: false,
+                    segments: const <ButtonSegment<EnhanceMode>>[
+                      ButtonSegment<EnhanceMode>(
+                        value: EnhanceMode.off,
+                        label: Text('Off'),
+                      ),
+                      ButtonSegment<EnhanceMode>(
+                        value: EnhanceMode.v1,
+                        label: Text('V1'),
+                      ),
+                      ButtonSegment<EnhanceMode>(
+                        value: EnhanceMode.v2,
+                        label: Text('V2'),
+                      ),
+                    ],
+                    selected: <EnhanceMode>{c.enhanceMode},
+                    onSelectionChanged: (Set<EnhanceMode> v) =>
+                        c.setEnhanceMode(v.first),
+                  ),
+                ],
               ),
-              value: c.enhanceEnabled,
-              onChanged: c.setEnhanceEnabled,
             ),
             if (c.enhanceEnabled) ...<Widget>[
               ListTile(
@@ -128,6 +155,24 @@ class SettingsPage extends StatelessWidget {
                 onChanged: (double v) =>
                     c.setEnhanceStrength(v, persist: false),
                 onChangeEnd: (double v) => c.setEnhanceStrength(v),
+              ),
+            ],
+            if (c.enhanceMode == EnhanceMode.v2) ...<Widget>[
+              ListTile(
+                title: const Text('Detail enhancement (DDE)'),
+                subtitle: Text(
+                  'Noise-gated temperature-domain detail boost: '
+                  '${(c.ddeStrength * 100).round()} %',
+                ),
+              ),
+              Slider(
+                value: c.ddeStrength.clamp(0.0, 1.0),
+                min: 0.0,
+                max: 1.0,
+                divisions: 20,
+                label: '${(c.ddeStrength * 100).round()} %',
+                onChanged: (double v) => c.setDdeStrength(v, persist: false),
+                onChangeEnd: (double v) => c.setDdeStrength(v),
               ),
             ],
             SwitchListTile(

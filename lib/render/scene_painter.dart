@@ -6,6 +6,7 @@ import 'package:flutter/material.dart';
 import 'geometry.dart';
 import 'palette.dart';
 import 'scene_layout.dart';
+import 'thermal_enhance.dart';
 
 /// The phone camera picture laid over or under the thermal image.
 class OverlayLayer {
@@ -83,6 +84,7 @@ class SceneData {
     this.paletteImage,
     this.enhanceProgram,
     this.enhanceEnabled = false,
+    this.enhanceMode,
     this.enhanceStrength = 0.5,
   });
 
@@ -126,12 +128,20 @@ class SceneData {
   /// Whether GPU scalar-domain enhancement is enabled.
   final bool enhanceEnabled;
 
+  /// Explicit enhancement mode (`v1` or `v2`); when null, derived from
+  /// [enhanceEnabled] (`v1` if true, `off` if false).
+  final EnhanceMode? enhanceMode;
+
+  /// Effective enhancement mode used for rendering.
+  EnhanceMode get effectiveEnhanceMode =>
+      enhanceMode ?? (enhanceEnabled ? EnhanceMode.v1 : EnhanceMode.off);
+
   /// RCAS sharpening strength in `0.0 .. 1.0`.
   final double enhanceStrength;
 
   /// True when all GPU shader resources are ready and enhancement is active.
   bool get usesEnhanceShader =>
-      enhanceEnabled &&
+      effectiveEnhanceMode != EnhanceMode.off &&
       enhanceProgram != null &&
       scalarImage != null &&
       paletteImage != null;
@@ -161,6 +171,7 @@ class SceneData {
     paletteImage: paletteImage ?? this.paletteImage,
     enhanceProgram: enhanceProgram,
     enhanceEnabled: enhanceEnabled,
+    enhanceMode: enhanceMode,
     enhanceStrength: enhanceStrength,
   );
 
@@ -273,6 +284,8 @@ void _paintImage(
     final ui.Image pal = data.paletteImage!;
     final ui.FragmentShader shader = data.enhanceProgram!.fragmentShader();
     try {
+      final double modeFloat =
+          data.effectiveEnhanceMode == EnhanceMode.v2 ? 2.0 : 1.0;
       shader
         ..setFloat(0, size.width)
         ..setFloat(1, size.height)
@@ -282,6 +295,7 @@ void _paintImage(
         ..setFloat(5, data.mirror ? 1.0 : 0.0)
         ..setFloat(6, data.enhanceStrength.clamp(0.0, 1.0))
         ..setFloat(7, opacity.clamp(0.0, 1.0))
+        ..setFloat(8, modeFloat)
         ..setImageSampler(0, scalar, filterQuality: FilterQuality.none)
         ..setImageSampler(1, pal, filterQuality: FilterQuality.low);
       canvas.drawRect(Offset.zero & size, Paint()..shader = shader);

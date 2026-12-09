@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:math' as math;
 import 'dart:typed_data';
 import 'dart:ui' as ui;
 
@@ -25,6 +26,16 @@ Future<ui.Image> _decodeRgba(Uint32List pixels, int w, int h) {
   return completer.future;
 }
 
+double _stdDev(List<double> values) {
+  final double mean = values.reduce((a, b) => a + b) / values.length;
+  double sumSq = 0;
+  for (final double v in values) {
+    final double d = v - mean;
+    sumSq += d * d;
+  }
+  return math.sqrt(sumSq / values.length);
+}
+
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
@@ -44,7 +55,6 @@ void main() {
 
     test('preserves strict monotonicity across 8-bit carry boundaries', () {
       double prev = -1.0;
-      // Check around every 8-bit carry boundary plus dense samples.
       for (int q = 0; q <= 65535; q += 1) {
         if (q > 520 && q < 65000 && (q & 0xFF) > 2 && (q & 0xFF) < 254) {
           continue;
@@ -78,8 +88,6 @@ void main() {
               .round()
               .clamp(0, kTableSize - 1);
 
-      // Simulate 256x192 upward 10mm-telephoto birdwatching frame:
-      // 45% cold sky (-28..-25°C), 52% canopy (14..20°C), 3% warm bird (28..33°C).
       const int total = 256 * 192;
       final Uint32List hist = Uint32List(kTableSize);
       final int skyPixels = (total * 0.45).round();
@@ -113,9 +121,6 @@ void main() {
         expect(curve[i], greaterThan(curve[i - 1]));
       }
 
-      // Linear mapping allocates (14 - (-28)) / 61 = 68.9% of palette to cold sky+gap,
-      // leaving only 31.1% for canopy+bird (14..33°C).
-      // Plateau HE must give canopy+bird substantially more dynamic range.
       final double canopyStartLinear = (14.0 - (-28.0)) / (33.0 - (-28.0));
       final double canopyStartEq =
           PlateauEqualizer.evaluateCurve(curve, canopyStartLinear);
@@ -142,13 +147,11 @@ void main() {
         eq.updateFromCounts(counts: brightScene, loCount: 100, hiCount: 200),
       );
 
-      // Fresh equalizer on brightScene gives the unsmoothed target curve.
       final PlateauEqualizer fresh = PlateauEqualizer(emaAlpha: 0.25);
       final Float32List target = Float32List.fromList(
         fresh.updateFromCounts(counts: brightScene, loCount: 100, hiCount: 200),
       );
 
-      // Smoothed mid-curve value must lie strictly between c1 and target.
       final double midC1 = c1[128];
       final double midC2 = c2[128];
       final double midTarget = target[128];
@@ -170,7 +173,7 @@ void main() {
       final Uint32List hist = Uint32List(kTableSize);
       final int center = ((22.0 + kLinearOffsetC) * kLinearCountsPerC).round();
       hist[center] = 20000;
-      hist[center + 10] = 20000; // ~0.5°C span
+      hist[center + 10] = 20000;
 
       final PlateauEqualizer eq = PlateauEqualizer();
       final Float32List curve = eq.updateFromTemperatureHistogram(
@@ -182,21 +185,136 @@ void main() {
         minSpan: 10.0,
       );
 
-      // With rawSpan/minSpan = 0.05, curve should stay very close to linear.
       expect(PlateauEqualizer.evaluateCurve(curve, 0.25), closeTo(0.25, 0.06));
       expect(PlateauEqualizer.evaluateCurve(curve, 0.75), closeTo(0.75, 0.06));
     });
   });
 
+  group('GuidedDdeFilter (temperature-domain Self-Guided DDE)', () {
+    test('boosts subtle thermal edges while not amplifying 50 mK flat noise', () {
+      const int w = 64;
+      const int h = 48;
+      const int n = w * h;
+      final Float32List temps = Float32List(n);
+      final math.Random rng = math.Random(42);
+
+      // Left half: flat background at 18.0 °C + simulated 50 mK Gaussian noise.
+      // Right half: subtle 0.45 °C warm structure (18.45 °C) inside a 15 °C display span.
+      double gaussian() {
+        final double u1 = math.max(1e-7, rng.nextDouble());
+        final double u2 = rng.nextDouble();
+        return math.sqrt(-2.0 * math.log(u1)) * math.cos(2.0 * math.pi * u2);
+      }
+
+      for (int y = 0; y < h; y++) {
+        for (int x = 0; x < w; x++) {
+          final double base = (x >= 32 && x < 48 && y >= 12 && y < 36) ? 18.45 : 18.0;
+          temps[y * w + x] = base + 0.05 * gaussian();
+        }
+      }
+      final Float32List tempsSnapshot = Float32List.fromList(temps);
+
+      final GuidedDdeFilter filter = GuidedDdeFilter();
+      final Float32List linearOut = Float32List(n);
+      final Float32List ddeOut = Float32List(n);
+
+      filter.enhanceToNormalized(
+        temps: temps,
+        width: w,
+        height: h,
+        loTemp: 12.0,
+        hiTemp: 27.0, // 15 °C span
+        strength: 0.0,
+        outNormalized: linearOut,
+      );
+      filter.enhanceToNormalized(
+        temps: temps,
+        width: w,
+        height: h,
+        loTemp: 12.0,
+        hiTemp: 27.0,
+        strength: kDefaultDdeStrength,
+        outNormalized: ddeOut,
+      );
+
+      // Input temperature array must never be mutated.
+      expect(temps, orderedEquals(tempsSnapshot));
+
+      // Flat region (x in 4..24, y in 4..44): DDE must NOT amplify 50 mK noise.
+      final List<double> flatLinear = <double>[];
+      final List<double> flatDde = <double>[];
+      for (int y = 4; y < 44; y++) {
+        for (int x = 4; x < 24; x++) {
+          flatLinear.add(linearOut[y * w + x]);
+          flatDde.add(ddeOut[y * w + x]);
+        }
+      }
+      final double flatStdLinear = _stdDev(flatLinear);
+      final double flatStdDde = _stdDev(flatDde);
+      expect(flatStdDde, lessThanOrEqualTo(flatStdLinear));
+
+      // Subtle 0.45 °C step edge at x=32 (y in 16..32): DDE must boost local contrast.
+      double edgeContrastLinear = 0;
+      double edgeContrastDde = 0;
+      int samples = 0;
+      for (int y = 16; y < 32; y++) {
+        edgeContrastLinear += (linearOut[y * w + 33] - linearOut[y * w + 30]).abs();
+        edgeContrastDde += (ddeOut[y * w + 33] - ddeOut[y * w + 30]).abs();
+        samples++;
+      }
+      edgeContrastLinear /= samples;
+      edgeContrastDde /= samples;
+      expect(edgeContrastDde, greaterThan(edgeContrastLinear * 1.35));
+    });
+
+    test('preserves NaN pixels without poisoning neighbors and avoids strong-edge halos', () {
+      const int w = 48;
+      const int h = 48;
+      const int n = w * h;
+      final Float32List temps = Float32List(n);
+      for (int y = 0; y < h; y++) {
+        for (int x = 0; x < w; x++) {
+          temps[y * w + x] = x < 24 ? 10.0 : 25.0; // Strong 15 °C step edge
+        }
+      }
+      temps[5 * w + 5] = double.nan;
+
+      final GuidedDdeFilter filter = GuidedDdeFilter();
+      final Float32List out = Float32List(n);
+      filter.enhanceToNormalized(
+        temps: temps,
+        width: w,
+        height: h,
+        loTemp: 5.0,
+        hiTemp: 30.0,
+        strength: 0.8,
+        outNormalized: out,
+      );
+
+      // NaN stays NaN and neighbors stay finite.
+      expect(out[5 * w + 5].isNaN, isTrue);
+      expect(out[5 * w + 6].isFinite, isTrue);
+      expect(out[6 * w + 5].isFinite, isTrue);
+
+      // Strong step edge (norm 0.2 -> 0.8) has minimal/no dark/bright halo ringing.
+      final double expectedLow = (10.0 - 5.0) / 25.0; // 0.2
+      final double expectedHigh = (25.0 - 5.0) / 25.0; // 0.8
+      for (int x = 16; x < 24; x++) {
+        expect(out[24 * w + x], greaterThanOrEqualTo(expectedLow - 0.03));
+      }
+      for (int x = 24; x < 32; x++) {
+        expect(out[24 * w + x], lessThanOrEqualTo(expectedHigh + 0.03));
+      }
+    });
+  });
+
   group('thermal_upscale.frag shader & ScenePainter integration', () {
-    test('compiles, preserves rotation/mirror orientation, and supports fallback', () async {
+    test('V1 and V2 shaders compile, preserve all rotations/mirrors, and support fallback', () async {
       final ui.FragmentProgram program = await ui.FragmentProgram.fromAsset(
         ProbeController.enhanceShaderAsset,
       );
       final ui.Image lut = await Palette.whiteHot.loadLutImage();
 
-      // 8x6 synthetic scalar frame: hot quadrant in sensor top-left (x<4, y<3),
-      // cold elsewhere, and a single invalid NaN pixel at (7, 5).
       const int sw = 8;
       const int sh = 6;
       final Uint32List scalarPx = Uint32List(sw * sh);
@@ -223,74 +341,73 @@ void main() {
       );
 
       try {
-        // Verify orientation matches displayToSensor across all 4 rotations & mirror.
-        for (final bool mirror in <bool>[false, true]) {
-          for (int turns = 0; turns < 4; turns++) {
-            final SceneData data = SceneData(
-              image: fallbackImg,
-              sensorWidth: sw,
-              sensorHeight: sh,
-              quarterTurns: turns,
-              palette: Palette.whiteHot,
-              scaleLow: 10,
-              scaleHigh: 40,
-              markers: const <SceneMarker>[],
-              timestamp: DateTime(2026, 12, 9),
-              layout: cleanLayout,
-              mirror: mirror,
-              scalarImage: scalarImg,
-              paletteImage: lut,
-              enhanceProgram: program,
-              enhanceEnabled: true,
-              enhanceStrength: 0.5,
-            );
-            expect(data.usesEnhanceShader, isTrue);
+        for (final EnhanceMode mode in <EnhanceMode>[EnhanceMode.v1, EnhanceMode.v2]) {
+          for (final bool mirror in <bool>[false, true]) {
+            for (int turns = 0; turns < 4; turns++) {
+              final SceneData data = SceneData(
+                image: fallbackImg,
+                sensorWidth: sw,
+                sensorHeight: sh,
+                quarterTurns: turns,
+                palette: Palette.whiteHot,
+                scaleLow: 10,
+                scaleHigh: 40,
+                markers: const <SceneMarker>[],
+                timestamp: DateTime(2026, 12, 9),
+                layout: cleanLayout,
+                mirror: mirror,
+                scalarImage: scalarImg,
+                paletteImage: lut,
+                enhanceProgram: program,
+                enhanceEnabled: true,
+                enhanceMode: mode,
+                enhanceStrength: 0.5,
+              );
+              expect(data.usesEnhanceShader, isTrue);
 
-            final ui.Size outSize =
-                turns.isOdd ? const ui.Size(48, 64) : const ui.Size(64, 48);
-            final ui.Image out = await renderScene(data, outSize);
-            final ByteData bytes =
-                (await out.toByteData(format: ui.ImageByteFormat.rawRgba))!;
-            final int ow = out.width;
-            final int oh = out.height;
-            out.dispose();
+              final ui.Size outSize =
+                  turns.isOdd ? const ui.Size(48, 64) : const ui.Size(64, 48);
+              final ui.Image out = await renderScene(data, outSize);
+              final ByteData bytes =
+                  (await out.toByteData(format: ui.ImageByteFormat.rawRgba))!;
+              final int ow = out.width;
+              final int oh = out.height;
+              out.dispose();
 
-            int redAt(double dispX, double dispY) {
-              final int px = (dispX * ow).floor().clamp(0, ow - 1);
-              final int py = (dispY * oh).floor().clamp(0, oh - 1);
-              return bytes.getUint8((py * ow + px) * 4);
+              int redAt(double dispX, double dispY) {
+                final int px = (dispX * ow).floor().clamp(0, ow - 1);
+                final int py = (dispY * oh).floor().clamp(0, oh - 1);
+                return bytes.getUint8((py * ow + px) * 4);
+              }
+
+              final (double hotX, double hotY) =
+                  sensorToDisplay(0.25, 0.25, turns, mirror: mirror);
+              final (double coldX, double coldY) =
+                  sensorToDisplay(0.75, 0.75, turns, mirror: mirror);
+
+              expect(
+                redAt(hotX, hotY),
+                greaterThan(200),
+                reason: '$mode hot bright for turns=$turns mirror=$mirror',
+              );
+              expect(
+                redAt(coldX, coldY),
+                lessThan(55),
+                reason: '$mode cold dark for turns=$turns mirror=$mirror',
+              );
+
+              final (double nanX, double nanY) =
+                  sensorToDisplay(7.5 / sw, 5.5 / sh, turns, mirror: mirror);
+              expect(
+                redAt(nanX, nanY),
+                equals(0),
+                reason: '$mode NaN black for turns=$turns mirror=$mirror',
+              );
             }
-
-            // Sensor centre of hot quadrant (u=0.25, v=0.25) maps to bright pixel.
-            final (double hotX, double hotY) =
-                sensorToDisplay(0.25, 0.25, turns, mirror: mirror);
-            // Opposite cold quadrant (u=0.75, v=0.75) maps to dark pixel.
-            final (double coldX, double coldY) =
-                sensorToDisplay(0.75, 0.75, turns, mirror: mirror);
-
-            expect(
-              redAt(hotX, hotY),
-              greaterThan(200),
-              reason: 'hot quadrant bright for turns=$turns mirror=$mirror',
-            );
-            expect(
-              redAt(coldX, coldY),
-              lessThan(55),
-              reason: 'cold quadrant dark for turns=$turns mirror=$mirror',
-            );
-
-            // Invalid NaN sensor corner (7.5/8, 5.5/6) renders black.
-            final (double nanX, double nanY) =
-                sensorToDisplay(7.5 / sw, 5.5 / sh, turns, mirror: mirror);
-            expect(
-              redAt(nanX, nanY),
-              equals(0),
-              reason: 'NaN pixel renders black for turns=$turns mirror=$mirror',
-            );
           }
         }
 
-        // Verify safe fallback path when enhanceEnabled is false or program is null.
+        // Verify safe fallback path when enhanceMode is off.
         final SceneData disabled = SceneData(
           image: fallbackImg,
           sensorWidth: sw,
@@ -305,6 +422,7 @@ void main() {
           paletteImage: lut,
           enhanceProgram: program,
           enhanceEnabled: false,
+          enhanceMode: EnhanceMode.off,
           enhanceStrength: 0.5,
         );
         expect(disabled.usesEnhanceShader, isFalse);
@@ -319,13 +437,12 @@ void main() {
       }
     });
 
-    test('anti-ringing Catmull-Rom stays bounded and RCAS sharpens step edges', () async {
+    test('V1 anti-ringing Catmull-Rom stays bounded and RCAS sharpens step edges', () async {
       final ui.FragmentProgram program = await ui.FragmentProgram.fromAsset(
         ProbeController.enhanceShaderAsset,
       );
       final ui.Image lut = await Palette.whiteHot.loadLutImage();
 
-      // 16x16 vertical step edge: left half 0.2, right half 0.8.
       const int n = 16;
       final Uint32List scalarPx = Uint32List(n * n);
       final Uint32List fallbackPx = Uint32List(n * n);
@@ -363,6 +480,7 @@ void main() {
           paletteImage: lut,
           enhanceProgram: program,
           enhanceEnabled: true,
+          enhanceMode: EnhanceMode.v1,
           enhanceStrength: strength,
         );
         final ui.Image img = await renderScene(data, const ui.Size(64, 64));
@@ -376,7 +494,6 @@ void main() {
       }
 
       try {
-        // Strength 0.0: pure Clamped Catmull-Rom -> zero overshoot outside [0.2, 0.8].
         final List<int> crRow = await renderMiddleRow(0.0);
         final int minExpected = (0.2 * 255).floor() - 2;
         final int maxExpected = (0.8 * 255).ceil() + 2;
@@ -385,7 +502,6 @@ void main() {
           expect(v, lessThanOrEqualTo(maxExpected));
         }
 
-        // Strength 0.8: RCAS increases gradient sharpness at the edge without clipping.
         final List<int> rcasRow = await renderMiddleRow(0.8);
         int maxGrad(List<int> r) {
           int best = 0;
@@ -397,7 +513,6 @@ void main() {
         }
 
         expect(maxGrad(rcasRow), greaterThanOrEqualTo(maxGrad(crRow)));
-        // Flat regions far from the edge remain undisturbed.
         expect((rcasRow[4] - crRow[4]).abs(), lessThanOrEqualTo(2));
         expect((rcasRow[60] - crRow[60]).abs(), lessThanOrEqualTo(2));
       } finally {
@@ -405,32 +520,183 @@ void main() {
         fallbackImg.dispose();
       }
     });
+
+    test('V2 SGSR reconstructs 45-degree diagonal edges without ringing and smoother than bilinear', () async {
+      final ui.FragmentProgram program = await ui.FragmentProgram.fromAsset(
+        ProbeController.enhanceShaderAsset,
+      );
+      final ui.Image lut = await Palette.whiteHot.loadLutImage();
+
+      // 16x16 crisp 45-degree diagonal step edge: x + y < 16 -> 0.2, else 0.8.
+      const int n = 16;
+      final Uint32List scalarPx = Uint32List(n * n);
+      final Uint32List fallbackPx = Uint32List(n * n);
+      for (int y = 0; y < n; y++) {
+        for (int x = 0; x < n; x++) {
+          final double v = (x + y) < n ? 0.2 : 0.8;
+          scalarPx[y * n + x] = packScalar16(v);
+          fallbackPx[y * n + x] = Palette.whiteHot.rgba[(v * 255).round()];
+        }
+      }
+      final ui.Image scalarImg = await _decodeRgba(scalarPx, n, n);
+      final ui.Image fallbackImg = await _decodeRgba(fallbackPx, n, n);
+
+      const SceneLayout cleanLayout = SceneLayout(
+        showClock: false,
+        showScale: false,
+        showCentre: false,
+        showHottest: false,
+        showColdest: false,
+      );
+
+      Future<Uint8List> renderGrid(EnhanceMode mode, double strength) async {
+        final SceneData data = SceneData(
+          image: fallbackImg,
+          sensorWidth: n,
+          sensorHeight: n,
+          quarterTurns: 0,
+          palette: Palette.whiteHot,
+          scaleLow: 0,
+          scaleHigh: 100,
+          markers: const <SceneMarker>[],
+          timestamp: DateTime(2026, 12, 9),
+          layout: cleanLayout,
+          scalarImage: scalarImg,
+          paletteImage: lut,
+          enhanceProgram: program,
+          enhanceEnabled: mode != EnhanceMode.off,
+          enhanceMode: mode,
+          enhanceStrength: strength,
+        );
+        final ui.Image img = await renderScene(data, const ui.Size(64, 64));
+        final ByteData bytes =
+            (await img.toByteData(format: ui.ImageByteFormat.rawRgba))!;
+        final Uint8List gray = Uint8List(64 * 64);
+        for (int i = 0; i < 64 * 64; i++) {
+          gray[i] = bytes.getUint8(i * 4);
+        }
+        img.dispose();
+        return gray;
+      }
+
+      try {
+        final Uint8List sgsrPure = await renderGrid(EnhanceMode.v2, 0.0);
+        final Uint8List sgsrSharp = await renderGrid(EnhanceMode.v2, 0.7);
+        final Uint8List bilinear = await renderGrid(EnhanceMode.off, 0.0);
+
+        // Pure SGSR (strength=0) must strictly stay within [0.2, 0.8] (zero ringing).
+        final int minExpected = (0.2 * 255).floor() - 2;
+        final int maxExpected = (0.8 * 255).ceil() + 2;
+        for (final int v in sgsrPure) {
+          expect(v, greaterThanOrEqualTo(minExpected));
+          expect(v, lessThanOrEqualTo(maxExpected));
+        }
+
+        // Along the anti-diagonal (x + y == 63, x in 16..48), a stair-stepped
+        // filter oscillates strongly; directional SGSR must stay smooth along
+        // the edge while keeping a sharper cross-edge transition than bilinear.
+        double alongVariation(Uint8List g) {
+          double total = 0;
+          for (int x = 17; x <= 46; x++) {
+            final int y = 63 - x;
+            final int prevY = 63 - (x - 1);
+            total += (g[y * 64 + x] - g[prevY * 64 + (x - 1)]).abs();
+          }
+          return total / 30.0;
+        }
+
+        int crossPeakGrad(Uint8List g) {
+          int peak = 0;
+          for (int k = 16; k < 48; k++) {
+            final int d = (g[(k + 1) * 64 + (k + 1)] - g[k * 64 + k]).abs();
+            if (d > peak) peak = d;
+          }
+          return peak;
+        }
+
+        // Cross-edge transition of SGSR+RCAS must be strictly crisper than bilinear.
+        expect(crossPeakGrad(sgsrPure), greaterThanOrEqualTo(crossPeakGrad(bilinear)));
+        expect(crossPeakGrad(sgsrSharp), greaterThan(crossPeakGrad(bilinear)));
+        // Along-edge oscillation stays low (no jagged stair-stepping artifacts).
+        expect(alongVariation(sgsrPure), lessThan(20.0));
+        // Flat corners remain undisturbed.
+        expect((sgsrSharp[4 * 64 + 4] - sgsrPure[4 * 64 + 4]).abs(), lessThanOrEqualTo(2));
+        expect((sgsrSharp[59 * 64 + 59] - sgsrPure[59 * 64 + 59]).abs(), lessThanOrEqualTo(2));
+      } finally {
+        scalarImg.dispose();
+        fallbackImg.dispose();
+      }
+    });
   });
 
-  group('Enhancement settings persistence', () {
-    test('persists and reloads enhanceEnabled, enhanceStrength, and plateauHe', () async {
+  group('Enhancement settings persistence & migration', () {
+    test('defaults to V2 and round-trips all modes, strengths, and plateauHe', () async {
       SharedPreferences.setMockInitialValues(<String, Object>{});
       final SharedPreferences prefs = await SharedPreferences.getInstance();
 
       final ThermalEnhanceConfig defaults = ThermalEnhanceConfig.fromPrefs(prefs);
-      expect(defaults.enhanceEnabled, kDefaultEnhanceEnabled);
+      expect(defaults.enhanceMode, EnhanceMode.v2);
+      expect(defaults.enhanceEnabled, isTrue);
       expect(defaults.enhanceStrength, kDefaultEnhanceStrength);
+      expect(defaults.ddeStrength, kDefaultDdeStrength);
       expect(defaults.plateauHe, kDefaultPlateauHeEnabled);
 
       final ThermalEnhanceConfig updated = defaults.copyWith(
-        enhanceEnabled: false,
+        enhanceMode: EnhanceMode.v1,
         enhanceStrength: 1.5, // clamped to 1.0
+        ddeStrength: -0.2, // clamped to 0.0
         plateauHe: false,
       );
       expect(updated.enhanceStrength, 1.0);
+      expect(updated.ddeStrength, 0.0);
 
-      final ThermalEnhanceConfig saved = updated.copyWith(enhanceStrength: 0.65);
+      final ThermalEnhanceConfig saved = updated.copyWith(
+        enhanceMode: EnhanceMode.v2,
+        enhanceStrength: 0.65,
+        ddeStrength: 0.75,
+      );
       await saved.saveToPrefs(prefs);
 
       final ThermalEnhanceConfig reloaded = ThermalEnhanceConfig.fromPrefs(prefs);
-      expect(reloaded.enhanceEnabled, isFalse);
+      expect(reloaded.enhanceMode, EnhanceMode.v2);
+      expect(reloaded.enhanceEnabled, isTrue);
       expect(reloaded.enhanceStrength, closeTo(0.65, 1e-6));
+      expect(reloaded.ddeStrength, closeTo(0.75, 1e-6));
       expect(reloaded.plateauHe, isFalse);
+
+      await reloaded.copyWith(enhanceMode: EnhanceMode.off).saveToPrefs(prefs);
+      final ThermalEnhanceConfig off = ThermalEnhanceConfig.fromPrefs(prefs);
+      expect(off.enhanceMode, EnhanceMode.off);
+      expect(off.enhanceEnabled, isFalse);
+    });
+
+    test('smoothly migrates legacy V1 SharedPreferences without losing user settings', () async {
+      // Legacy user who had explicitly turned enhancement OFF.
+      SharedPreferences.setMockInitialValues(<String, Object>{
+        ThermalEnhanceConfig.keyEnhanceEnabled: false,
+        ThermalEnhanceConfig.keyEnhanceStrength: 0.35,
+        ThermalEnhanceConfig.keyPlateauHe: false,
+      });
+      SharedPreferences prefs = await SharedPreferences.getInstance();
+      ThermalEnhanceConfig migrated = ThermalEnhanceConfig.fromPrefs(prefs);
+      expect(migrated.enhanceMode, EnhanceMode.off);
+      expect(migrated.enhanceEnabled, isFalse);
+      expect(migrated.enhanceStrength, closeTo(0.35, 1e-6));
+      expect(migrated.ddeStrength, kDefaultDdeStrength);
+      expect(migrated.plateauHe, isFalse);
+
+      // Legacy user who had enhancement ON upgrades smoothly to V2 while keeping strength.
+      SharedPreferences.setMockInitialValues(<String, Object>{
+        ThermalEnhanceConfig.keyEnhanceEnabled: true,
+        ThermalEnhanceConfig.keyEnhanceStrength: 0.8,
+        ThermalEnhanceConfig.keyPlateauHe: true,
+      });
+      prefs = await SharedPreferences.getInstance();
+      migrated = ThermalEnhanceConfig.fromPrefs(prefs);
+      expect(migrated.enhanceMode, EnhanceMode.v2);
+      expect(migrated.enhanceEnabled, isTrue);
+      expect(migrated.enhanceStrength, closeTo(0.8, 1e-6));
+      expect(migrated.plateauHe, isTrue);
     });
   });
 }

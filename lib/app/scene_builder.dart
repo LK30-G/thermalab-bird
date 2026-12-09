@@ -83,6 +83,7 @@ SceneData? buildScene(
     paletteImage: c.paletteLutImage,
     enhanceProgram: c.enhanceProgram,
     enhanceEnabled: c.enhanceEnabled,
+    enhanceMode: c.enhanceMode,
     enhanceStrength: c.enhanceStrength,
   );
 }

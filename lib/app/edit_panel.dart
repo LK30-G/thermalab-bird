@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 import '../probe/probe_controller.dart';
 import '../render/palette.dart';
 import '../render/scene_layout.dart';
+import '../render/thermal_enhance.dart';
 
 const Color _gold = Color(0xFFD4A84B);
 const BorderRadius _radius = BorderRadius.all(Radius.circular(6));
@@ -123,10 +124,20 @@ class EditPanel extends StatelessWidget {
             title: 'Enhance',
             children: <Widget>[
               _Toggle(
+                label: 'Off',
+                on: c.enhanceMode == EnhanceMode.off,
+                onTap: () => c.setEnhanceMode(EnhanceMode.off),
+              ),
+              _Toggle(
+                label: 'V1',
+                on: c.enhanceMode == EnhanceMode.v1,
+                onTap: () => c.setEnhanceMode(EnhanceMode.v1),
+              ),
+              _Toggle(
                 icon: Icons.auto_fix_high,
-                label: 'Super-res',
-                on: c.enhanceEnabled,
-                onTap: () => c.setEnhanceEnabled(!c.enhanceEnabled),
+                label: 'V2',
+                on: c.enhanceMode == EnhanceMode.v2,
+                onTap: () => c.setEnhanceMode(EnhanceMode.v2),
               ),
               _Toggle(
                 icon: Icons.filter_hdr,
@@ -141,9 +152,12 @@ class EditPanel extends StatelessWidget {
               padding: const EdgeInsets.only(top: 6),
               child: Row(
                 children: <Widget>[
-                  Text(
-                    'Sharpness ${(c.enhanceStrength * 100).round()}%',
-                    style: const TextStyle(fontSize: 12, color: Colors.white70),
+                  SizedBox(
+                    width: 108,
+                    child: Text(
+                      'Sharpness ${(c.enhanceStrength * 100).round()}%',
+                      style: const TextStyle(fontSize: 12, color: Colors.white70),
+                    ),
                   ),
                   Expanded(
                     child: SliderTheme(
@@ -165,6 +179,44 @@ class EditPanel extends StatelessWidget {
                         onChanged: (double v) =>
                             c.setEnhanceStrength(v, persist: false),
                         onChangeEnd: (double v) => c.setEnhanceStrength(v),
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          if (c.enhanceMode == EnhanceMode.v2)
+            Padding(
+              padding: const EdgeInsets.only(top: 2),
+              child: Row(
+                children: <Widget>[
+                  SizedBox(
+                    width: 108,
+                    child: Text(
+                      'Detail ${(c.ddeStrength * 100).round()}%',
+                      style: const TextStyle(fontSize: 12, color: Colors.white70),
+                    ),
+                  ),
+                  Expanded(
+                    child: SliderTheme(
+                      data: SliderTheme.of(context).copyWith(
+                        trackHeight: 3,
+                        thumbShape: const RoundSliderThumbShape(
+                          enabledThumbRadius: 7,
+                        ),
+                        overlayShape: const RoundSliderOverlayShape(
+                          overlayRadius: 14,
+                        ),
+                      ),
+                      child: Slider(
+                        value: c.ddeStrength.clamp(0.0, 1.0),
+                        min: 0.0,
+                        max: 1.0,
+                        divisions: 20,
+                        activeColor: _gold,
+                        onChanged: (double v) =>
+                            c.setDdeStrength(v, persist: false),
+                        onChangeEnd: (double v) => c.setDdeStrength(v),
                       ),
                     ),
                   ),

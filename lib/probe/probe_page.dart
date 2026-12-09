@@ -3,9 +3,11 @@ import 'package:flutter_ffi_uvc/flutter_ffi_uvc.dart';
 
 import '../render/geometry.dart';
 import '../render/palette.dart';
+import '../render/thermal_enhance.dart';
 import '../t2s/t2s_frame.dart';
 import '../t2s/temperature_model.dart';
 import 'probe_controller.dart';
+import 'probe_diagnostics.dart';
 
 /// Diagnostic screen: finds the camera, shows what it sends and lets every
 /// control command and calibration step be tried by hand.
@@ -68,6 +70,7 @@ class _ProbePageState extends State<ProbePage> {
 
   Widget _statusCard() {
     final UvcUsbDevice? d = c.device;
+    final ResolvedSerial serial = c.resolvedSerial;
     return Card(
       child: Padding(
         padding: const EdgeInsets.all(12),
@@ -88,6 +91,18 @@ class _ProbePageState extends State<ProbePage> {
                   '${d.displayName}  •  USB ${usbId(d.vendorId, d.productId)}'
                   '${c.knownModel?.revision != null ? '  (known ${c.knownModel!.revision!.name.toUpperCase()} ID)' : ''}',
                 ),
+              if (!serial.isEmpty)
+                Text(
+                  'Serial ${serial.serial}'
+                  '${serial.fromMetadata ? ' (from frame metadata)' : ''}',
+                ),
+              Text(
+                'Enhance ${c.enhanceMode.name.toUpperCase()}'
+                '  •  sharp ${(c.enhanceStrength * 100).round()}%'
+                '${c.enhanceMode == EnhanceMode.v2 ? '  •  DDE ${(c.ddeStrength * 100).round()}%' : ''}'
+                '  •  anti-sky ${c.plateauHe ? 'on' : 'off'}'
+                '  •  shader ${c.enhanceProgram != null ? 'ready' : 'fallback'}',
+              ),
               if (c.mode != null) Text('Mode ${c.mode!.label}'),
               if (c.streaming)
                 Text(
