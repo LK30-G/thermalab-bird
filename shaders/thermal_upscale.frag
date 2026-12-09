@@ -21,6 +21,7 @@ uniform float uStrength;      // 6: RCAS sharpening strength 0.0 .. 1.0
 uniform float uOpacity;       // 7: output opacity 0.0 .. 1.0
 uniform float uMode;          // 8: 1.0 = V1 (Catmull-Rom), 2.0 = V2 (SGSR 12-tap)
 
+uniform vec4 uCrop;          // 9..12: left, top, width, height
 uniform sampler2D uScalar;    // 0: 256x192 RGBA8888 (R=hi8, G=lo8, B=valid)
 uniform sampler2D uPalette;   // 1: 256x1 RGBA8888 LUT
 
@@ -101,6 +102,7 @@ void main() {
   vec2 sensorUV = displayToSensorUV(dispUV, uQuarterTurns, uMirror);
 
   // Continuous texel coordinate where texel centres lie at integers.
+  sensorUV = uCrop.xy + sensorUV * uCrop.zw;
   vec2 pos = sensorUV * uTexSize - vec2(0.5);
   vec2 base = floor(pos);
   vec2 f = clamp(pos - base, 0.0, 1.0);

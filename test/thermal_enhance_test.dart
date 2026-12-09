@@ -451,6 +451,62 @@ void main() {
       }
     });
 
+    test('CPU, V1 and V2 agree on a clamped zoom crop after rotation and mirror', () async {
+      const int n = 16;
+      final lut = await Palette.whiteHot.loadLutImage();
+      final program = await ui.FragmentProgram.fromAsset(ProbeController.enhanceShaderAsset);
+      double level(int i) => i % n < n / 2 && i ~/ n < n / 2 ? .9 : .2;
+      final scalar = await _decodeRgba(
+        Uint32List.fromList(List.generate(n * n, (i) => packScalar16(level(i)))), n, n,
+      );
+      final fallback = await _decodeRgba(
+        Uint32List.fromList(List.generate(n * n, (i) => Palette.whiteHot.rgba[(255 * level(i)).round()])), n, n,
+      );
+      addTearDown(scalar.dispose);
+      addTearDown(fallback.dispose);
+
+      for (final zoom in [1.0, 2.0, 4.0]) {
+        for (final mode in EnhanceMode.values) {
+          for (int turns = 0; turns < 4; turns++) {
+            for (final mirror in [false, true]) {
+              final scene = SceneData(
+                image: fallback,
+                sensorWidth: n,
+                sensorHeight: n,
+                quarterTurns: turns,
+                mirror: mirror,
+                zoomFactor: zoom,
+                pureView: true,
+                layout: const SceneLayout(crosshairPos: ui.Offset(.08, .1), showCrosshair: false),
+                palette: Palette.whiteHot,
+                scaleLow: 0,
+                scaleHigh: 1,
+                markers: [],
+                timestamp: DateTime(2026, 12, 10),
+                scalarImage: scalar,
+                paletteImage: lut,
+                enhanceProgram: program,
+                enhanceMode: mode,
+              );
+              final image = await renderScene(scene, const ui.Size(48, 48));
+              try {
+                final pixels = (await image.toByteData())!;
+                // The full frame includes the cold quadrant. A 2x or 4x
+                // clamped crop at the upper left fills the output with hot pixels.
+                final (x, y) = sensorToDisplay(.8, .8, turns, mirror: mirror);
+                final int idx = ((y * 48).floor() * 48 + (x * 48).floor()) * 4;
+                expect(pixels.getUint8(idx), zoom == 1 ? lessThan(65) : greaterThan(210),
+                    reason: '$zoom $mode turns=$turns mirror=$mirror');
+                expect(pixels.getUint8(idx + 3), 255);
+              } finally {
+                image.dispose();
+              }
+            }
+          }
+        }
+      }
+    });
+
     test('V1 anti-ringing Catmull-Rom stays bounded and RCAS sharpens step edges', () async {
       final ui.FragmentProgram program = await ui.FragmentProgram.fromAsset(
         ProbeController.enhanceShaderAsset,

@@ -75,6 +75,9 @@ class SceneData {
     required this.markers,
     required this.timestamp,
     this.uiTurns = 0,
+    this.zoomFactor = 1.0,
+    this.pureView = false,
+    this.nightUi = false,
     this.crosshairTemp,
     this.highlightedMarker,
     this.layout = const SceneLayout(),
@@ -95,6 +98,11 @@ class SceneData {
   final int sensorHeight;
   final int quarterTurns;
   final int uiTurns;
+  final double zoomFactor;
+  final bool pureView;
+  final bool nightUi;
+
+  Rect get crop => zoomCropRect(layout.crosshairPos, zoomFactor);
   final double? crosshairTemp;
   final Palette palette;
   final double scaleLow;
@@ -161,6 +169,9 @@ class SceneData {
     sensorHeight: sensorHeight,
     quarterTurns: quarterTurns,
     uiTurns: uiTurns,
+    zoomFactor: zoomFactor,
+    pureView: pureView,
+    nightUi: nightUi,
     crosshairTemp: crosshairTemp,
     palette: palette,
     scaleLow: scaleLow,
@@ -189,17 +200,23 @@ class SceneData {
 
 /// Draws [data] into a rectangle of [size] starting at the origin.
 void paintScene(Canvas canvas, Size size, SceneData data) {
-  final OverlayLayer? overlay = data.overlay;
+  final OverlayLayer? overlay = data.pureView ? null : data.overlay;
   if (overlay != null && overlay.blend) {
-    _paintOverlay(canvas, size, overlay, 1.0);
+    _paintOverlay(canvas, size, data, overlay, 1.0);
     _paintImage(canvas, size, data, opacity: 1 - 0.75 * overlay.strength);
   } else {
     _paintImage(canvas, size, data);
-    if (overlay != null) _paintOverlay(canvas, size, overlay, overlay.strength);
+    if (overlay != null) {
+      _paintOverlay(canvas, size, data, overlay, overlay.strength);
+    }
   }
   // Text and stroke sizes follow the output size so a 480 px video frame
   // and a phone screen look alike.
   final double unit = size.shortestSide / 360.0;
+  if (data.pureView) {
+    if (data.layout.showCrosshair) _paintCrosshair(canvas, size, data, unit);
+    return;
+  }
   for (int i = 0; i < data.markers.length; i++) {
     _paintMarker(
       canvas,
@@ -217,7 +234,9 @@ void paintScene(Canvas canvas, Size size, SceneData data) {
     final Paint frame = Paint()
       ..style = PaintingStyle.stroke
       ..strokeWidth = 1.5 * unit
-      ..color = const Color(0xFFD4A84B);
+      ..color = data.nightUi
+          ? const Color(0xFFB71C1C)
+          : const Color(0xFFD4A84B);
     if (data.layout.showScale) {
       _dashedRect(canvas, scaleRect(size, data).inflate(2 * unit), frame, unit);
     }
@@ -228,7 +247,7 @@ void paintScene(Canvas canvas, Size size, SceneData data) {
 }
 
 Offset crosshairOffset(Size size, SceneData data) {
-  final Offset pos = data.layout.crosshairPos;
+  final Offset pos = data.crop.fromSensor(data.layout.crosshairPos);
   final (double x, double y) = sensorToDisplay(
     pos.dx,
     pos.dy,
@@ -264,11 +283,14 @@ void _paintCrosshair(Canvas canvas, Size size, SceneData data, double unit) {
     canvas.drawCircle(center, dot * unit, paint);
   }
 
+  final Color accent = data.nightUi
+      ? const Color(0xFFB71C1C)
+      : Colors.cyanAccent;
   draw(Colors.black, 2.6, 2);
-  draw(Colors.cyanAccent, 1.2, 1.2);
+  draw(accent, 1.2, 1.2);
   if (data.editing) {
     paint
-      ..color = const Color(0xFFD4A84B)
+      ..color = data.nightUi ? const Color(0xFFB71C1C) : const Color(0xFFD4A84B)
       ..style = PaintingStyle.stroke
       ..strokeWidth = 1.5 * unit;
     final Rect ring = Rect.fromCircle(center: center, radius: 22 * unit);
@@ -276,7 +298,9 @@ void _paintCrosshair(Canvas canvas, Size size, SceneData data, double unit) {
       canvas.drawArc(ring, i * math.pi / 8, math.pi / 13, false, paint);
     }
   }
-  if (data.layout.showCrosshairTemp && data.crosshairTemp != null) {
+  if (!data.pureView &&
+      data.layout.showCrosshairTemp &&
+      data.crosshairTemp != null) {
     _paintTemperature(
       canvas,
       size,
@@ -284,7 +308,7 @@ void _paintCrosshair(Canvas canvas, Size size, SceneData data, double unit) {
       center,
       18 * unit,
       data.crosshairTemp!,
-      Colors.cyanAccent,
+      accent,
       unit,
     );
   }
@@ -330,7 +354,13 @@ Rect _place(Size size, Offset pos, double w, double h, double margin) {
 }
 
 /// Draws the part of the camera picture that matches the thermal view.
-void _paintOverlay(Canvas canvas, Size size, OverlayLayer o, double opacity) {
+void _paintOverlay(
+  Canvas canvas,
+  Size size,
+  SceneData data,
+  OverlayLayer o,
+  double opacity,
+) {
   final ui.Image img = o.image;
   final double w = o.width * img.width;
   final double h = w * size.height / size.width;
@@ -341,6 +371,26 @@ void _paintOverlay(Canvas canvas, Size size, OverlayLayer o, double opacity) {
   );
   canvas.save();
   canvas.clipRect(Offset.zero & size);
+  if (data.zoomFactor != 1) {
+    final Rect crop = data.crop;
+    final (double a, double b) = sensorToDisplay(
+      crop.left,
+      crop.top,
+      data.quarterTurns,
+      mirror: data.mirror,
+    );
+    final (double x, double y) = sensorToDisplay(
+      crop.right,
+      crop.bottom,
+      data.quarterTurns,
+      mirror: data.mirror,
+    );
+    canvas.scale(data.zoomFactor);
+    canvas.translate(
+      -math.min(a, x) * size.width,
+      -math.min(b, y) * size.height,
+    );
+  }
   if (o.mirrored) {
     canvas.translate(size.width, 0);
     canvas.scale(-1, 1);
@@ -362,6 +412,7 @@ void _paintImage(
   SceneData data, {
   double opacity = 1,
 }) {
+  final Rect crop = data.crop;
   if (data.usesEnhanceShader) {
     final ui.Image scalar = data.scalarImage!;
     final ui.Image pal = data.paletteImage!;
@@ -380,6 +431,10 @@ void _paintImage(
         ..setFloat(6, data.enhanceStrength.clamp(0.0, 1.0))
         ..setFloat(7, opacity.clamp(0.0, 1.0))
         ..setFloat(8, modeFloat)
+        ..setFloat(9, crop.left)
+        ..setFloat(10, crop.top)
+        ..setFloat(11, crop.width)
+        ..setFloat(12, crop.height)
         ..setImageSampler(0, scalar, filterQuality: FilterQuality.none)
         ..setImageSampler(1, pal, filterQuality: FilterQuality.low);
       canvas.drawRect(Offset.zero & size, Paint()..shader = shader);
@@ -400,7 +455,12 @@ void _paintImage(
   final double h = odd ? size.width : size.height;
   canvas.drawImageRect(
     img,
-    Rect.fromLTWH(0, 0, img.width.toDouble(), img.height.toDouble()),
+    Rect.fromLTWH(
+      crop.left * img.width,
+      crop.top * img.height,
+      crop.width * img.width,
+      crop.height * img.height,
+    ),
     Rect.fromCenter(center: Offset.zero, width: w, height: h),
     Paint()
       ..filterQuality = FilterQuality.medium
@@ -410,9 +470,12 @@ void _paintImage(
 }
 
 Offset markerOffset(Size size, SceneData data, num x, num y) {
+  final Offset position = data.crop.fromSensor(
+    Offset((x + 0.5) / data.sensorWidth, (y + 0.5) / data.sensorHeight),
+  );
   final (double a, double b) = sensorToDisplay(
-    (x + 0.5) / data.sensorWidth,
-    (y + 0.5) / data.sensorHeight,
+    position.dx,
+    position.dy,
     data.quarterTurns,
     mirror: data.mirror,
   );
@@ -457,6 +520,7 @@ void _paintMarker(
   required bool highlighted,
 }) {
   final Offset o = markerOffset(size, data, m.x, m.y);
+  if (!(Offset.zero & size).contains(o)) return;
   final Color color = switch (m.kind) {
     MarkerKind.hottest => const Color(0xFFFF5252),
     MarkerKind.coldest => const Color(0xFF40C4FF),

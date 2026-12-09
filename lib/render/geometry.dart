@@ -1,3 +1,23 @@
+import 'dart:ui';
+
+Rect zoomCropRect(Offset crosshairPos, double zoomFactor) {
+  final double extent = 1 / zoomFactor.clamp(1.0, 4.0);
+  return Rect.fromLTWH(
+    (crosshairPos.dx - extent / 2).clamp(0.0, 1 - extent),
+    (crosshairPos.dy - extent / 2).clamp(0.0, 1 - extent),
+    extent,
+    extent,
+  );
+}
+
+extension SensorCropMapping on Rect {
+  Offset fromSensor(Offset position) =>
+      Offset((position.dx - left) / width, (position.dy - top) / height);
+
+  Offset toSensor(double u, double v) =>
+      Offset(left + u * width, top + v * height);
+}
+
 /// Maps normalised sensor coordinates to the display after rotating the
 /// image clockwise by [turns] quarter turns and, if [mirror] is set,
 /// flipping it horizontally.
