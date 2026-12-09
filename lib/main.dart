@@ -9,11 +9,9 @@ import 'overlay/overlay_engine.dart';
 import 'overlay/visible_camera.dart';
 import 'probe/probe_controller.dart';
 
-void main() {
+Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
-  SystemChrome.setPreferredOrientations(
-    ScreenOrientationMode.auto.orientations,
-  );
+  await SystemChrome.setPreferredOrientations(const [DeviceOrientation.portraitUp]);
   runApp(const T2sThermalApp());
 }
 

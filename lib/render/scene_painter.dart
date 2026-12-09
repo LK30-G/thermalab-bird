@@ -59,7 +59,7 @@ class SceneMarker {
   final String? label;
 }
 
-enum MarkerKind { centre, hottest, coldest, user }
+enum MarkerKind { hottest, coldest, user }
 
 /// Everything needed to draw one frame of the viewer. The same data drives
 /// the screen, photos, videos and the live stream, so they look identical.
@@ -74,6 +74,8 @@ class SceneData {
     required this.scaleHigh,
     required this.markers,
     required this.timestamp,
+    this.uiTurns = 0,
+    this.crosshairTemp,
     this.highlightedMarker,
     this.layout = const SceneLayout(),
     this.editing = false,
@@ -92,6 +94,8 @@ class SceneData {
   final int sensorWidth;
   final int sensorHeight;
   final int quarterTurns;
+  final int uiTurns;
+  final double? crosshairTemp;
   final Palette palette;
   final double scaleLow;
   final double scaleHigh;
@@ -156,6 +160,8 @@ class SceneData {
     sensorWidth: sensorWidth,
     sensorHeight: sensorHeight,
     quarterTurns: quarterTurns,
+    uiTurns: uiTurns,
+    crosshairTemp: crosshairTemp,
     palette: palette,
     scaleLow: scaleLow,
     scaleHigh: scaleHigh,
@@ -195,8 +201,14 @@ void paintScene(Canvas canvas, Size size, SceneData data) {
   // and a phone screen look alike.
   final double unit = size.shortestSide / 360.0;
   for (int i = 0; i < data.markers.length; i++) {
-    _paintMarker(canvas, size, data, data.markers[i], unit,
-        highlighted: i == data.highlightedMarker);
+    _paintMarker(
+      canvas,
+      size,
+      data,
+      data.markers[i],
+      unit,
+      highlighted: i == data.highlightedMarker,
+    );
   }
   if (data.layout.showScale) _paintScale(canvas, size, data, unit);
   if (data.layout.showClock) _paintTimestamp(canvas, size, data, unit);
@@ -218,7 +230,10 @@ void paintScene(Canvas canvas, Size size, SceneData data) {
 Offset crosshairOffset(Size size, SceneData data) {
   final Offset pos = data.layout.crosshairPos;
   final (double x, double y) = sensorToDisplay(
-    pos.dx, pos.dy, data.quarterTurns, mirror: data.mirror,
+    pos.dx,
+    pos.dy,
+    data.quarterTurns,
+    mirror: data.mirror,
   );
   return Offset(x * size.width, y * size.height);
 }
@@ -235,9 +250,16 @@ void _paintCrosshair(Canvas canvas, Size size, SceneData data, double unit) {
       ..strokeWidth = width * unit
       ..strokeCap = StrokeCap.round;
     for (final Offset direction in const [
-      Offset(1, 0), Offset(-1, 0), Offset(0, 1), Offset(0, -1),
+      Offset(1, 0),
+      Offset(-1, 0),
+      Offset(0, 1),
+      Offset(0, -1),
     ]) {
-      canvas.drawLine(center + direction * (5 * unit), center + direction * (18 * unit), paint);
+      canvas.drawLine(
+        center + direction * (5 * unit),
+        center + direction * (18 * unit),
+        paint,
+      );
     }
     canvas.drawCircle(center, dot * unit, paint);
   }
@@ -253,6 +275,18 @@ void _paintCrosshair(Canvas canvas, Size size, SceneData data, double unit) {
     for (int i = 0; i < 16; i++) {
       canvas.drawArc(ring, i * math.pi / 8, math.pi / 13, false, paint);
     }
+  }
+  if (data.layout.showCrosshairTemp && data.crosshairTemp != null) {
+    _paintTemperature(
+      canvas,
+      size,
+      data,
+      center,
+      18 * unit,
+      data.crosshairTemp!,
+      Colors.cyanAccent,
+      unit,
+    );
   }
   canvas.restore();
 }
@@ -278,15 +312,21 @@ double _unit(Size size) => size.shortestSide / 360.0;
 
 /// Places an element of [w] x [h] at fractional position [pos] inside the
 /// image, keeping [margin] to the edges.
+Size _turnedSize(Size size, int turns) =>
+    turns.isOdd ? Size(size.height, size.width) : size;
+
+Rect _placeTurnedCanvas(Canvas canvas, Rect bounds, int turns) {
+  final Size local = _turnedSize(bounds.size, turns);
+  canvas.translate(bounds.center.dx, bounds.center.dy);
+  canvas.rotate(turns * math.pi / 2);
+  canvas.translate(-local.width / 2, -local.height / 2);
+  return Offset.zero & local;
+}
+
 Rect _place(Size size, Offset pos, double w, double h, double margin) {
   final double freeW = math.max(0, size.width - 2 * margin - w);
   final double freeH = math.max(0, size.height - 2 * margin - h);
-  return Rect.fromLTWH(
-    margin + pos.dx * freeW,
-    margin + pos.dy * freeH,
-    w,
-    h,
-  );
+  return Rect.fromLTWH(margin + pos.dx * freeW, margin + pos.dy * freeH, w, h);
 }
 
 /// Draws the part of the camera picture that matches the thermal view.
@@ -327,8 +367,9 @@ void _paintImage(
     final ui.Image pal = data.paletteImage!;
     final ui.FragmentShader shader = data.enhanceProgram!.fragmentShader();
     try {
-      final double modeFloat =
-          data.effectiveEnhanceMode == EnhanceMode.v2 ? 2.0 : 1.0;
+      final double modeFloat = data.effectiveEnhanceMode == EnhanceMode.v2
+          ? 2.0
+          : 1.0;
       shader
         ..setFloat(0, size.width)
         ..setFloat(1, size.height)
@@ -383,8 +424,12 @@ const List<Shadow> _textShadow = <Shadow>[
   Shadow(blurRadius: 1, color: Colors.black),
 ];
 
-TextPainter _text(String s, double fontSize, Color color,
-    {FontWeight weight = FontWeight.w600}) {
+TextPainter _text(
+  String s,
+  double fontSize,
+  Color color, {
+  FontWeight weight = FontWeight.w600,
+}) {
   return TextPainter(
     text: TextSpan(
       text: s,
@@ -413,7 +458,6 @@ void _paintMarker(
 }) {
   final Offset o = markerOffset(size, data, m.x, m.y);
   final Color color = switch (m.kind) {
-    MarkerKind.centre => Colors.white,
     MarkerKind.hottest => const Color(0xFFFF5252),
     MarkerKind.coldest => const Color(0xFF40C4FF),
     MarkerKind.user => const Color(0xFFFFEB3B),
@@ -456,14 +500,15 @@ void _paintMarker(
         ..strokeWidth = 1.4 * unit
         ..color = Colors.black,
     );
-    number.paint(canvas, o - Offset(number.width / 2, number.height / 2));
+    canvas.save();
+    canvas.translate(o.dx, o.dy);
+    canvas.rotate(data.uiTurns * math.pi / 2);
+    number.paint(canvas, Offset(-number.width / 2, -number.height / 2));
+    canvas.restore();
     reach = radius;
   } else {
     void shape(Paint p) {
       switch (m.kind) {
-        case MarkerKind.centre:
-          canvas.drawLine(o - Offset(r, 0), o + Offset(r, 0), p);
-          canvas.drawLine(o - Offset(0, r), o + Offset(0, r), p);
         case MarkerKind.hottest:
         case MarkerKind.coldest:
           final bool up = m.kind == MarkerKind.hottest;
@@ -482,22 +527,52 @@ void _paintMarker(
     shape(stroke);
   }
 
-  final String text = formatTemp(m.temperature);
-  final TextPainter tp = _text(text, 12.5 * unit, color);
+  _paintTemperature(canvas, size, data, o, reach, m.temperature, color, unit);
+}
 
-  // Keep the label inside the image.
-  double dx = o.dx + reach + 3 * unit;
-  if (dx + tp.width > size.width - 4 * unit) {
-    dx = o.dx - reach - 3 * unit - tp.width;
+void _paintTemperature(
+  Canvas canvas,
+  Size size,
+  SceneData data,
+  Offset anchor,
+  double reach,
+  double? temperature,
+  Color color,
+  double unit,
+) {
+  final String text = formatTemp(temperature);
+  final TextPainter tp = _text(text, 12.5 * unit, color);
+  final Size local = _turnedSize(size, data.uiTurns);
+  final (x, y) = displayToSensor(
+    anchor.dx / size.width,
+    anchor.dy / size.height,
+    data.uiTurns,
+  );
+  final Offset o = Offset(x * local.width, y * local.height);
+  final double margin = 3 * unit;
+  double dx = o.dx + reach + margin;
+  if (dx + tp.width > local.width - margin) {
+    dx = o.dx - reach - margin - tp.width;
   }
-  double dy = o.dy - tp.height / 2;
-  dy = dy.clamp(2 * unit, size.height - tp.height - 2 * unit);
-  final Offset textAt = Offset(dx, dy);
+  final Offset textAt = Offset(
+    dx.clamp(margin, math.max(margin, local.width - tp.width - margin)),
+    (o.dy - tp.height / 2).clamp(
+      margin,
+      math.max(margin, local.height - tp.height - margin),
+    ),
+  );
+  canvas.save();
+  canvas.clipRect(Offset.zero & size);
+  _placeTurnedCanvas(canvas, Offset.zero & size, data.uiTurns);
   if (data.labelOutline > 0) {
-    _outlined(text, 12.5 * unit, data.labelOutline == 2 ? 4.5 * unit : 2.6 * unit)
-        .paint(canvas, textAt);
+    _outlined(
+      text,
+      12.5 * unit,
+      data.labelOutline == 2 ? 4.5 * unit : 2.6 * unit,
+    ).paint(canvas, textAt);
   }
   tp.paint(canvas, textAt);
+  canvas.restore();
 }
 
 /// Black stroked copy of a label, drawn underneath it for contrast.
@@ -545,13 +620,16 @@ _ScaleGeometry _scaleGeometry(Size size, SceneData data) {
       ),
   ];
   final double labelW = labels.map((TextPainter t) => t.width).reduce(math.max);
-  final TextPainter unitLabel =
-      _text('°C', 10 * unit, Colors.white70, weight: FontWeight.w500);
+  final TextPainter unitLabel = _text(
+    '°C',
+    10 * unit,
+    Colors.white70,
+    weight: FontWeight.w500,
+  );
   final double plateW = labelW + 10 * unit + barW + 4 * unit;
   final double top = 6 * unit + unitLabel.height + 2 * unit;
   final double plateH = top + barH + 8 * unit;
-  final Rect plate =
-      _place(size, data.layout.scalePos, plateW, plateH, 6 * unit);
+  final Rect plate = Rect.fromLTWH(0, 0, plateW, plateH);
   final Rect bar = Rect.fromLTWH(
     plate.right - 4 * unit - barW,
     plate.top + top,
@@ -562,10 +640,24 @@ _ScaleGeometry _scaleGeometry(Size size, SceneData data) {
 }
 
 /// Box of the colour scale for the given output size.
-Rect scaleRect(Size size, SceneData data) => _scaleGeometry(size, data).plate;
+Rect scaleRect(Size size, SceneData data) =>
+    _scaleBounds(size, data, _scaleGeometry(size, data));
+
+Rect _scaleBounds(Size size, SceneData data, _ScaleGeometry geometry) {
+  final dimensions = _turnedSize(geometry.plate.size, data.uiTurns);
+  return _place(
+    size,
+    data.layout.scalePos,
+    dimensions.width,
+    dimensions.height,
+    6 * _unit(size),
+  );
+}
 
 void _paintScale(Canvas canvas, Size size, SceneData data, double unit) {
   final _ScaleGeometry g = _scaleGeometry(size, data);
+  canvas.save();
+  _placeTurnedCanvas(canvas, _scaleBounds(size, data, g), data.uiTurns);
   final Rect bar = g.bar;
   canvas.drawRRect(
     RRect.fromRectAndRadius(g.plate, Radius.circular(5 * unit)),
@@ -583,7 +675,9 @@ void _paintScale(Canvas canvas, Size size, SceneData data, double unit) {
         bar.topCenter,
         bar.bottomCenter,
         colors,
-        <double>[for (int i = 0; i < colors.length; i++) i / (colors.length - 1)],
+        <double>[
+          for (int i = 0; i < colors.length; i++) i / (colors.length - 1),
+        ],
       ),
   );
   canvas.drawRect(
@@ -597,10 +691,7 @@ void _paintScale(Canvas canvas, Size size, SceneData data, double unit) {
   for (int i = 0; i < ticks; i++) {
     final double y = bar.top + bar.height * i / (ticks - 1);
     final TextPainter tp = g.labels[i];
-    tp.paint(
-      canvas,
-      Offset(bar.left - 5 * unit - tp.width, y - tp.height / 2),
-    );
+    tp.paint(canvas, Offset(bar.left - 5 * unit - tp.width, y - tp.height / 2));
     canvas.drawLine(
       Offset(bar.left - 3 * unit, y),
       Offset(bar.left, y),
@@ -616,6 +707,7 @@ void _paintScale(Canvas canvas, Size size, SceneData data, double unit) {
       bar.top - 2 * unit - g.unitLabel.height,
     ),
   );
+  canvas.restore();
 }
 
 int _rgbaToArgb(int v) =>
@@ -638,20 +730,34 @@ TextPainter _clockText(Size size, SceneData data) => _text(
 Rect clockRect(Size size, SceneData data) {
   final double unit = _unit(size);
   final TextPainter tp = _clockText(size, data);
+  return _clockBounds(size, data, tp, unit);
+}
+
+Rect _clockBounds(Size size, SceneData data, TextPainter text, double unit) {
+  final dimensions = _turnedSize(
+    Size(text.width + 10 * unit, text.height + 5 * unit),
+    data.uiTurns,
+  );
   return _place(
     size,
     data.layout.clockPos,
-    tp.width + 10 * unit,
-    tp.height + 5 * unit,
+    dimensions.width,
+    dimensions.height,
     0,
   );
 }
 
 void _paintTimestamp(Canvas canvas, Size size, SceneData data, double unit) {
   final TextPainter tp = _clockText(size, data);
-  final Rect plate = clockRect(size, data);
+  canvas.save();
+  final Rect plate = _placeTurnedCanvas(
+    canvas,
+    _clockBounds(size, data, tp, unit),
+    data.uiTurns,
+  );
   canvas.drawRect(plate, Paint()..color = const Color(0x8C000000));
   tp.paint(canvas, plate.topLeft + Offset(5 * unit, 2.5 * unit));
+  canvas.restore();
 }
 
 /// Screen painter wrapper around [paintScene].

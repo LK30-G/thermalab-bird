@@ -28,25 +28,18 @@ SceneData? buildScene(
   final List<SceneMarker> markers = <SceneMarker>[
     if (layout.showColdest)
       SceneMarker(
-      x: cold.$1,
-      y: cold.$2,
-      temperature: s.minTemp,
-      kind: MarkerKind.coldest,
-    ),
+        x: cold.$1,
+        y: cold.$2,
+        temperature: s.minTemp,
+        kind: MarkerKind.coldest,
+      ),
     if (layout.showHottest)
       SceneMarker(
-      x: hot.$1,
-      y: hot.$2,
-      temperature: s.maxTemp,
-      kind: MarkerKind.hottest,
-    ),
-    if (layout.showCentre)
-      SceneMarker(
-      x: (f.width ~/ 2).toDouble(),
-      y: (f.height ~/ 2).toDouble(),
-      temperature: s.centerTemp,
-      kind: MarkerKind.centre,
-    ),
+        x: hot.$1,
+        y: hot.$2,
+        temperature: s.maxTemp,
+        kind: MarkerKind.hottest,
+      ),
   ];
   int? highlighted;
   for (int i = 0; i < c.measurePoints.length; i++) {
@@ -68,6 +61,13 @@ SceneData? buildScene(
     sensorWidth: f.width,
     sensorHeight: f.height,
     quarterTurns: c.quarterTurns,
+    uiTurns: c.effectiveUiTurns,
+    crosshairTemp: layout.showCrosshair && layout.showCrosshairTemp
+        ? c.temperatureAt(
+            (layout.crosshairPos.dx * f.width).floor().clamp(0, f.width - 1),
+            (layout.crosshairPos.dy * f.height).floor().clamp(0, f.height - 1),
+          )
+        : null,
     palette: c.palette,
     scaleLow: c.scaleLow,
     scaleHigh: c.scaleHigh,

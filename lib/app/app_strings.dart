@@ -71,6 +71,12 @@ class AppStrings {
   );
 
   String localizeResult(String raw) {
+    final saved = _savedResult.firstMatch(raw);
+    if (saved != null) {
+      return text('Saved {0} files to {1}', [saved[1], text(saved[2]!)]);
+    }
+    final exported = _exportedResult.firstMatch(raw);
+    if (exported != null) return text('Exported {0} files', [exported[1]]);
     final Match? shading = _lensShadingResult.firstMatch(raw);
     if (shading != null) {
       return text('Lens shading corrected (up to {0} at the edges)', [
@@ -86,6 +92,9 @@ class AppStrings {
     }
     return text(raw);
   }
+
+  static final _savedResult = RegExp(r'^Saved (\d+) files to (.+)$');
+  static final _exportedResult = RegExp(r'^Exported (\d+) files$');
 
   static const _paletteZh = <String, String>{
     'Iron': '铁红',
@@ -153,7 +162,13 @@ class AppStrings {
     'Show': '显示元素',
     'Clock': '时钟',
     'Colour bar': '色条',
-    'Centre': '中心',
+    'Crosshair temp': '准星测温',
+    'Save locally': '保存到本地',
+    'Saved {0} files to {1}': '已保存 {0} 个文件至 {1}',
+    'Downloads/thermaLab_Bird': '下载/thermaLab_Bird',
+    'Save failed: {0}': '保存失败（{0}）',
+    'Exported {0} files': '已导出 {0} 个文件',
+    'Export failed: {0}': '导出失败（{0}）',
     'Max': '最高',
     'Min': '最低',
     'Crosshair': '电子准星',
@@ -163,8 +178,6 @@ class AppStrings {
     'Anti-sky': '冷天空压制',
     'Sharpness {0}%': '锐化 {0}%',
     'Detail {0}%': '细节 {0}%',
-    'View': '画面方向',
-    'Rotate image only {0}°': '仅旋转画面 {0}°',
     'Label outline': '标签描边',
     'Shadow': '阴影',
     'Normal': '普通',

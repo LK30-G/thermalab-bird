@@ -213,8 +213,6 @@ class _ViewerPageState extends State<ViewerPage> {
 
   @override
   Widget build(BuildContext context) {
-    final bool landscape =
-        MediaQuery.orientationOf(context) == Orientation.landscape;
     return ListenableBuilder(
       listenable: Listenable.merge(<Listenable>[
         c,
@@ -223,6 +221,9 @@ class _ViewerPageState extends State<ViewerPage> {
         camera,
       ]),
       builder: (context, _) {
+        final int uiTurns = c.effectiveUiTurns;
+        final bool sideways = uiTurns.isOdd;
+        final bool topOnRight = uiTurns == 1;
         final bool sceneReady =
             c.streaming && c.image != null && !c.calibrationPending;
         final bool draggingLayout = _dragElement != null && sceneReady;
@@ -247,41 +248,40 @@ class _ViewerPageState extends State<ViewerPage> {
           maintainSize: true,
           maintainAnimation: true,
           maintainState: true,
-          child: _toolbar(landscape),
+          child: _toolbar(),
         );
-        final Widget viewport = Stack(
-          fit: StackFit.expand,
-          children: [
-            scene,
-            if (!_editing) ...[
-              Positioned(
-                top: 4,
-                left: 8,
-                right: 8,
-                child: Column(
-                  mainAxisSize: MainAxisSize.min,
-                  crossAxisAlignment: CrossAxisAlignment.stretch,
-                  spacing: 4,
-                  children: [
-                    Row(
-                      children: [
-                        Flexible(child: _badges()),
-                        const Spacer(),
-                        if (landscape)
-                          Flexible(flex: 4, child: _secondaryBar()),
-                      ],
-                    ),
-                    if (landscape &&
-                        c.quickActions.isNotEmpty &&
-                        _dragging == null)
-                      _quickBar(),
-                  ],
+        final Widget viewport = LayoutBuilder(
+          builder: (context, viewportBounds) => Stack(
+            fit: StackFit.expand,
+            children: [
+              scene,
+              if (!_editing) ...[
+                Positioned(
+                  top: 4,
+                  left: 8,
+                  right: 8,
+                  child: Align(
+                    alignment: !sideways || topOnRight
+                        ? Alignment.topLeft
+                        : Alignment.topRight,
+                    child: RotatedBox(quarterTurns: uiTurns, child: _badges()),
+                  ),
                 ),
-              ),
-              if (!landscape && c.quickActions.isNotEmpty && _dragging == null)
-                Positioned(left: 8, right: 8, bottom: 6, child: _quickBar()),
+                if (c.quickActions.isNotEmpty && _dragging == null)
+                  Positioned(
+                    left: !sideways || !topOnRight ? 8 : null,
+                    right: !sideways || topOnRight ? 8 : null,
+                    top: sideways ? 12 : null,
+                    // Leave the lower half clear for the default clock.
+                    bottom: sideways ? viewportBounds.maxHeight / 2 : 6,
+                    child: RotatedBox(
+                      quarterTurns: uiTurns,
+                      child: _quickBar(),
+                    ),
+                  ),
+              ],
             ],
-          ],
+          ),
         );
         return Scaffold(
           backgroundColor: Colors.black,
@@ -290,64 +290,56 @@ class _ViewerPageState extends State<ViewerPage> {
               builder: (context, bounds) => Stack(
                 fit: StackFit.expand,
                 children: [
-                  if (landscape)
-                    Row(
-                      children: [
-                        Expanded(child: viewport),
-                        SizedBox(width: 96, child: controls),
-                      ],
-                    )
-                  else
-                    Column(
-                      children: [
-                        SizedBox(
-                          height: 44,
-                          child: Visibility(
-                            visible: !_editing,
-                            child: Align(
-                              alignment: Alignment.centerRight,
-                              child: _editButton(),
-                            ),
+                  Column(
+                    children: [
+                      SizedBox(
+                        height: 44,
+                        child: Visibility(
+                          visible: !_editing,
+                          child: Align(
+                            alignment: Alignment.centerRight,
+                            child: _editButton(),
                           ),
                         ),
-                        Expanded(child: viewport),
-                        // Reserve the same space while editing.
-                        Visibility(
-                          visible: !_editing,
-                          maintainSize: true,
-                          maintainAnimation: true,
-                          maintainState: true,
-                          child: _secondaryBar(),
-                        ),
-                        controls,
-                      ],
-                    ),
+                      ),
+                      Expanded(child: viewport),
+                      // Reserve the same space while editing.
+                      Visibility(
+                        visible: !_editing,
+                        maintainSize: true,
+                        maintainAnimation: true,
+                        maintainState: true,
+                        child: _secondaryBar(),
+                      ),
+                      controls,
+                    ],
+                  ),
                   if (_editing)
                     Positioned(
-                      right: 4,
+                      right: !sideways || !topOnRight ? 4 : null,
                       bottom: 4,
-                      top: landscape ? 4 : null,
-                      left: landscape ? null : 4,
-                      width: landscape
-                          ? (bounds.maxWidth * .42).clamp(0, 300)
-                          : null,
+                      top: sideways ? 4 : null,
+                      left: !sideways || topOnRight ? 4 : null,
                       child: IgnorePointer(
                         ignoring: draggingLayout,
                         child: AnimatedOpacity(
                           opacity: draggingLayout ? .12 : 1,
                           duration: const Duration(milliseconds: 140),
-                          child: EditPanel(
-                            maxHeight: landscape
-                                ? bounds.maxHeight - 8
-                                : bounds.maxHeight * .42,
-                            controller: c,
-                            onDone: () {
-                              c.setLayout(c.layout);
-                              setState(() {
-                                _editing = false;
-                                _dragElement = null;
-                              });
-                            },
+                          child: RotatedBox(
+                            quarterTurns: uiTurns,
+                            child: EditPanel(
+                              maxHeight: sideways
+                                  ? (bounds.maxWidth * .42).clamp(0, 300)
+                                  : bounds.maxHeight * .42,
+                              controller: c,
+                              onDone: () {
+                                c.setLayout(c.layout);
+                                setState(() {
+                                  _editing = false;
+                                  _dragElement = null;
+                                });
+                              },
+                            ),
                           ),
                         ),
                       ),
@@ -366,7 +358,7 @@ class _ViewerPageState extends State<ViewerPage> {
     onPressed: c.image == null || c.calibrationPending
         ? null
         : () => setState(() => _editing = true),
-    icon: const _EditLayoutIcon(),
+    icon: _turnControl(const _EditLayoutIcon()),
   );
 
   Widget _badges() => Wrap(
@@ -714,7 +706,7 @@ class _ViewerPageState extends State<ViewerPage> {
     );
     // The whole display (image and annotations) turns as one; touches are
     // mapped back by RotatedBox, so dragging works in any orientation.
-    return RotatedBox(quarterTurns: c.viewTurns % 4, child: scene);
+    return scene;
   }
 
   void _finishLayoutDrag() {
@@ -723,7 +715,28 @@ class _ViewerPageState extends State<ViewerPage> {
     c.setLayout(c.layout);
   }
 
-  Widget _toolbar(bool landscape) {
+  Widget _turnControl(Widget child) =>
+      _TurningControl(turns: c.effectiveUiTurns, child: child);
+
+  Future<void> _openSettings() async {
+    try {
+      await c.applySecondaryPageOrientation();
+      if (!mounted) return;
+      await Navigator.of(context).push(
+        MaterialPageRoute<void>(
+          builder: (_) => SettingsPage(
+            controller: c,
+            capture: capture,
+            overlay: widget.overlay,
+          ),
+        ),
+      );
+    } finally {
+      await c.applyViewerOrientation();
+    }
+  }
+
+  Widget _toolbar() {
     final bool ready = c.streaming && c.image != null && !c.calibrationPending;
     final bool recording = capture.recording;
     final Duration d = capture.recordingDuration;
@@ -734,15 +747,20 @@ class _ViewerPageState extends State<ViewerPage> {
       return GestureDetector(
         behavior: HitTestBehavior.opaque,
         onTap: () => setState(() => _videoMode = video),
-        child: Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 6),
-          child: Text(
-            text,
-            style: TextStyle(
-              color: selected ? gold : Colors.white70,
-              fontSize: 13,
-              fontWeight: FontWeight.w600,
-              letterSpacing: 1.6,
+        child: SizedBox(
+          width: 70,
+          height: 58,
+          child: Center(
+            child: _turnControl(
+              Text(
+                text,
+                style: TextStyle(
+                  color: selected ? gold : Colors.white70,
+                  fontSize: 13,
+                  fontWeight: FontWeight.w600,
+                  letterSpacing: 1.6,
+                ),
+              ),
             ),
           ),
         ),
@@ -750,13 +768,14 @@ class _ViewerPageState extends State<ViewerPage> {
     }
 
     final Widget modes = recording
-        ? Text(
-            '● ${d.inMinutes.toString().padLeft(2, '0')}:'
-            '${(d.inSeconds % 60).toString().padLeft(2, '0')}',
-            style: const TextStyle(color: Colors.redAccent, fontSize: 15),
+        ? _turnControl(
+            Text(
+              '● ${d.inMinutes.toString().padLeft(2, '0')}:'
+              '${(d.inSeconds % 60).toString().padLeft(2, '0')}',
+              style: const TextStyle(color: Colors.redAccent, fontSize: 15),
+            ),
           )
-        : Flex(
-            direction: landscape ? Axis.vertical : Axis.horizontal,
+        : Row(
             mainAxisSize: MainAxisSize.min,
             children: [
               modeLabel(AppStrings.of(context).text('PHOTO'), false),
@@ -780,42 +799,49 @@ class _ViewerPageState extends State<ViewerPage> {
       _ToolButton(
         icon: Icons.settings,
         label: AppStrings.of(context).text('Settings'),
-        onPressed: () => Navigator.of(context).push(
-          MaterialPageRoute<void>(
-            builder: (_) => SettingsPage(
-              controller: c,
-              capture: capture,
-              overlay: widget.overlay,
-            ),
-          ),
-        ),
+        onPressed: _openSettings,
       ),
     ];
-    if (landscape) {
-      return LayoutBuilder(
-        builder: (context, bounds) => SingleChildScrollView(
-          child: ConstrainedBox(
-            constraints: BoxConstraints(minHeight: bounds.maxHeight),
-            child: Column(
-              mainAxisAlignment: MainAxisAlignment.spaceEvenly,
-              children: [_editButton(), modes, ...buttons],
-            ),
-          ),
-        ),
-      );
-    }
     return Column(
       mainAxisSize: MainAxisSize.min,
       children: [
-        SizedBox(height: 32, child: Center(child: modes)),
+        SizedBox(height: 58, child: Center(child: modes)),
         Row(
           mainAxisAlignment: MainAxisAlignment.spaceEvenly,
-          children: buttons,
+          children: buttons.map(_turnControl).toList(),
         ),
         const SizedBox(height: 8),
       ],
     );
   }
+}
+
+class _TurningControl extends StatefulWidget {
+  const _TurningControl({required this.turns, required this.child});
+
+  final int turns;
+  final Widget child;
+
+  @override
+  State<_TurningControl> createState() => _TurningControlState();
+}
+
+class _TurningControlState extends State<_TurningControl> {
+  late int _turns = widget.turns == 3 ? -1 : widget.turns;
+
+  @override
+  void didUpdateWidget(covariant _TurningControl oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    _turns += (widget.turns - _turns + 2) % 4 - 2;
+  }
+
+  @override
+  Widget build(BuildContext context) => AnimatedRotation(
+    turns: _turns / 4,
+    duration: const Duration(milliseconds: 200),
+    curve: Curves.easeOut,
+    child: widget.child,
+  );
 }
 
 enum _ReleaseMode { photo, video, recording }

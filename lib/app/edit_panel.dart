@@ -35,8 +35,7 @@ class _EditPanelState extends State<EditPanel> {
   @override
   Widget build(BuildContext context) {
     final ProbeController c = widget.controller;
-    final bool bottomDocked =
-        MediaQuery.orientationOf(context) == Orientation.portrait;
+    final bool bottomDocked = !c.effectiveUiTurns.isOdd;
     final SceneLayout l = c.layout;
     void layout(SceneLayout v) => c.setLayout(v, persist: false);
 
@@ -118,13 +117,6 @@ class _EditPanelState extends State<EditPanel> {
                             on: l.showScale,
                             onTap: () =>
                                 layout(l.copyWith(showScale: !l.showScale)),
-                          ),
-                          _Toggle(
-                            icon: Icons.add,
-                            label: AppStrings.of(context).text('Centre'),
-                            on: l.showCentre,
-                            onTap: () =>
-                                layout(l.copyWith(showCentre: !l.showCentre)),
                           ),
                           _Toggle(
                             icon: Icons.change_history,
@@ -295,21 +287,6 @@ class _EditPanelState extends State<EditPanel> {
                           ),
                         ),
                       _Section(
-                        title: AppStrings.of(context).text('View'),
-                        children: <Widget>[
-                          _Toggle(
-                            icon: Icons.screen_rotation_alt,
-                            label: AppStrings.of(context).text(
-                              'Rotate image only {0}°',
-                              [c.viewTurns * 90],
-                            ),
-                            on: false,
-                            onTap: () =>
-                                c.applySetting('viewTurns', c.viewTurns + 1),
-                          ),
-                        ],
-                      ),
-                      _Section(
                         title: AppStrings.of(context).text('Label outline'),
                         children: <Widget>[
                           for (final (int v, String name)
@@ -348,8 +325,8 @@ class _EditPanelState extends State<EditPanel> {
 
     void nudge(int x, int y) {
       final Offset pos = c.layout.crosshairPos;
-      final int turns = (c.quarterTurns + c.viewTurns) % 4;
-      // RotatedBox applies the view rotation after the sensor-space mirror.
+      final int turns = (c.quarterTurns + c.effectiveUiTurns) % 4;
+      // RotatedBox applies the UI rotation after the sensor-space mirror.
       final (double a, double b) = sensorToDisplay(
         pos.dx,
         pos.dy,
@@ -359,12 +336,12 @@ class _EditPanelState extends State<EditPanel> {
       final (double displayX, double displayY) = sensorToDisplay(
         a,
         b,
-        c.viewTurns,
+        c.effectiveUiTurns,
       );
       final (double baseX, double baseY) = displayToSensor(
         displayX + x / (turns.isOdd ? height : width),
         displayY + y / (turns.isOdd ? width : height),
-        c.viewTurns,
+        c.effectiveUiTurns,
       );
       final (double u, double v) = displayToSensor(
         baseX,
@@ -378,6 +355,13 @@ class _EditPanelState extends State<EditPanel> {
     return _Section(
       title: strings.text('Crosshair adjustment'),
       children: [
+        _Toggle(
+          label: strings.text('Crosshair temp'),
+          on: c.layout.showCrosshairTemp,
+          onTap: () => c.setLayout(
+            c.layout.copyWith(showCrosshairTemp: !c.layout.showCrosshairTemp),
+          ),
+        ),
         for (final (String arrow, String direction, int x, int y) in const [
           ('↑', 'Up', 0, -1),
           ('↓', 'Down', 0, 1),

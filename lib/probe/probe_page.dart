@@ -24,6 +24,14 @@ class ProbePage extends StatefulWidget {
 class _ProbePageState extends State<ProbePage> {
   ProbeController get c => widget.controller;
 
+  Future<void> _showResult(Future<String?> action) async {
+    final result = await action;
+    if (!mounted || result == null) return;
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(content: Text(AppStrings.of(context).localizeResult(result))),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     return ListenableBuilder(
@@ -38,9 +46,14 @@ class _ProbePageState extends State<ProbePage> {
               onPressed: c.busy ? null : c.refreshDevices,
             ),
             IconButton(
+              tooltip: AppStrings.of(context).text('Save locally'),
+              icon: const Icon(Icons.save_alt),
+              onPressed: () => _showResult(c.saveSnapshotLocally()),
+            ),
+            IconButton(
               tooltip: AppStrings.of(context).text('Export snapshot'),
               icon: const Icon(Icons.ios_share),
-              onPressed: c.frame == null ? null : c.exportSnapshot,
+              onPressed: () => _showResult(c.exportSnapshot()),
             ),
           ],
         ),

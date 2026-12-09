@@ -86,7 +86,9 @@ class SettingsPage extends StatelessWidget {
                     ),
                 ],
                 onChanged: (value) {
-                  if (value != null) c.setOrientationMode(value);
+                  if (value != null) {
+                    c.setOrientationMode(value, secondaryPage: true);
+                  }
                 },
               ),
             ),
@@ -536,11 +538,15 @@ class SettingsPage extends StatelessWidget {
                 ),
               ),
               trailing: const Icon(Icons.chevron_right),
-              onTap: () => Navigator.of(context).push(
-                MaterialPageRoute<void>(
-                  builder: (_) => ProbePage(controller: c),
-                ),
-              ),
+              onTap: () async {
+                await c.applySecondaryPageOrientation();
+                if (!context.mounted) return;
+                await Navigator.of(context).push(
+                  MaterialPageRoute<void>(
+                    builder: (_) => ProbePage(controller: c),
+                  ),
+                );
+              },
             ),
             AboutListTile(
               applicationName: 'thermaLab Bird',

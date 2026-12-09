@@ -32,15 +32,22 @@ final Set<String> kKnownV2UsbIds = <String>{
     if (c.revision == HardwareRevision.v2) c.usbId,
 };
 
+int gravityAngleToUiTurns(int angle, int currentTurns) {
+  if ((angle >= 330 && angle <= 359) || (angle >= 0 && angle <= 30)) {
+    return 0;
+  }
+  if (angle >= 60 && angle <= 120) return 1;
+  if (angle >= 240 && angle <= 300) return 3;
+  return currentTurns;
+}
+
 enum ScreenOrientationMode {
   auto,
   landscape,
   portrait;
 
-  static ScreenOrientationMode parse(Object? value) => values.firstWhere(
-    (mode) => mode.name == value,
-    orElse: () => auto,
-  );
+  static ScreenOrientationMode parse(Object? value) =>
+      values.firstWhere((mode) => mode.name == value, orElse: () => auto);
 
   List<DeviceOrientation> get orientations => [
     if (this != landscape) DeviceOrientation.portraitUp,
@@ -101,10 +108,15 @@ class FrameStats {
 }
 
 class ProbeController extends ChangeNotifier {
-  ProbeController({UvcCamera? camera}) : _camera = camera ?? uvcCamera {
+  ProbeController({UvcCamera? camera, SharePlus? share})
+    : _camera = camera ?? uvcCamera,
+      _share = share ?? SharePlus.instance {
+    if (Platform.isAndroid) unawaited(_listenForOrientation());
     _deviceEventsSub = _camera.deviceEvents.listen((UvcDeviceEvent event) {
-      log('USB ${event.type.name}: ${event.device.displayName} '
-          '(${usbId(event.device.vendorId, event.device.productId)})');
+      log(
+        'USB ${event.type.name}: ${event.device.displayName} '
+        '(${usbId(event.device.vendorId, event.device.productId)})',
+      );
       if (event.type == UvcDeviceEventType.detached &&
           event.device.deviceId == device?.deviceId) {
         unawaited(disconnect(keepLog: true));
@@ -116,13 +128,14 @@ class ProbeController extends ChangeNotifier {
       }
     });
     _streamErrorSub = _camera.streamErrors.listen((UvcStreamError e) {
-      final StreamErrorClassification classified =
-          _streamErrorClassifier.classify(e.message);
+      final StreamErrorClassification classified = _streamErrorClassifier
+          .classify(e.message);
       log(classified.logMessage);
     });
   }
 
   final UvcCamera _camera;
+  final SharePlus _share;
   StreamSubscription<UvcDeviceEvent>? _deviceEventsSub;
   StreamSubscription<UvcStreamError>? _streamErrorSub;
 
@@ -139,12 +152,70 @@ class ProbeController extends ChangeNotifier {
   List<QuickAction> quickActions = QuickAction.defaults;
   AppLanguage appLanguage = AppLanguage.system;
 
-  Future<void> applyOrientation() =>
+  static const _orientation = EventChannel('t2s_thermal/orientation');
+  static const _orientationControl = MethodChannel('t2s_thermal/orientation');
+  bool _listeningForOrientation = false;
+  int deviceUiTurns = 0;
+  int _lastLandscapeTurns = 3;
+
+  int get effectiveUiTurns => switch (orientationMode) {
+    ScreenOrientationMode.portrait => 0,
+    ScreenOrientationMode.landscape => _lastLandscapeTurns,
+    ScreenOrientationMode.auto => deviceUiTurns,
+  };
+
+  Future<void> _listenForOrientation() async {
+    _listeningForOrientation = true;
+    // Activate explicitly so a missing native implementation is silent.
+    _orientation.binaryMessenger.setMessageHandler(_orientation.name, (
+      data,
+    ) async {
+      if (data != null && _listeningForOrientation) {
+        final turns = _orientation.codec.decodeEnvelope(data);
+        if (turns is int && (turns == 0 || turns == 1 || turns == 3)) {
+          final previous = effectiveUiTurns;
+          deviceUiTurns = turns;
+          if (turns.isOdd) _lastLandscapeTurns = turns;
+          if (effectiveUiTurns != previous) notifyListeners();
+        }
+      }
+      return null;
+    });
+    try {
+      await _orientationControl.invokeMethod<void>('listen');
+    } on MissingPluginException {
+      _stopOrientationMessages();
+    }
+  }
+
+  void _stopOrientationMessages() {
+    _listeningForOrientation = false;
+    _orientation.binaryMessenger.setMessageHandler(_orientation.name, null);
+  }
+
+  Future<void> _cancelOrientation() async {
+    _stopOrientationMessages();
+    try {
+      await _orientationControl.invokeMethod<void>('cancel');
+    } on MissingPluginException {
+      // The native channel is unavailable.
+    }
+  }
+
+  Future<void> applyViewerOrientation() =>
+      SystemChrome.setPreferredOrientations(const [
+        DeviceOrientation.portraitUp,
+      ]);
+
+  Future<void> applySecondaryPageOrientation() =>
       SystemChrome.setPreferredOrientations(orientationMode.orientations);
 
-  Future<void> setOrientationMode(ScreenOrientationMode value) async {
+  Future<void> setOrientationMode(
+    ScreenOrientationMode value, {
+    bool secondaryPage = false,
+  }) async {
     orientationMode = value;
-    final Future<void> applying = applyOrientation();
+    final applying = secondaryPage ? applySecondaryPageOrientation() : null;
     notifyListeners();
     final SharedPreferences prefs = await SharedPreferences.getInstance();
     await prefs.setString('orientationMode', value.name);
@@ -209,7 +280,6 @@ class ProbeController extends ChangeNotifier {
   /// Clockwise quarter turns of the whole display (image, scale, clock and
   /// markers together) on the phone screen, for portrait or landscape use.
   /// Photos, videos and the stream keep the reading orientation.
-  int viewTurns = 0;
 
   /// Outline around marker labels: 0 shadow only, 1 normal, 2 thick.
   int labelOutline = 1;
@@ -388,9 +458,10 @@ class ProbeController extends ChangeNotifier {
     appLanguage = AppLanguage.parse(prefs.get('appLanguage'));
     final Object? savedQuickActions = prefs.get('quickActions');
     quickActions = QuickAction.decode(
-      savedQuickActions is List ? savedQuickActions.whereType<String>().toList() : null,
+      savedQuickActions is List
+          ? savedQuickActions.whereType<String>().toList()
+          : null,
     );
-    final Future<void> applyingOrientation = applyOrientation();
     quarterTurns = prefs.getInt('quarterTurns') ?? 1;
     minSpan = prefs.getDouble('minSpan') ?? 10.0;
     autoShutter = prefs.getBool('autoShutter') ?? true;
@@ -406,7 +477,6 @@ class ProbeController extends ChangeNotifier {
               : const SceneLayout());
     labelOutline = prefs.getInt('labelOutline') ?? 1;
     mirror = prefs.getBool('mirror') ?? false;
-    viewTurns = prefs.getInt('viewTurns') ?? 0;
     flatFieldEnabled = prefs.getBool('flatFieldEnabled') ?? true;
     final ThermalEnhanceConfig enhance = ThermalEnhanceConfig.fromPrefs(prefs);
     enhanceMode = enhance.enhanceMode;
@@ -423,7 +493,6 @@ class ProbeController extends ChangeNotifier {
     );
     unawaited(_initEnhancer());
     notifyListeners();
-    await applyingOrientation;
   }
 
   Future<void> _initEnhancer() async {
@@ -515,10 +584,7 @@ class ProbeController extends ChangeNotifier {
         flatFieldEnabled = value;
         await prefs.setBool('flatFieldEnabled', value);
       case 'viewTurns':
-        final int? v = asInt();
-        if (v == null) return;
-        viewTurns = v % 4;
-        await prefs.setInt('viewTurns', viewTurns);
+        return;
       case 'mirror':
         if (value is! bool) return;
         mirror = value;
@@ -1835,128 +1901,170 @@ class ProbeController extends ChangeNotifier {
   // Export
   // ---------------------------------------------------------------------
 
-  /// Writes the current raw frame plus a JSON report and opens the share
-  /// sheet, so the data can be analysed elsewhere.
-  Future<void> exportSnapshot() async {
+  static const _storage = MethodChannel('t2s_thermal/storage');
+  static const _snapshotFolder = 'thermaLab_Bird';
+
+  String _snapshotStamp() =>
+      DateTime.now().toIso8601String().replaceAll(':', '-');
+
+  Future<List<({String filename, String mimeType, Uint8List bytes})>>
+  _buildSnapshotEntries(String stamp) async {
     final T2sFrame? f = frame;
-    if (f == null) {
-      log('Nothing to export yet');
-      return;
-    }
-    try {
-      final Directory dir = await getTemporaryDirectory();
-      final String stamp = DateTime.now()
-          .toIso8601String()
-          .replaceAll(':', '-')
-          .split('.')
-          .first;
-      final File bin = File('${dir.path}/t2s_frame_$stamp.bin');
-      await bin.writeAsBytes(f.rawBytes);
-      final List<File> files = <File>[bin];
-      if (correction != null) {
-        final File ref = File('${dir.path}/t2s_shutter_reference_$stamp.f32');
-        await ref.writeAsBytes(correction!.reference.buffer.asUint8List());
-        files.add(ref);
-      }
-
-      final TemperatureTable? t = table;
-      final FrameStats? s = stats;
-      final Map<String, Object?> report = <String, Object?>{
-        'app': 'thermaLab diagnostics',
-        'timestamp': DateTime.now().toIso8601String(),
-        'device': device == null
-            ? null
-            : buildDiagnosticsDeviceMap(
-                usbId: usbId(device!.vendorId, device!.productId),
-                manufacturer: device!.manufacturerName,
-                product: device!.productName,
-                usbSerial: device!.serialNumber,
-                metadataSerial: f.meta?.serialNumber,
-              ),
-        'modes': modes.map((UvcCameraMode m) => m.label).toList(),
-        'mode': mode?.label,
-        'frame': <String, Object?>{
-          'width': f.width,
-          'imageHeight': f.height,
-          'bytes': f.rawBytes.length,
-          'fps': fps,
-          'framesReceived': framesReceived,
-          'undecodableFrames': undecodableFrames,
-        },
-        'settings': buildDiagnosticsSettingsMap(
-          modelSettings: settings,
-          shutterCorrection: correction != null,
-          deadPixels: correction?.deadPixels.length,
-          enhanceMode: enhanceMode,
-          enhanceStrength: enhanceStrength,
-          ddeStrength: ddeStrength,
-          plateauHe: plateauHe,
-          shaderLoaded: enhanceProgram != null,
+    final entries = <({String filename, String mimeType, Uint8List bytes})>[];
+    final TemperatureTable? t = table;
+    final FrameStats? s = stats;
+    final Map<String, Object?> report = <String, Object?>{
+      'app': 'thermaLab diagnostics',
+      'timestamp': DateTime.now().toIso8601String(),
+      'device': device == null
+          ? null
+          : buildDiagnosticsDeviceMap(
+              usbId: usbId(device!.vendorId, device!.productId),
+              manufacturer: device!.manufacturerName,
+              product: device!.productName,
+              usbSerial: device!.serialNumber,
+              metadataSerial: f?.meta?.serialNumber,
+            ),
+      'modes': modes.map((UvcCameraMode m) => m.label).toList(),
+      'mode': mode?.label,
+      'frame': f == null
+          ? null
+          : <String, Object?>{
+              'width': f.width,
+              'imageHeight': f.height,
+              'bytes': f.rawBytes.length,
+              'fps': fps,
+              'framesReceived': framesReceived,
+              'undecodableFrames': undecodableFrames,
+            },
+      'settings': buildDiagnosticsSettingsMap(
+        modelSettings: settings,
+        shutterCorrection: correction != null,
+        deadPixels: correction?.deadPixels.length,
+        enhanceMode: enhanceMode,
+        enhanceStrength: enhanceStrength,
+        ddeStrength: ddeStrength,
+        plateauHe: plateauHe,
+        shaderLoaded: enhanceProgram != null,
+      ),
+      'family': family.name,
+      'camera': cameraName,
+      'metadata': f?.meta?.toJson(),
+      'fpaTemp': f?.profile == null ? null : f?.meta?.fpaTemp(f.profile!),
+      'model': f == null || t == null
+          ? null
+          : <String, Object?>{
+              'shutterTempUsed': t.shutterTemp,
+              'nanCount': t.nanCount,
+              'samples': <String, double>{
+                for (int c = 0; c < kTableSize; c += 1024) '$c': t.values[c],
+              },
+            },
+      'stats': f == null || s == null
+          ? null
+          : <String, Object?>{
+              'minCount': s.minCount,
+              'maxCount': s.maxCount,
+              'meanCount': s.meanCount,
+              'stdDev': s.stdDev,
+              'centerCount': s.centerCount,
+              'centerTemp': s.centerTemp,
+              'centerTempAlt': s.centerTempAlt,
+              'minTemp': s.minTemp,
+              'maxTemp': s.maxTemp,
+              'point': point == null ? null : <int>[point!.$1, point!.$2],
+              'pointTemp': s.pointTemp,
+              'pointTempAlt': s.pointTempAlt,
+            },
+      'log': logLines,
+    };
+    entries.add((
+      filename: 't2s_report_$stamp.json',
+      mimeType: 'application/json',
+      bytes: utf8.encode(const JsonEncoder.withIndent('  ').convert(report)),
+    ));
+    if (f == null) return entries;
+    entries.add((
+      filename: 't2s_frame_$stamp.bin',
+      mimeType: 'application/octet-stream',
+      bytes: f.rawBytes,
+    ));
+    final reference = correction?.reference;
+    if (reference != null) {
+      entries.add((
+        filename: 't2s_shutter_reference_$stamp.f32',
+        mimeType: 'application/octet-stream',
+        bytes: reference.buffer.asUint8List(
+          reference.offsetInBytes,
+          reference.lengthInBytes,
         ),
-        'family': family.name,
-        'camera': cameraName,
-        'metadata': f.meta?.toJson(),
-        'fpaTemp': f.meta?.fpaTemp(f.profile!),
-        'model': t == null
-            ? null
-            : <String, Object?>{
-                'shutterTempUsed': t.shutterTemp,
-                'nanCount': t.nanCount,
-                'samples': <String, double>{
-                  for (int c = 0; c < kTableSize; c += 1024)
-                    '$c': t.values[c],
-                },
-              },
-        'stats': s == null
-            ? null
-            : <String, Object?>{
-                'minCount': s.minCount,
-                'maxCount': s.maxCount,
-                'meanCount': s.meanCount,
-                'stdDev': s.stdDev,
-                'centerCount': s.centerCount,
-                'centerTemp': s.centerTemp,
-                'centerTempAlt': s.centerTempAlt,
-                'minTemp': s.minTemp,
-                'maxTemp': s.maxTemp,
-                'point': point == null ? null : <int>[point!.$1, point!.$2],
-                'pointTemp': s.pointTemp,
-                'pointTempAlt': s.pointTempAlt,
-              },
-        'log': logLines,
-      };
-      final File json = File('${dir.path}/t2s_report_$stamp.json');
-      await json.writeAsString(
-        const JsonEncoder.withIndent('  ').convert(report),
-      );
-      files.add(json);
+      ));
+    }
+    final png = await image?.toByteData(format: ui.ImageByteFormat.png);
+    if (png != null) {
+      entries.add((
+        filename: 't2s_image_$stamp.png',
+        mimeType: 'image/png',
+        bytes: png.buffer.asUint8List(png.offsetInBytes, png.lengthInBytes),
+      ));
+    }
+    return entries;
+  }
 
-      final ui.Image? img = image;
-      if (img != null) {
-        final ByteData? png = await img.toByteData(
-          format: ui.ImageByteFormat.png,
-        );
-        if (png != null) {
-          final File pngFile = File('${dir.path}/t2s_image_$stamp.png');
-          await pngFile.writeAsBytes(png.buffer.asUint8List());
-          files.add(pngFile);
-        }
+  Future<String> saveSnapshotLocally() async {
+    try {
+      final entries = await _buildSnapshotEntries(_snapshotStamp());
+      String? folder;
+      for (final entry in entries) {
+        folder = await _storage.invokeMethod<String>('saveToDownloads', {
+          'filename': entry.filename,
+          'mimeType': entry.mimeType,
+          'bytes': entry.bytes,
+          'subfolder': _snapshotFolder,
+        });
       }
+      final result =
+          'Saved ${entries.length} files to ${folder ?? 'Downloads/$_snapshotFolder'}';
+      log(result);
+      return result;
+    } catch (e) {
+      final result = 'Save failed: $e';
+      log(result);
+      return result;
+    }
+  }
 
-      await SharePlus.instance.share(
+  Future<String?> exportSnapshot() async {
+    try {
+      final stamp = _snapshotStamp();
+      final entries = await _buildSnapshotEntries(stamp);
+      final dir = await getTemporaryDirectory();
+      final files = <XFile>[];
+      for (final entry in entries) {
+        final file = File('${dir.path}/${entry.filename}');
+        await file.writeAsBytes(entry.bytes);
+        files.add(XFile(file.path, mimeType: entry.mimeType));
+      }
+      final result = await _share.share(
         ShareParams(
-          files: files.map((File file) => XFile(file.path)).toList(),
+          files: files,
           text: 'thermaLab diagnostics snapshot $stamp',
         ),
       );
-      log('Exported ${files.length} files');
+      if (result.status == ShareResultStatus.dismissed) return null;
+      final message = 'Exported ${files.length} files';
+      log(message);
+      return message;
     } catch (e) {
-      log('Export failed: $e');
+      final result = 'Export failed: $e';
+      log(result);
+      return result;
     }
   }
 
   @override
   void dispose() {
+    if (_listeningForOrientation) unawaited(_cancelOrientation());
     frameTick.dispose();
     _pollTimer?.cancel();
     _deviceEventsSub?.cancel();
