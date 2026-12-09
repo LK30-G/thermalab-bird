@@ -235,6 +235,15 @@ class ProbeController extends ChangeNotifier {
   /// Xtherm camera of unknown revision: decided from the first frames.
   bool _revisionPending = false;
 
+  /// Manual Diagnostics overrides for the current connection; once set,
+  /// automatic revision detection and metadata fallback will not overwrite them.
+  bool _manualRevision = false;
+  bool _manualShutterSource = false;
+
+  /// Ensures the metadata physical-plausibility fallback runs at most once per
+  /// connection so it never oscillates.
+  bool _metadataFallbackTriggered = false;
+
   late final Tiny1cCommands _tiny1c = Tiny1cCommands(_camera.controlTransfer);
 
   /// Whether the app can trigger the camera's shutter (Tiny1-C modules
@@ -573,7 +582,12 @@ class ProbeController extends ChangeNotifier {
     if (streaming || busy) return;
     final List<UvcUsbDevice> known = devices
         .where((UvcUsbDevice d) =>
-            knownCamera(usbId(d.vendorId, d.productId)) != null)
+            knownCamera(
+              usbId(d.vendorId, d.productId),
+              product: d.productName,
+              serial: d.serialNumber,
+            ) !=
+            null)
         .toList();
     final List<UvcUsbDevice> pick = known.isNotEmpty ? known : devices;
     if (pick.length == 1) {
@@ -591,7 +605,11 @@ class ProbeController extends ChangeNotifier {
       await disconnect(keepLog: true);
       device = target;
       final String id = usbId(target.vendorId, target.productId);
-      final KnownCamera? known = knownCamera(id);
+      final KnownCamera? known = knownCamera(
+        id,
+        product: target.productName,
+        serial: target.serialNumber,
+      );
       knownModel = known;
       log('Opening $id (${known?.name ?? 'model not in the catalogue'})');
       // Android requires CAMERA before it grants USB access to a UVC device.
@@ -628,8 +646,24 @@ class ProbeController extends ChangeNotifier {
         cameraName = known?.name ?? 'Tiny1-C thermal camera';
       } else {
         final HardwareRevision? rev = known?.revision;
+        final ShutterSource? src = known?.shutterSource ??
+            (rev != null ? defaultShutterSourceFor(rev) : null);
         _revisionPending = rev == null;
-        if (rev != null) settings = settings.copyWith(revision: rev);
+        if (rev != null || src != null) {
+          settings = settings.copyWith(
+            revision: rev,
+            shutterSource: src,
+          );
+          log('Model auto-selected: revision=${settings.revision.name}, '
+              'shutterSource=${settings.shutterSource.name}');
+        } else {
+          // Unknown Xtherm unit: start from the default V2/FPA baseline until
+          // _detectRevision() or metadata plausibility fallback decides.
+          settings = settings.copyWith(
+            revision: HardwareRevision.v2,
+            shutterSource: ShutterSource.fpa,
+          );
+        }
         cameraName = known?.name ?? 'Xtherm thermal camera';
       }
       log('Starting ${mode!.label}');
@@ -690,9 +724,20 @@ class ProbeController extends ChangeNotifier {
   void _detectRevision() {
     final T2sFrame? f = frame;
     _revisionPending = false;
+    if (_manualRevision) {
+      log('Keeping manually selected revision ${settings.revision.name}');
+      return;
+    }
     if (f == null) {
-      settings = settings.copyWith(revision: HardwareRevision.v2);
-      log('No frame to judge the revision; assuming V2');
+      final ShutterSource nextSource = _manualShutterSource
+          ? settings.shutterSource
+          : ShutterSource.fpa;
+      settings = settings.copyWith(
+        revision: HardwareRevision.v2,
+        shutterSource: nextSource,
+      );
+      log('No frame to judge the revision; assuming V2 '
+          '(shutterSource=${settings.shutterSource.name})');
       return;
     }
     double sum = 0;
@@ -707,9 +752,16 @@ class ProbeController extends ChangeNotifier {
     final double pixelNoise = sum / n;
     final HardwareRevision rev =
         pixelNoise > 40 ? HardwareRevision.v2 : HardwareRevision.v1;
-    settings = settings.copyWith(revision: rev);
+    final ShutterSource nextSource = _manualShutterSource
+        ? settings.shutterSource
+        : defaultShutterSourceFor(rev);
+    settings = settings.copyWith(
+      revision: rev,
+      shutterSource: nextSource,
+    );
     log('Revision ${rev.name} detected (pixel-to-pixel noise '
-        '${pixelNoise.toStringAsFixed(1)} counts)');
+        '${pixelNoise.toStringAsFixed(1)} counts, '
+        'shutterSource=${settings.shutterSource.name})');
   }
 
   Future<void> _setupTiny1c() async {
@@ -734,6 +786,10 @@ class ProbeController extends ChangeNotifier {
     frame = null;
     _correctionAttempted = false;
     _revisionPending = false;
+    _manualRevision = false;
+    _manualShutterSource = false;
+    _metadataFallbackTriggered = false;
+    knownModel = null;
     hotMarker = null;
     coldMarker = null;
     _hotTarget = null;
@@ -990,12 +1046,15 @@ class ProbeController extends ChangeNotifier {
   // ---------------------------------------------------------------------
 
   void setRevision(HardwareRevision revision) {
+    _manualRevision = true;
+    _revisionPending = false;
     settings = settings.copyWith(revision: revision);
     log('Model revision set to ${revision.name}');
     _loadCalibration();
   }
 
   void setShutterSource(ShutterSource source) {
+    _manualShutterSource = true;
     settings = settings.copyWith(shutterSource: source);
     log('Shutter temperature source: ${source.name}');
     _loadCalibration();
@@ -1254,6 +1313,25 @@ class ProbeController extends ChangeNotifier {
       ? TemperatureTable.linear(s)
       : TemperatureTable.build(f.meta!, f.profile!, s);
 
+  void _maybeApplyMetadataFallback(T2sMetadata meta) {
+    final ModelSettings? next = checkMetadataV1Fallback(
+      meta,
+      settings,
+      manualRevision: _manualRevision,
+      manualShutterSource: _manualShutterSource,
+      alreadyTriggered: _metadataFallbackTriggered,
+    );
+    if (next == null) return;
+    _metadataFallbackTriggered = true;
+    _revisionPending = false;
+    settings = next;
+    log('Metadata plausibility fallback: '
+        'shutterTempV2=${meta.shutterTempV2.toStringAsFixed(2)} °C out of range '
+        'while shutterTempV1=${meta.shutterTempV1.toStringAsFixed(2)} °C is plausible; '
+        'switched to v1 + register');
+    unawaited(_loadCalibration());
+  }
+
   void _process(T2sFrame f) {
     // While the shutter is closed the picture shows only the shutter; keep
     // the last image on screen like commercial cameras do.
@@ -1262,6 +1340,10 @@ class ProbeController extends ChangeNotifier {
       return;
     }
     _shutterReleased.stop();
+    final T2sMetadata? frameMeta = f.meta;
+    if (frameMeta != null) {
+      _maybeApplyMetadataFallback(frameMeta);
+    }
     _maybeReNuc(f);
     final TemperatureTable t = _tableFor(f, settings);
     table = t;
@@ -1649,6 +1731,7 @@ class ProbeController extends ChangeNotifier {
         'settings': <String, Object?>{
           'revision': settings.revision.name,
           'range': settings.range.name,
+          'shutterSource': settings.shutterSource.name,
           'shutterOffset': settings.shutterOffset,
           'userOffset': settings.userOffset,
           'shutterCorrection': correction != null,

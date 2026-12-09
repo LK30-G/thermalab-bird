@@ -86,7 +86,7 @@ class _ProbePageState extends State<ProbePage> {
               if (d != null)
                 Text(
                   '${d.displayName}  •  USB ${usbId(d.vendorId, d.productId)}'
-                  '${kKnownV2UsbIds.contains(usbId(d.vendorId, d.productId)) ? '  (known V2 ID)' : ''}',
+                  '${c.knownModel?.revision != null ? '  (known ${c.knownModel!.revision!.name.toUpperCase()} ID)' : ''}',
                 ),
               if (c.mode != null) Text('Mode ${c.mode!.label}'),
               if (c.streaming)
