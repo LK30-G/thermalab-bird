@@ -79,14 +79,42 @@ class Palette {
     ],
   );
 
-  static final Palette rainbow = fromStops('Rainbow', const <(double, ui.Color)>[
-    (0.00, ui.Color(0xFF000080)),
-    (0.20, ui.Color(0xFF0040FF)),
-    (0.40, ui.Color(0xFF00E0E0)),
-    (0.60, ui.Color(0xFF40E000)),
-    (0.80, ui.Color(0xFFFFC000)),
-    (1.00, ui.Color(0xFFFF0000)),
+  static final Palette rainbow =
+      fromStops('Rainbow', const <(double, ui.Color)>[
+        (0.00, ui.Color(0xFF000080)),
+        (0.20, ui.Color(0xFF0040FF)),
+        (0.40, ui.Color(0xFF00E0E0)),
+        (0.60, ui.Color(0xFF40E000)),
+        (0.80, ui.Color(0xFFFFC000)),
+        (1.00, ui.Color(0xFFFF0000)),
+      ]);
+
+  static final Palette birdAlert = fromStops('Bird alert', const [
+    (0.00, ui.Color(0xFF08090C)),
+    (0.25, ui.Color(0xFF242830)),
+    (0.50, ui.Color(0xFF4B525E)),
+    (0.65, ui.Color(0xFF6E7480)),
+    (0.74, ui.Color(0xFFC43218)),
+    (0.85, ui.Color(0xFFF57C00)),
+    (0.94, ui.Color(0xFFFFE033)),
+    (1.00, ui.Color(0xFFFFFFFF)),
   ]);
 
-  static final List<Palette> all = <Palette>[iron, whiteHot, rainbow];
+  static final Palette birdNight = fromStops('Bird dusk', const [
+    (0.00, ui.Color(0xFF030712)),
+    (0.30, ui.Color(0xFF0E1E3A)),
+    (0.58, ui.Color(0xFF1E3A5F)),
+    (0.72, ui.Color(0xFF8F3D0E)),
+    (0.84, ui.Color(0xFFE87A14)),
+    (0.94, ui.Color(0xFFFFD24C)),
+    (1.00, ui.Color(0xFFFFFBE6)),
+  ]);
+
+  static final List<Palette> all = <Palette>[
+    iron,
+    whiteHot,
+    rainbow,
+    birdAlert,
+    birdNight,
+  ];
 }

@@ -7,6 +7,8 @@ import 'dart:ui' show Offset;
 /// whatever the element's size.
 class SceneLayout {
   const SceneLayout({
+    this.showCrosshair = false,
+    Offset crosshairPos = const Offset(0.5, 0.5),
     this.showClock = true,
     this.showScale = true,
     this.showCentre = true,
@@ -14,8 +16,16 @@ class SceneLayout {
     this.showColdest = true,
     this.clockPos = const Offset(0, 1),
     this.scalePos = const Offset(1, 0.5),
-  });
+  }) : _crosshairPos = crosshairPos;
 
+  final bool showCrosshair;
+  final Offset _crosshairPos;
+
+  /// Normalised sensor coordinates, independent of display transforms.
+  Offset get crosshairPos => Offset(
+    _crosshairPos.dx.clamp(0.0, 1.0),
+    _crosshairPos.dy.clamp(0.0, 1.0),
+  );
   final bool showClock;
   final bool showScale;
   final bool showCentre;
@@ -25,6 +35,8 @@ class SceneLayout {
   final Offset scalePos;
 
   SceneLayout copyWith({
+    bool? showCrosshair,
+    Offset? crosshairPos,
     bool? showClock,
     bool? showScale,
     bool? showCentre,
@@ -33,6 +45,8 @@ class SceneLayout {
     Offset? clockPos,
     Offset? scalePos,
   }) => SceneLayout(
+    showCrosshair: showCrosshair ?? this.showCrosshair,
+    crosshairPos: crosshairPos ?? this.crosshairPos,
     showClock: showClock ?? this.showClock,
     showScale: showScale ?? this.showScale,
     showCentre: showCentre ?? this.showCentre,
@@ -43,6 +57,9 @@ class SceneLayout {
   );
 
   Map<String, Object> toJson() => <String, Object>{
+    'showCrosshair': showCrosshair,
+    'crosshairX': crosshairPos.dx,
+    'crosshairY': crosshairPos.dy,
     'showClock': showClock,
     'showScale': showScale,
     'showCentre': showCentre,
@@ -63,13 +80,24 @@ class SceneLayout {
     double n(String k, double d) =>
         j[k] is num ? (j[k] as num).toDouble().clamp(0.0, 1.0) : d;
     return SceneLayout(
+      showCrosshair: b('showCrosshair', base.showCrosshair),
+      crosshairPos: Offset(
+        n('crosshairX', base.crosshairPos.dx),
+        n('crosshairY', base.crosshairPos.dy),
+      ),
       showClock: b('showClock', base.showClock),
       showScale: b('showScale', base.showScale),
       showCentre: b('showCentre', base.showCentre),
       showHottest: b('showHottest', base.showHottest),
       showColdest: b('showColdest', base.showColdest),
-      clockPos: Offset(n('clockX', base.clockPos.dx), n('clockY', base.clockPos.dy)),
-      scalePos: Offset(n('scaleX', base.scalePos.dx), n('scaleY', base.scalePos.dy)),
+      clockPos: Offset(
+        n('clockX', base.clockPos.dx),
+        n('clockY', base.clockPos.dy),
+      ),
+      scalePos: Offset(
+        n('scaleX', base.scalePos.dx),
+        n('scaleY', base.scalePos.dy),
+      ),
     );
   }
 
