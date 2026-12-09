@@ -104,9 +104,16 @@ class CaptureService extends ChangeNotifier {
   // Photo
   // ---------------------------------------------------------------------
 
+  /// The viewer hides annotations in local captures while in pure view.
+  bool pureView = false;
+
   /// Saves the current view to the gallery. Returns an error message or null.
   Future<String?> takePhoto() async {
-    final SceneData? data = buildScene(controller, camera: camera);
+    final SceneData? data = buildScene(
+      controller,
+      camera: camera,
+      pureView: pureView,
+    );
     if (data == null) return 'No image yet';
     // Render first: a permission dialog would send the app to the
     // background, where the GPU cannot rasterize.
@@ -149,7 +156,11 @@ class CaptureService extends ChangeNotifier {
   // ---------------------------------------------------------------------
 
   Future<String?> startRecording() async {
-    final SceneData? data = buildScene(controller, camera: camera);
+    final SceneData? data = buildScene(
+      controller,
+      camera: camera,
+      pureView: pureView,
+    );
     if (data == null) return 'No image yet';
     try {
       if (!await Gal.hasAccess(toAlbum: true) &&
@@ -256,7 +267,11 @@ class CaptureService extends ChangeNotifier {
   }
 
   Future<void> _sendVideoFrame() async {
-    final SceneData? data = buildScene(controller, camera: camera);
+    final SceneData? data = buildScene(
+      controller,
+      camera: camera,
+      pureView: pureView,
+    );
     if (data == null) return;
     _videoFrameBusy = true;
     try {

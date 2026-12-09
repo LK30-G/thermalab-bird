@@ -49,7 +49,10 @@ class AppStrings {
     QuickAction.plateauHe => 'Anti-sky',
     QuickAction.crosshair => 'Crosshair',
     QuickAction.orientation => 'Screen orientation',
-    QuickAction.fixedScale => 'Fixed temperature scale',
+    QuickAction.fixedScale => 'AE lock',
+    QuickAction.zoom => 'Zoom',
+    QuickAction.focusAssist => 'Focus assist',
+    QuickAction.nightUi => 'Night vision UI',
   });
 
   String orientationName(String mode, {bool short = false}) =>
@@ -99,6 +102,7 @@ class AppStrings {
   static const _paletteZh = <String, String>{
     'Iron': '铁红',
     'White hot': '白热',
+    'Black hot': '黑热',
     'Rainbow': '彩虹',
     'Bird alert': '观鸟红热',
     'Bird dusk': '夜观琥珀',
@@ -106,6 +110,14 @@ class AppStrings {
 
   static const _zh = <String, String>{
     '  (known {0} ID)': '（已识别的 {0} 设备 ID）',
+    'AE lock': '锁温标',
+    'Zoom': '变焦',
+    'Focus assist': '对焦辅助',
+    'Reset focus peak': '重置对焦峰值',
+    'Night vision UI': '夜观暗红界面',
+    'Volume key shortcuts': '音量键快捷控制',
+    'Volume up: zoom / Volume down: shutter correction': '音量+ 变焦 / 音量- 快门校准',
+    'Toggle pure view': '切换纯屏',
     'Not connected': '未连接',
     'Opening {0}': '正在打开 {0}',
     'Camera permission denied': '相机权限被拒绝',

@@ -30,6 +30,7 @@ void main() {
     expect(Palette.all.map((p) => chinese.paletteName(p.name)), [
       '铁红',
       '白热',
+      '黑热',
       '彩虹',
       '观鸟红热',
       '夜观琥珀',

@@ -5,6 +5,7 @@ import android.os.Build
 import android.os.Bundle
 import android.os.Environment
 import android.provider.MediaStore
+import android.view.KeyEvent
 import android.view.OrientationEventListener
 import android.view.WindowManager
 import io.flutter.embedding.android.FlutterActivity
@@ -16,6 +17,31 @@ import java.io.IOException
 
 class MainActivity : FlutterActivity() {
     private var resumed = false
+    private lateinit var keyChannel: MethodChannel
+    private var volumeKeysEnabled = false
+    private val capturedVolumeKeys = mutableSetOf<Int>()
+
+    override fun onKeyDown(keyCode: Int, event: KeyEvent): Boolean {
+        if (keyCode in capturedVolumeKeys) return true
+        if (resumed && volumeKeysEnabled && event.repeatCount == 0) {
+            val action = when (keyCode) {
+                KeyEvent.KEYCODE_VOLUME_UP -> "volume_up"
+                KeyEvent.KEYCODE_VOLUME_DOWN -> "volume_down"
+                else -> null
+            }
+            if (action != null) {
+                capturedVolumeKeys.add(keyCode)
+                keyChannel.invokeMethod(action, null)
+                return true
+            }
+        }
+        return super.onKeyDown(keyCode, event)
+    }
+
+    override fun onKeyUp(keyCode: Int, event: KeyEvent): Boolean {
+        if (capturedVolumeKeys.remove(keyCode)) return true
+        return super.onKeyUp(keyCode, event)
+    }
     private var orientationListener: OrientationEventListener? = null
     private var encoder: VideoEncoder? = null
 
@@ -28,6 +54,15 @@ class MainActivity : FlutterActivity() {
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
         val messenger = flutterEngine.dartExecutor.binaryMessenger
+        keyChannel = MethodChannel(messenger, "t2s_thermal/keys")
+        keyChannel.setMethodCallHandler { call, result ->
+            if (call.method == "setVolumeKeysEnabled") {
+                volumeKeysEnabled = call.arguments == true
+                result.success(null)
+            } else {
+                result.notImplemented()
+            }
+        }
         EventChannel(messenger, "t2s_thermal/orientation")
             .setStreamHandler(object : EventChannel.StreamHandler {
                 override fun onListen(arguments: Any?, events: EventChannel.EventSink) {
@@ -151,6 +186,7 @@ class MainActivity : FlutterActivity() {
 
     override fun onPause() {
         resumed = false
+        capturedVolumeKeys.clear()
         orientationListener?.disable()
         super.onPause()
     }

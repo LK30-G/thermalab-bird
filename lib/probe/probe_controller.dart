@@ -14,6 +14,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import '../app/app_strings.dart';
 import '../app/quick_actions.dart';
+import '../render/focus_assist_meter.dart';
 import '../render/palette.dart';
 import '../render/scene_layout.dart';
 import '../render/thermal_enhance.dart';
@@ -269,6 +270,72 @@ class ProbeController extends ChangeNotifier {
   double scaleLow = 0;
   double scaleHigh = 1;
 
+  double _zoomFactor = 1;
+  double get zoomFactor => _zoomFactor;
+
+  bool focusAssistEnabled = false;
+  final FocusAssistMeter _focusMeter = FocusAssistMeter();
+  double get focusScore => _focusMeter.score;
+  double get focusPeak => _focusMeter.peakScore;
+  double get focusRatio => _focusMeter.ratio;
+
+  bool volumeKeysEnabled = true;
+  bool nightUi = false;
+
+  void setZoomFactor(double value) {
+    final double zoom = value.clamp(1.0, 4.0);
+    if (_zoomFactor == zoom) return;
+    _zoomFactor = zoom;
+    _focusMeter.reset();
+    notifyListeners();
+  }
+
+  void cycleZoom() =>
+      setZoomFactor(zoomFactor >= 3.8 ? 1 : (zoomFactor < 2 ? 2 : 4));
+
+  void setFocusAssistEnabled(bool enabled) {
+    if (focusAssistEnabled == enabled) return;
+    focusAssistEnabled = enabled;
+    _focusMeter.reset();
+    notifyListeners();
+  }
+
+  void resetFocusPeak() {
+    _focusMeter.reset();
+    notifyListeners();
+  }
+
+  Future<void> handleVolumeKey(String key) async {
+    if (!volumeKeysEnabled) return;
+    if (key == 'volume_up') {
+      cycleZoom();
+    } else if (key == 'volume_down' &&
+        streaming &&
+        !busy &&
+        canTriggerShutter) {
+      await runShutterCorrection();
+    }
+  }
+
+  Future<void> lockCurrentScale() async {
+    if (fixedScale) return;
+    fixedMin = scaleLow.isFinite ? scaleLow : fixedMin;
+    fixedMax = scaleHigh.isFinite
+        ? math.max(scaleHigh, fixedMin + 1)
+        : fixedMin + 1;
+    fixedScale = true;
+    notifyListeners();
+    final prefs = await SharedPreferences.getInstance();
+    await Future.wait([
+      prefs.setDouble('fixedMin', fixedMin),
+      prefs.setDouble('fixedMax', fixedMax),
+      prefs.setBool('fixedScale', fixedScale),
+    ]);
+  }
+
+  Future<void> toggleScaleLock() =>
+      fixedScale ? applySetting('fixedScale', false) : lockCurrentScale();
+
   /// Fixed colour scale instead of following the scene.
   bool fixedScale = false;
   double fixedMin = 15;
@@ -465,6 +532,8 @@ class ProbeController extends ChangeNotifier {
     quarterTurns = prefs.getInt('quarterTurns') ?? 1;
     minSpan = prefs.getDouble('minSpan') ?? 10.0;
     autoShutter = prefs.getBool('autoShutter') ?? true;
+    volumeKeysEnabled = prefs.getBool('volumeKeysEnabled') ?? true;
+    nightUi = prefs.getBool('nightUi') ?? false;
     fixedScale = prefs.getBool('fixedScale') ?? false;
     fixedMin = prefs.getDouble('fixedMin') ?? 15;
     fixedMax = prefs.getDouble('fixedMax') ?? 40;
@@ -551,6 +620,14 @@ class ProbeController extends ChangeNotifier {
         if (v == null) return;
         minSpan = v.clamp(0, 50).toDouble();
         await prefs.setDouble('minSpan', minSpan);
+      case 'volumeKeysEnabled':
+        if (value is! bool) return;
+        volumeKeysEnabled = value;
+        await prefs.setBool(key, value);
+      case 'nightUi':
+        if (value is! bool) return;
+        nightUi = value;
+        await prefs.setBool(key, value);
       case 'fixedScale':
         if (value is! bool) return;
         fixedScale = value;
@@ -1550,6 +1627,9 @@ class ProbeController extends ChangeNotifier {
       counts = ff.apply(counts);
     }
     processedCounts = counts;
+    if (focusAssistEnabled) {
+      _focusMeter.update(counts, f.width, f.height, layout.crosshairPos);
+    }
     final TemperatureTable alt = f.meta == null
         ? t
         : TemperatureTable.build(

@@ -4,6 +4,7 @@ import 'dart:math' as math;
 
 import 'package:flutter/gestures.dart' show DragStartBehavior;
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:share_plus/share_plus.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
@@ -19,6 +20,7 @@ import '../render/thermal_enhance.dart';
 import '../render/scene_layout.dart';
 import '../render/scene_painter.dart';
 import 'edit_panel.dart';
+import 'night_ui.dart';
 import 'quick_actions.dart';
 import 'scene_builder.dart';
 import 'settings_page.dart';
@@ -41,7 +43,83 @@ class ViewerPage extends StatefulWidget {
   State<ViewerPage> createState() => _ViewerPageState();
 }
 
-class _ViewerPageState extends State<ViewerPage> {
+class _ViewerPageState extends State<ViewerPage> with WidgetsBindingObserver {
+  static const _keys = MethodChannel('t2s_thermal/keys');
+
+  bool _pureView = false;
+  bool _keysEnabled = false;
+  bool _foreground = true;
+  bool _secondaryPage = false;
+  double _startZoom = 1;
+  Rect _dragCrop = Rect.zero;
+  Offset _pointerStart = Offset.zero;
+  final _scenePointers = <int>{};
+
+  @override
+  void initState() {
+    super.initState();
+    final binding = WidgetsBinding.instance;
+    _foreground =
+        binding.lifecycleState == null ||
+        binding.lifecycleState == AppLifecycleState.resumed;
+    binding.addObserver(this);
+    _keys.setMethodCallHandler((call) async {
+      if (_keysEnabled && _canCaptureVolumeKeys) {
+        await c.handleVolumeKey(call.method);
+      }
+    });
+  }
+
+  bool get _canCaptureVolumeKeys =>
+      _foreground &&
+      !_editing &&
+      !_secondaryPage &&
+      c.volumeKeysEnabled &&
+      (ModalRoute.isCurrentOf(context) ?? true);
+
+  void _setKeyCapture(bool enabled) {
+    if (_keysEnabled == enabled) return;
+    _keysEnabled = enabled;
+    unawaited(_applyKeyCapture(enabled));
+  }
+
+  Future<void> _applyKeyCapture(bool enabled) async {
+    try {
+      await _keys.invokeMethod<void>('setVolumeKeysEnabled', enabled);
+    } on MissingPluginException {
+      // The channel is provided by Android only.
+    }
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    _foreground = state == AppLifecycleState.resumed;
+    _setKeyCapture(_canCaptureVolumeKeys);
+  }
+
+  @override
+  void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    _setKeyCapture(false);
+    _keys.setMethodCallHandler(null);
+    capture.pureView = false;
+    super.dispose();
+  }
+
+  void _togglePureView() => setState(() {
+    _pureView = !_pureView;
+    capture.pureView = _pureView;
+  });
+
+  Color _night(Color normal, Color dim) => nightColor(context, normal, dim);
+  Color get _accent => _night(const Color(0xFFD4A84B), const Color(0xFFD32F2F));
+  String get _zoomLabel {
+    final String rounded = c.zoomFactor.toStringAsFixed(1);
+    return rounded.endsWith('.0')
+        ? '${rounded.substring(0, rounded.length - 2)}x'
+        : '${rounded}x';
+  }
+
   ProbeController get c => widget.controller;
   CaptureService get capture => widget.capture;
   VisibleCamera get camera => widget.overlay.camera;
@@ -142,7 +220,7 @@ class _ViewerPageState extends State<ViewerPage> {
                     ? AppStrings.of(context).text('Overlay (not calibrated)')
                     : AppStrings.of(context).text('Overlay')),
           active: camera.enabled,
-          activeColor: Colors.teal,
+          activeColor: _night(Colors.teal, const Color(0xFFB71C1C)),
           onPressed: () async {
             await camera.setEnabled(!camera.enabled);
             if (camera.error != null && mounted) _toast(camera.error, '');
@@ -222,12 +300,14 @@ class _ViewerPageState extends State<ViewerPage> {
         camera,
       ]),
       builder: (context, _) {
+        _setKeyCapture(_canCaptureVolumeKeys);
         final int uiTurns = c.effectiveUiTurns;
         final bool sideways = uiTurns.isOdd;
         final bool topOnRight = uiTurns == 1;
         final bool sceneReady =
             c.streaming && c.image != null && !c.calibrationPending;
         final bool draggingLayout = _dragElement != null && sceneReady;
+        if (!sceneReady) _scenePointers.clear();
         if (!sceneReady && (_dragElement != null || _dragging != null)) {
           WidgetsBinding.instance.addPostFrameCallback((_) {
             if (!mounted) return;
@@ -251,12 +331,12 @@ class _ViewerPageState extends State<ViewerPage> {
           maintainState: true,
           child: _toolbar(),
         );
-        final Widget viewport = LayoutBuilder(
+        final Widget viewportContent = LayoutBuilder(
           builder: (context, viewportBounds) => Stack(
             fit: StackFit.expand,
             children: [
               scene,
-              if (!_editing) ...[
+              if (!_editing && !_pureView) ...[
                 Positioned(
                   top: 4,
                   left: 8,
@@ -289,7 +369,26 @@ class _ViewerPageState extends State<ViewerPage> {
             ],
           ),
         );
-        return Scaffold(
+        final Widget viewport = !_pureView && c.focusAssistEnabled && sceneReady
+            ? Flex(
+                direction: sideways ? Axis.horizontal : Axis.vertical,
+                textDirection: topOnRight
+                    ? TextDirection.rtl
+                    : TextDirection.ltr,
+                verticalDirection: uiTurns == 2
+                    ? VerticalDirection.up
+                    : VerticalDirection.down,
+                children: [
+                  Expanded(child: viewportContent),
+                  ListenableBuilder(
+                    listenable: c.frameTick,
+                    builder: (context, _) =>
+                        RotatedBox(quarterTurns: uiTurns, child: _focusBar()),
+                  ),
+                ],
+              )
+            : viewportContent;
+        final Widget page = Scaffold(
           backgroundColor: Colors.black,
           body: SafeArea(
             child: LayoutBuilder(
@@ -298,26 +397,28 @@ class _ViewerPageState extends State<ViewerPage> {
                 children: [
                   Column(
                     children: [
-                      SizedBox(
-                        height: 44,
-                        child: Visibility(
-                          visible: !_editing,
-                          child: Align(
-                            alignment: Alignment.centerRight,
-                            child: _editButton(),
+                      if (!_pureView)
+                        SizedBox(
+                          height: 44,
+                          child: Visibility(
+                            visible: !_editing,
+                            child: Align(
+                              alignment: Alignment.centerRight,
+                              child: _editButton(),
+                            ),
                           ),
                         ),
-                      ),
                       Expanded(child: viewport),
                       // Reserve the same space while editing.
-                      Visibility(
-                        visible: !_editing,
-                        maintainSize: true,
-                        maintainAnimation: true,
-                        maintainState: true,
-                        child: _secondaryBar(),
-                      ),
-                      controls,
+                      if (!_pureView)
+                        Visibility(
+                          visible: !_editing,
+                          maintainSize: true,
+                          maintainAnimation: true,
+                          maintainState: true,
+                          child: _secondaryBar(),
+                        ),
+                      if (!_pureView) controls,
                     ],
                   ),
                   if (_editing)
@@ -355,6 +456,13 @@ class _ViewerPageState extends State<ViewerPage> {
             ),
           ),
         );
+        return PopScope(
+          canPop: !_pureView,
+          onPopInvokedWithResult: (didPop, _) {
+            if (!didPop && _pureView) _togglePureView();
+          },
+          child: page,
+        );
       },
     );
   }
@@ -363,7 +471,10 @@ class _ViewerPageState extends State<ViewerPage> {
     tooltip: AppStrings.of(context).text('Arrange display'),
     onPressed: c.image == null || c.calibrationPending
         ? null
-        : () => setState(() => _editing = true),
+        : () {
+            setState(() => _editing = true);
+            _setKeyCapture(false);
+          },
     icon: _turnControl(const _EditLayoutIcon()),
   );
 
@@ -373,7 +484,10 @@ class _ViewerPageState extends State<ViewerPage> {
     children: [
       if (capture.streaming)
         _Badge(
-          color: Colors.teal.withValues(alpha: .75),
+          color: _night(
+            Colors.teal,
+            const Color(0xFF7F1D1D),
+          ).withValues(alpha: .75),
           text: capture.liveServer.hasViewers
               ? AppStrings.of(
                   context,
@@ -382,7 +496,7 @@ class _ViewerPageState extends State<ViewerPage> {
         ),
       if (c.busy && c.streaming)
         _Badge(
-          color: Colors.blueGrey,
+          color: _night(Colors.blueGrey, const Color(0xFF7F1D1D)),
           text: c.status == 'Shutter correction…'
               ? AppStrings.of(context).text('Shutter…')
               : AppStrings.of(context).localizeStatus(c.status),
@@ -458,10 +572,28 @@ class _ViewerPageState extends State<ViewerPage> {
                     ),
                   ),
                   QuickAction.fixedScale => (
-                    strings.text('Fixed scale'),
+                    strings.quickActionName(action),
                     Icons.thermostat,
                     c.fixedScale,
-                    () => c.applySetting('fixedScale', !c.fixedScale),
+                    c.toggleScaleLock,
+                  ),
+                  QuickAction.zoom => (
+                    _zoomLabel,
+                    Icons.zoom_in,
+                    c.zoomFactor != 1,
+                    c.cycleZoom,
+                  ),
+                  QuickAction.focusAssist => (
+                    strings.quickActionName(action),
+                    Icons.center_focus_strong,
+                    c.focusAssistEnabled,
+                    () => c.setFocusAssistEnabled(!c.focusAssistEnabled),
+                  ),
+                  QuickAction.nightUi => (
+                    strings.quickActionName(action),
+                    Icons.dark_mode,
+                    c.nightUi,
+                    () => c.applySetting('nightUi', !c.nightUi),
                   ),
                 };
                 return _ChipButton(
@@ -472,7 +604,7 @@ class _ViewerPageState extends State<ViewerPage> {
                       ? PaletteSwatch(c.palette)
                       : null,
                   active: active,
-                  activeColor: const Color(0xFFD4A84B),
+                  activeColor: _accent,
                   capsule: true,
                   onPressed: tap,
                 );
@@ -484,6 +616,14 @@ class _ViewerPageState extends State<ViewerPage> {
   }
 
   Widget _sceneArea() {
+    if (_pureView &&
+        (!c.streaming || c.image == null || c.calibrationPending)) {
+      return GestureDetector(
+        behavior: HitTestBehavior.opaque,
+        onDoubleTap: _togglePureView,
+        child: const SizedBox.expand(),
+      );
+    }
     if (c.streaming && (c.image == null || c.calibrationPending)) {
       return const _Calibrating();
     }
@@ -505,6 +645,7 @@ class _ViewerPageState extends State<ViewerPage> {
       camera: camera,
       highlightedPointId: _dragging?.id,
       editing: _editing,
+      pureView: _pureView,
     );
     if (data == null) return const CircularProgressIndicator();
 
@@ -527,9 +668,16 @@ class _ViewerPageState extends State<ViewerPage> {
               data.quarterTurns,
               mirror: data.mirror,
             );
+            final Offset sensor = data.crop.toSensor(u, v);
             return (
-              (u * data.sensorWidth).floor().clamp(0, data.sensorWidth - 1),
-              (v * data.sensorHeight).floor().clamp(0, data.sensorHeight - 1),
+              (sensor.dx * data.sensorWidth).floor().clamp(
+                0,
+                data.sensorWidth - 1,
+              ),
+              (sensor.dy * data.sensorHeight).floor().clamp(
+                0,
+                data.sensorHeight - 1,
+              ),
             );
           }
 
@@ -537,8 +685,9 @@ class _ViewerPageState extends State<ViewerPage> {
             MeasurePoint? best;
             double bestDist = _grabRadius;
             for (final MeasurePoint p in c.measurePoints) {
-              final double d =
-                  (markerOffset(size, data, p.x, p.y) - local).distance;
+              final Offset at = markerOffset(size, data, p.x, p.y);
+              if (!(Offset.zero & size).contains(at)) continue;
+              final double d = (at - local).distance;
               if (d < bestDist) {
                 best = p;
                 bestDist = d;
@@ -565,146 +714,210 @@ class _ViewerPageState extends State<ViewerPage> {
             });
           }
 
+          Widget trackPointerStart(Widget child) => Listener(
+            onPointerDown: (event) {
+              if (_scenePointers.isEmpty) _pointerStart = event.localPosition;
+              _scenePointers.add(event.pointer);
+            },
+            onPointerUp: (event) => _scenePointers.remove(event.pointer),
+            onPointerCancel: (event) => _scenePointers.remove(event.pointer),
+            child: child,
+          );
+
           if (_editing) {
-            return GestureDetector(
-              dragStartBehavior: DragStartBehavior.down,
-              onPanStart: (DragStartDetails d) {
-                final Offset at = d.localPosition;
-                final Offset crosshair = crosshairOffset(size, data);
-                String? hit;
-                if (data.layout.showCrosshair &&
-                    (crosshair - at).distance <= _grabRadius) {
-                  hit = 'crosshair';
-                } else if (data.layout.showClock &&
-                    clockRect(size, data).inflate(14).contains(at)) {
-                  hit = 'clock';
-                } else if (data.layout.showScale &&
-                    scaleRect(size, data).inflate(14).contains(at)) {
-                  hit = 'scale';
-                }
-                if (hit == null) return;
-                setState(() => _dragElement = hit);
-                _dragStartLocal = at;
-                _dragStartFraction = switch (hit) {
-                  'clock' => c.layout.clockPos,
-                  'scale' => c.layout.scalePos,
-                  _ => Offset(
-                    crosshair.dx / size.width,
-                    crosshair.dy / size.height,
-                  ),
-                };
-              },
-              onPanUpdate: (DragUpdateDetails d) {
-                final String? el = _dragElement;
-                if (el == null) return;
-                final Offset delta = d.localPosition - _dragStartLocal;
-                if (el == 'crosshair') {
-                  final (double u, double v) = displayToSensor(
-                    _dragStartFraction.dx + delta.dx / size.width,
-                    _dragStartFraction.dy + delta.dy / size.height,
-                    data.quarterTurns,
-                    mirror: data.mirror,
+            return trackPointerStart(
+              GestureDetector(
+                dragStartBehavior: DragStartBehavior.down,
+                onScaleStart: (d) {
+                  if (d.pointerCount != 1) return;
+                  final Offset at = _pointerStart;
+                  _dragCrop = data.crop;
+                  final Offset crosshair = crosshairOffset(size, data);
+                  String? hit;
+                  if (data.layout.showCrosshair &&
+                      (crosshair - at).distance <= _grabRadius) {
+                    hit = 'crosshair';
+                  } else if (data.layout.showClock &&
+                      clockRect(size, data).inflate(14).contains(at)) {
+                    hit = 'clock';
+                  } else if (data.layout.showScale &&
+                      scaleRect(size, data).inflate(14).contains(at)) {
+                    hit = 'scale';
+                  }
+                  if (hit == null) return;
+                  setState(() => _dragElement = hit);
+                  _dragStartLocal = at;
+                  _dragStartFraction = switch (hit) {
+                    'clock' => c.layout.clockPos,
+                    'scale' => c.layout.scalePos,
+                    _ => Offset(
+                      crosshair.dx / size.width,
+                      crosshair.dy / size.height,
+                    ),
+                  };
+                },
+                onScaleUpdate: (d) {
+                  if (d.pointerCount != 1) return;
+                  final String? el = _dragElement;
+                  if (el == null) return;
+                  final Offset delta = d.localFocalPoint - _dragStartLocal;
+                  if (el == 'crosshair') {
+                    final (double u, double v) = displayToSensor(
+                      _dragStartFraction.dx + delta.dx / size.width,
+                      _dragStartFraction.dy + delta.dy / size.height,
+                      data.quarterTurns,
+                      mirror: data.mirror,
+                    );
+                    c.setLayout(
+                      c.layout.copyWith(crosshairPos: _dragCrop.toSensor(u, v)),
+                      persist: false,
+                    );
+                    return;
+                  }
+                  // Free space the fraction is relative to (element size and
+                  // edge margin as used by the painter).
+                  final Rect r = el == 'clock'
+                      ? clockRect(size, data)
+                      : scaleRect(size, data);
+                  final double margin = el == 'clock'
+                      ? 0
+                      : 6 * size.shortestSide / 360;
+                  final double freeW = size.width - 2 * margin - r.width;
+                  final double freeH = size.height - 2 * margin - r.height;
+                  final Offset pos = Offset(
+                    snapFraction(
+                      _dragStartFraction.dx +
+                          (freeW > 0 ? delta.dx / freeW : 0),
+                    ),
+                    snapFraction(
+                      _dragStartFraction.dy +
+                          (freeH > 0 ? delta.dy / freeH : 0),
+                    ),
                   );
                   c.setLayout(
-                    c.layout.copyWith(crosshairPos: Offset(u, v)),
+                    el == 'clock'
+                        ? c.layout.copyWith(clockPos: pos)
+                        : c.layout.copyWith(scalePos: pos),
                     persist: false,
                   );
-                  return;
-                }
-                // Free space the fraction is relative to (element size and
-                // edge margin as used by the painter).
-                final Rect r = el == 'clock'
-                    ? clockRect(size, data)
-                    : scaleRect(size, data);
-                final double margin = el == 'clock'
-                    ? 0
-                    : 6 * size.shortestSide / 360;
-                final double freeW = size.width - 2 * margin - r.width;
-                final double freeH = size.height - 2 * margin - r.height;
-                final Offset pos = Offset(
-                  snapFraction(
-                    _dragStartFraction.dx + (freeW > 0 ? delta.dx / freeW : 0),
-                  ),
-                  snapFraction(
-                    _dragStartFraction.dy + (freeH > 0 ? delta.dy / freeH : 0),
-                  ),
-                );
-                c.setLayout(
-                  el == 'clock'
-                      ? c.layout.copyWith(clockPos: pos)
-                      : c.layout.copyWith(scalePos: pos),
-                  persist: false,
-                );
-              },
-              onPanEnd: (_) => _finishLayoutDrag(),
-              onPanCancel: _finishLayoutDrag,
-              child: CustomPaint(size: size, painter: ScenePainter(data)),
+                },
+                onScaleEnd: (_) => _finishLayoutDrag(),
+                child: CustomPaint(size: size, painter: ScenePainter(data)),
+              ),
             );
           }
 
-          return GestureDetector(
-            onLongPressStart: (LongPressStartDetails d) {
-              MeasurePoint? p = pointNear(d.localPosition);
-              if (p == null) {
-                final (int x, int y) = toSensor(d.localPosition);
-                p = c.addMeasurePoint(x, y);
-                if (p == null) {
-                  _toast(
-                    AppStrings.of(context).text('At most {0} points', [
-                      ProbeController.maxMeasurePoints,
-                    ]),
-                    '',
-                  );
-                  return;
+          return trackPointerStart(
+            GestureDetector(
+              behavior: HitTestBehavior.opaque,
+              dragStartBehavior: DragStartBehavior.down,
+              onDoubleTap: _togglePureView,
+              onLongPressStart: _pureView
+                  ? null
+                  : (LongPressStartDetails d) {
+                      MeasurePoint? p = pointNear(d.localPosition);
+                      if (p == null) {
+                        final (int x, int y) = toSensor(d.localPosition);
+                        p = c.addMeasurePoint(x, y);
+                        if (p == null) {
+                          _toast(
+                            AppStrings.of(context).text('At most {0} points', [
+                              ProbeController.maxMeasurePoints,
+                            ]),
+                            '',
+                          );
+                          return;
+                        }
+                      }
+                      setState(() => _dragging = p);
+                    },
+              onLongPressMoveUpdate: (LongPressMoveUpdateDetails d) =>
+                  moveTo(d.localPosition),
+              onLongPressEnd: (_) => endDrag(),
+              onScaleStart: (d) {
+                _startZoom = c.zoomFactor;
+                if (d.pointerCount != 1 || _pureView) return;
+                final MeasurePoint? p = pointNear(_pointerStart);
+                if (p != null) setState(() => _dragging = p);
+              },
+              onScaleUpdate: (d) {
+                if (d.pointerCount >= 2) {
+                  c.setZoomFactor(_startZoom * d.scale);
+                } else if (d.pointerCount == 1) {
+                  moveTo(d.localFocalPoint);
                 }
-              }
-              setState(() => _dragging = p);
-            },
-            onLongPressMoveUpdate: (LongPressMoveUpdateDetails d) =>
-                moveTo(d.localPosition),
-            onLongPressEnd: (_) => endDrag(),
-            onPanStart: (DragStartDetails d) {
-              final MeasurePoint? p = pointNear(d.localPosition);
-              if (p != null) setState(() => _dragging = p);
-            },
-            onPanUpdate: (DragUpdateDetails d) => moveTo(d.localPosition),
-            onPanEnd: (_) => endDrag(),
-            child: Stack(
-              children: <Widget>[
-                Positioned.fill(
-                  child: CustomPaint(painter: ScenePainter(data)),
-                ),
-                Positioned.fill(
-                  child: IgnorePointer(
-                    child: AnimatedOpacity(
-                      opacity: _flash,
-                      duration: _flash > 0
-                          ? Duration.zero
-                          : const Duration(milliseconds: 280),
-                      curve: Curves.easeOut,
-                      child: const ColoredBox(color: Colors.white),
-                    ),
+              },
+              onScaleEnd: (d) {
+                if (d.pointerCount == 0) {
+                  _scenePointers.clear();
+                  if (_dragging != null) endDrag();
+                } else if (_dragging != null) {
+                  // A second finger ended the one-finger point drag.
+                  setState(() {
+                    _dragging = null;
+                    _overTrash = false;
+                  });
+                }
+              },
+              child: Stack(
+                children: <Widget>[
+                  Positioned.fill(
+                    child: CustomPaint(painter: ScenePainter(data)),
                   ),
-                ),
-                if (_dragging != null)
-                  Positioned.fromRect(
-                    rect: trash,
-                    child: AnimatedContainer(
-                      duration: const Duration(milliseconds: 120),
-                      decoration: BoxDecoration(
-                        shape: BoxShape.circle,
-                        color: _overTrash
-                            ? Colors.red.withValues(alpha: 0.85)
-                            : Colors.black54,
-                        border: Border.all(color: Colors.white70),
-                      ),
-                      child: const Icon(
-                        Icons.delete_outline,
-                        color: Colors.white,
+                  if (!_pureView && c.zoomFactor != 1)
+                    Positioned(
+                      top: data.uiTurns == 2 ? null : 6,
+                      bottom: data.uiTurns == 2 ? 6 : null,
+                      right: data.uiTurns >= 2 ? null : 6,
+                      left: data.uiTurns >= 2 ? 6 : null,
+                      child: IgnorePointer(
+                        child: RotatedBox(
+                          quarterTurns: data.uiTurns,
+                          child: _Badge(
+                            color: Colors.black54,
+                            text: _zoomLabel,
+                          ),
+                        ),
                       ),
                     ),
-                  ),
-              ],
+                  if (!_pureView)
+                    Positioned.fill(
+                      child: IgnorePointer(
+                        child: AnimatedOpacity(
+                          opacity: _flash,
+                          duration: _flash > 0
+                              ? Duration.zero
+                              : const Duration(milliseconds: 280),
+                          curve: Curves.easeOut,
+                          child: ColoredBox(
+                            color: _night(
+                              Colors.white,
+                              const Color(0xFF7F1D1D),
+                            ),
+                          ),
+                        ),
+                      ),
+                    ),
+                  if (_dragging != null)
+                    Positioned.fromRect(
+                      rect: trash,
+                      child: AnimatedContainer(
+                        duration: const Duration(milliseconds: 120),
+                        decoration: BoxDecoration(
+                          shape: BoxShape.circle,
+                          color: _overTrash
+                              ? Colors.red.withValues(alpha: 0.85)
+                              : Colors.black54,
+                          border: Border.all(color: Colors.white70),
+                        ),
+                        child: const Icon(
+                          Icons.delete_outline,
+                          color: Colors.white,
+                        ),
+                      ),
+                    ),
+                ],
+              ),
             ),
           );
         },
@@ -713,6 +926,55 @@ class _ViewerPageState extends State<ViewerPage> {
     // The whole display (image and annotations) turns as one; touches are
     // mapped back by RotatedBox, so dragging works in any orientation.
     return scene;
+  }
+
+  Widget _focusBar() {
+    final double ratio = c.focusRatio;
+    final Color color = ratio >= .85
+        ? Colors.lightGreenAccent
+        : (ratio >= .70 ? Colors.amber : Colors.deepOrangeAccent);
+    return Material(
+      color: Colors.black54,
+      borderRadius: BorderRadius.circular(6),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          const SizedBox(width: 8),
+          SizedBox(
+            width: 100,
+            height: 8,
+            child: Stack(
+              fit: StackFit.expand,
+              children: [
+                LinearProgressIndicator(
+                  value: ratio,
+                  color: color,
+                  backgroundColor: _night(
+                    Colors.white24,
+                    const Color(0xFF7F1D1D),
+                  ),
+                  semanticsLabel: AppStrings.of(context).text('Focus assist'),
+                ),
+                const Positioned(
+                  left: 85,
+                  width: 1,
+                  top: 0,
+                  bottom: 0,
+                  child: ColoredBox(color: Colors.white),
+                ),
+              ],
+            ),
+          ),
+          IconButton(
+            tooltip: AppStrings.of(context).text('Reset focus peak'),
+            onPressed: c.resetFocusPeak,
+            iconSize: 16,
+            visualDensity: VisualDensity.compact,
+            icon: const Icon(Icons.restart_alt),
+          ),
+        ],
+      ),
+    );
   }
 
   void _finishLayoutDrag() {
@@ -725,6 +987,8 @@ class _ViewerPageState extends State<ViewerPage> {
       _TurningControl(turns: c.effectiveUiTurns, child: child);
 
   Future<void> _openSettings() async {
+    _secondaryPage = true;
+    _setKeyCapture(false);
     try {
       await c.applySecondaryPageOrientation();
       if (!mounted) return;
@@ -739,6 +1003,8 @@ class _ViewerPageState extends State<ViewerPage> {
       );
     } finally {
       await c.applyViewerOrientation();
+      _secondaryPage = false;
+      if (mounted) _setKeyCapture(_canCaptureVolumeKeys);
     }
   }
 
@@ -746,7 +1012,11 @@ class _ViewerPageState extends State<ViewerPage> {
     final bool ready = c.streaming && c.image != null && !c.calibrationPending;
     final bool recording = capture.recording;
     final Duration d = capture.recordingDuration;
-    const Color gold = Color(0xFFD4A84B);
+    final Color gold = nightColor(
+      context,
+      const Color(0xFFD4A84B),
+      const Color(0xFFD32F2F),
+    );
 
     Widget modeLabel(String text, bool video) {
       final bool selected = _videoMode == video;
@@ -761,7 +1031,9 @@ class _ViewerPageState extends State<ViewerPage> {
               Text(
                 text,
                 style: TextStyle(
-                  color: selected ? gold : Colors.white70,
+                  color: selected
+                      ? gold
+                      : _night(Colors.white70, const Color(0xFF7F1D1D)),
                   fontSize: 13,
                   fontWeight: FontWeight.w600,
                   letterSpacing: 1.6,
@@ -869,20 +1141,26 @@ class _ReleaseButtonState extends State<_ReleaseButton> {
 
   @override
   Widget build(BuildContext context) {
-    const Color gold = Color(0xFFD4A84B);
+    final Color gold = nightColor(
+      context,
+      const Color(0xFFD4A84B),
+      const Color(0xFFD32F2F),
+    );
     const Color red = Color(0xFFD9342B);
     final bool enabled = widget.onPressed != null;
     final _ReleaseMode mode = widget.mode;
-    final Color ring = mode == _ReleaseMode.photo ? Colors.white : gold;
+    final Color photo = nightColor(
+      context,
+      Colors.white,
+      const Color(0xFFB71C1C),
+    );
+    final Color ring = mode == _ReleaseMode.photo ? photo : gold;
     final Widget inner = switch (mode) {
       _ReleaseMode.photo => Container(
         key: const ValueKey<String>('photo'),
         width: 58,
         height: 58,
-        decoration: const BoxDecoration(
-          color: Colors.white,
-          shape: BoxShape.circle,
-        ),
+        decoration: BoxDecoration(color: photo, shape: BoxShape.circle),
       ),
       _ReleaseMode.video => Container(
         key: const ValueKey<String>('video'),
@@ -955,7 +1233,11 @@ class _ToolButton extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final bool enabled = onPressed != null;
-    final Color fg = enabled ? Colors.white : Colors.white24;
+    final Color fg = nightColor(
+      context,
+      enabled ? Colors.white : Colors.white24,
+      enabled ? const Color(0xFFB71C1C) : const Color(0xFF7F1D1D),
+    );
     return InkWell(
       borderRadius: BorderRadius.circular(12),
       onTap: onPressed,
@@ -994,8 +1276,8 @@ class _Badge extends StatelessWidget {
       ),
       child: Text(
         text,
-        style: const TextStyle(
-          color: Colors.white,
+        style: TextStyle(
+          color: nightColor(context, Colors.white, const Color(0xFFD32F2F)),
           fontSize: 12,
           fontWeight: FontWeight.w600,
         ),
@@ -1023,12 +1305,26 @@ class _Calibrating extends StatelessWidget {
           SizedBox(height: 16),
           Text(
             AppStrings.of(context).text('Calibrating camera…'),
-            style: TextStyle(color: Colors.white70, fontSize: 16),
+            style: TextStyle(
+              color: nightColor(
+                context,
+                Colors.white70,
+                const Color(0xFFB71C1C),
+              ),
+              fontSize: 16,
+            ),
           ),
           SizedBox(height: 4),
           Text(
             AppStrings.of(context).text('This takes a few seconds'),
-            style: TextStyle(color: Colors.white38, fontSize: 13),
+            style: TextStyle(
+              color: nightColor(
+                context,
+                Colors.white38,
+                const Color(0xFF7F1D1D),
+              ),
+              fontSize: 13,
+            ),
           ),
         ],
       ),
@@ -1050,7 +1346,11 @@ class _NoCamera extends StatelessWidget {
       child: Column(
         mainAxisSize: MainAxisSize.min,
         children: <Widget>[
-          const Icon(Icons.usb, color: Colors.white38, size: 48),
+          Icon(
+            Icons.usb,
+            color: nightColor(context, Colors.white38, const Color(0xFF7F1D1D)),
+            size: 48,
+          ),
           const SizedBox(height: 12),
           Text(
             status == 'Not connected'
@@ -1096,14 +1396,18 @@ class _ChipButton extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final bool enabled = onPressed != null;
-    final Color fg = !enabled
-        ? Colors.white30
-        : (active && capsule ? Colors.black : Colors.white);
+    final Color fg = active && capsule
+        ? Colors.black
+        : nightColor(
+            context,
+            enabled ? Colors.white : Colors.white30,
+            enabled ? const Color(0xFFB71C1C) : const Color(0xFF7F1D1D),
+          );
     final radius = BorderRadius.circular(capsule ? 18 : 6);
     return Material(
       color: active
           ? activeColor.withValues(alpha: 0.85)
-          : const Color(0xB3161619),
+          : nightColor(context, const Color(0xB3161619), Colors.black87),
       borderRadius: radius,
       child: InkWell(
         borderRadius: radius,

@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_localizations/flutter_localizations.dart';
 
+import 'app/night_ui.dart';
 import 'app/viewer_page.dart';
 import 'capture/capture_service.dart';
 import 'capture/csv_logger.dart';
@@ -11,7 +12,9 @@ import 'probe/probe_controller.dart';
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
-  await SystemChrome.setPreferredOrientations(const [DeviceOrientation.portraitUp]);
+  await SystemChrome.setPreferredOrientations(const [
+    DeviceOrientation.portraitUp,
+  ]);
   runApp(const T2sThermalApp());
 }
 
@@ -72,11 +75,7 @@ class _T2sThermalAppState extends State<T2sThermalApp> {
         },
         title: 'thermaLab Bird',
         debugShowCheckedModeBanner: false,
-        theme: ThemeData(
-          colorSchemeSeed: Colors.deepOrange,
-          brightness: Brightness.dark,
-          useMaterial3: true,
-        ),
+        theme: birdTheme(nightUi: controller.nightUi),
         home: child,
       ),
     );

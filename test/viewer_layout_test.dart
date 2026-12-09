@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:typed_data' show Endian;
 import 'dart:ui' as ui;
 
 // The viewer still uses the SDK Material widgets.
@@ -20,6 +21,7 @@ import 'package:share_plus/share_plus.dart' show SharePlus;
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:t2s_thermal/app/app_strings.dart';
 import 'package:t2s_thermal/app/edit_panel.dart';
+import 'package:t2s_thermal/app/night_ui.dart';
 import 'package:t2s_thermal/app/quick_actions.dart';
 import 'package:t2s_thermal/app/viewer_page.dart';
 import 'package:t2s_thermal/capture/capture_service.dart';
@@ -51,6 +53,76 @@ class _TestUvcCamera implements UvcCamera {
 
   @override
   dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
+}
+
+class _PollingCamera extends _TestUvcCamera {
+  static const device = UvcUsbDevice(
+    deviceId: 1,
+    deviceName: 'test',
+    vendorId: 0x0bda,
+    productId: 0x5830,
+    productName: 'test',
+    manufacturerName: '',
+    serialNumber: '',
+    hasPermission: true,
+  );
+  static const mode = UvcCameraMode(
+    frameFormat: 3,
+    formatName: 'YUYV',
+    width: 256,
+    height: 384,
+    fps: 25,
+  );
+
+  UvcRawFrame? next;
+  bool _previewing = false;
+
+  @override
+  bool get isPreviewing => _previewing;
+
+  @override
+  Future<bool> ensureCameraPermission() async => true;
+
+  @override
+  Future<void> openUsbDevice(int deviceId) async {}
+
+  @override
+  List<UvcCameraMode> supportedModes() => [mode];
+
+  @override
+  Future<UvcPreviewStartResult> startPreview(
+    UvcCameraMode mode, {
+    UvcPreviewPolicy policy = UvcPreviewPolicy.stableFrames,
+    int consecutiveValidFrames = 3,
+    Duration timeout = const Duration(seconds: 2),
+  }) async {
+    _previewing = true;
+    return UvcPreviewStartResult(
+      mode: mode,
+      success: true,
+      validFrameCount: 1,
+      consecutiveValidFrames: 1,
+      errorCount: 0,
+      elapsed: Duration.zero,
+    );
+  }
+
+  @override
+  UvcRawFrame? copyLatestRawFrame() => next;
+
+  @override
+  Uint8List controlTransfer({
+    required int requestType,
+    required int request,
+    required int value,
+    required int index,
+    Uint8List? data,
+    int length = 0,
+    int timeoutMs = 1000,
+  }) => Uint8List(length);
+
+  @override
+  Future<void> stopPreview() async => _previewing = false;
 }
 
 class _InactiveVisibleCamera extends VisibleCamera {
@@ -93,6 +165,11 @@ class _StreamingController extends ProbeController {
 
   @override
   bool calibrationPending = false;
+
+  int shutterCalls = 0;
+
+  @override
+  Future<void> runShutterCorrection() async => shutterCalls++;
 
   void setStreamState({required bool connected, bool calibrating = false}) {
     streaming = connected;
@@ -232,6 +309,316 @@ void main() {
     expect({for (final key in prefs.getKeys()) key: prefs.get(key)}, legacy);
   });
 
+  test('zoom shortcut advances intermediate values and wraps near 4x', () {
+    final c = ProbeController(camera: _TestUvcCamera());
+    addTearDown(c.dispose);
+    for (final (input, next) in [
+      (0.0, 2.0),
+      (1.6, 2.0),
+      (2.0, 4.0),
+      (2.3, 4.0),
+      (3.8, 1.0),
+      (5.0, 1.0),
+    ]) {
+      c.setZoomFactor(input);
+      expect(c.zoomFactor, input.clamp(1.0, 4.0));
+      c.cycleZoom();
+      expect(c.zoomFactor, next);
+    }
+  });
+
+  test(
+    'focus runs only when enabled and publishes through frameTick',
+    () async {
+      SharedPreferences.setMockInitialValues({});
+      final camera = _PollingCamera();
+      final c = ProbeController(camera: camera);
+      addTearDown(() async {
+        await c.disconnect();
+        c.dispose();
+      });
+      await c.connect(_PollingCamera.device);
+      expect(c.streaming, isTrue);
+      int rebuilds = 0;
+      c.addListener(() => rebuilds++);
+
+      final bytes = ByteData(256 * 384 * 2);
+      for (int i = 0; i < 256 * 192; i++) {
+        bytes.setUint16(
+          (256 * 192 + i) * 2,
+          i % 256 < 128 ? 18600 : 19300,
+          Endian.little,
+        );
+      }
+      Future<void> publish(int sequence) async {
+        final ready = Completer<void>();
+        void onFrame() => ready.complete();
+        c.frameTick.addListener(onFrame);
+        try {
+          camera.next = UvcRawFrame(
+            frameFormat: 3,
+            width: 256,
+            height: 384,
+            bytes: bytes.buffer.asUint8List(),
+            sequence: sequence,
+          );
+          await ready.future.timeout(const Duration(seconds: 3));
+        } finally {
+          c.frameTick.removeListener(onFrame);
+        }
+      }
+
+      await publish(1);
+      expect(c.image, isNotNull);
+      expect(c.focusScore, 0);
+      expect(c.focusPeak, 0);
+      c.setFocusAssistEnabled(true);
+      final int before = rebuilds;
+      await publish(2);
+      expect(c.focusScore, greaterThan(0));
+      expect(c.focusRatio, 1);
+      expect(rebuilds, before);
+      c.setZoomFactor(2);
+      expect(c.focusPeak, 0);
+      await publish(3);
+      expect(c.focusPeak, greaterThan(0));
+      c.resetFocusPeak();
+      expect(c.focusPeak, 0);
+      c.setFocusAssistEnabled(false);
+      final int disabledRebuilds = rebuilds;
+      await publish(4);
+      expect(c.focusScore, 0);
+      expect(c.focusPeak, 0);
+      expect(rebuilds, disabledRebuilds);
+    },
+  );
+
+  test(
+    'AE lock captures current temperatures, persists, and returns to auto',
+    () async {
+      SharedPreferences.setMockInitialValues({});
+      final c = ProbeController(camera: _TestUvcCamera());
+      addTearDown(c.dispose);
+      final prefs = await SharedPreferences.getInstance();
+      c.scaleLow = 18.2;
+      c.scaleHigh = 34.6;
+      await c.toggleScaleLock();
+      expect((c.fixedMin, c.fixedMax, c.fixedScale), (18.2, 34.6, true));
+      expect(
+        (
+          prefs.getDouble('fixedMin'),
+          prefs.getDouble('fixedMax'),
+          prefs.getBool('fixedScale'),
+        ),
+        (18.2, 34.6, true),
+      );
+      await c.toggleScaleLock();
+      expect(c.fixedScale, isFalse);
+      expect(prefs.getBool('fixedScale'), isFalse);
+      c.scaleLow = 28;
+      c.scaleHigh = 28.2;
+      await c.lockCurrentScale();
+      expect((c.fixedMin, c.fixedMax, c.fixedScale), (28, 29, true));
+    },
+  );
+
+  test(
+    '1.3.0+4 preferences keep old keys and default new controls safely',
+    () async {
+      final legacy = <String, Object>{
+        'palette': 'Bird dusk',
+        'quickActions': ['crosshair', 'fixedScale', 'palette'],
+        'fixedScale': true,
+        'fixedMin': 10.0,
+        'fixedMax': 42.0,
+        'layout': '{"crosshairX":0.25,"crosshairY":0.75}',
+      };
+      SharedPreferences.setMockInitialValues(legacy);
+      final c = ProbeController(camera: _TestUvcCamera());
+      addTearDown(c.dispose);
+      final ready = Completer<void>();
+      c.addListener(() {
+        if (c.paletteLutImage != null && !ready.isCompleted) ready.complete();
+      });
+      await c.loadPreferences();
+      await ready.future;
+      expect(c.palette, Palette.birdNight);
+      expect(c.layout.crosshairPos, const Offset(.25, .75));
+      expect(QuickAction.encode(c.quickActions), legacy['quickActions']);
+      expect((c.fixedMin, c.fixedMax, c.fixedScale), (10, 42, true));
+      expect(
+        (c.zoomFactor, c.focusAssistEnabled, c.volumeKeysEnabled, c.nightUi),
+        (1, false, true, false),
+      );
+      final prefs = await SharedPreferences.getInstance();
+      expect({for (final key in prefs.getKeys()) key: prefs.get(key)}, legacy);
+      await c.applySetting('volumeKeysEnabled', false);
+      await c.applySetting('nightUi', true);
+      expect(prefs.getBool('volumeKeysEnabled'), isFalse);
+      expect(prefs.getBool('nightUi'), isTrue);
+    },
+  );
+
+  testWidgets('pinch, zoomed touch mapping, pure view and volume key scope', (
+    tester,
+  ) async {
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+    SharedPreferences.setMockInitialValues({'shadingHintShown': true});
+    final c = _StreamingController();
+    final csv = CsvLogger(c);
+    final camera = _InactiveVisibleCamera();
+    final capture = CaptureService(c, csv, camera);
+    final overlay = OverlayEngine(c, camera);
+    final toggles = <bool>[];
+    const keys = MethodChannel('t2s_thermal/keys');
+    final messenger =
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+    messenger.setMockMethodCallHandler(
+      SystemChannels.platform,
+      (_) async => null,
+    );
+    messenger.setMockMethodCallHandler(keys, (call) async {
+      expect(call.method, 'setVolumeKeysEnabled');
+      toggles.add(call.arguments as bool);
+      return null;
+    });
+    addTearDown(() {
+      messenger.setMockMethodCallHandler(keys, null);
+      messenger.setMockMethodCallHandler(SystemChannels.platform, null);
+      overlay.dispose();
+      capture.dispose();
+      csv.dispose();
+      camera.dispose();
+      c.dispose();
+    });
+    Future<void> key(String action) => messenger.handlePlatformMessage(
+      keys.name,
+      keys.codec.encodeMethodCall(MethodCall(action)),
+      (_) {},
+    );
+
+    await tester.pumpWidget(
+      ListenableBuilder(
+        listenable: c,
+        child: ViewerPage(controller: c, capture: capture, overlay: overlay),
+        builder: (context, child) => MaterialApp(
+          theme: birdTheme(nightUi: c.nightUi),
+          home: child,
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(toggles, [true]);
+
+    final image = find.byKey(const ValueKey('thermal-image'));
+    final quickBar = find.byKey(const ValueKey('quick-actions'));
+    final center = tester.getCenter(image);
+    final left = await tester.startGesture(
+      center - const Offset(30, 0),
+      pointer: 1,
+    );
+    final right = await tester.startGesture(
+      center + const Offset(30, 0),
+      pointer: 2,
+    );
+    await left.moveBy(const Offset(-35, 0));
+    await right.moveBy(const Offset(35, 0));
+    await left.up();
+    await right.up();
+    await tester.pumpAndSettle();
+    expect(c.zoomFactor, closeTo(130 / 60, .1));
+
+    c.setZoomFactor(2);
+    await tester.pumpAndSettle();
+    final rect = tester.getRect(image);
+    await tester.longPressAt(
+      Offset(rect.left + rect.width * .25, rect.center.dy),
+    );
+    expect(c.measurePoints.single.x, 96);
+    expect(c.measurePoints.single.y, 96);
+    c.setFocusAssistEnabled(true);
+    await tester.pumpAndSettle();
+    expect(find.byTooltip('Reset focus peak'), findsOneWidget);
+    final layout = c.layout;
+
+    Future<void> doubleTapImage() async {
+      await tester.tap(image);
+      await tester.pump(const Duration(milliseconds: 60));
+      await tester.tap(image);
+      await tester.pumpAndSettle();
+    }
+
+    await doubleTapImage();
+    expect(capture.pureView, isTrue);
+    expect(image, findsOneWidget);
+    expect(quickBar, findsNothing);
+    expect(find.byTooltip('Arrange display'), findsNothing);
+    expect(find.byTooltip('Reset focus peak'), findsNothing);
+    expect(find.text('PHOTO'), findsNothing);
+    expect(c.layout, same(layout));
+    await doubleTapImage();
+    expect(capture.pureView, isFalse);
+    await doubleTapImage();
+    await tester.binding.handlePopRoute();
+    await tester.pumpAndSettle();
+    expect(capture.pureView, isFalse);
+    expect(quickBar, findsOneWidget);
+
+    await key('volume_up');
+    await tester.pumpAndSettle();
+    expect(c.zoomFactor, 4);
+    await key('volume_up');
+    expect(c.zoomFactor, 1);
+    await key('volume_down');
+    expect(c.shutterCalls, 1);
+    c.busy = true;
+    await key('volume_down');
+    expect(c.shutterCalls, 1);
+    c.busy = false;
+    c.family = CameraFamily.tiny1c;
+    await key('volume_down');
+    expect(c.shutterCalls, 1);
+
+    await tester.tap(find.byTooltip('Arrange display'));
+    await tester.pumpAndSettle();
+    expect(toggles.last, isFalse);
+    await key('volume_up');
+    expect(c.zoomFactor, 1);
+    await tester.tap(find.text('Done'));
+    await tester.pumpAndSettle();
+    expect(toggles.last, isTrue);
+
+    await tester.tap(find.text('Settings'));
+    await tester.pumpAndSettle();
+    expect(toggles.last, isFalse);
+    await tester.scrollUntilVisible(find.text('Night vision UI'), 100);
+    await tester.tap(find.text('Night vision UI'));
+    await tester.pumpAndSettle();
+    expect(c.nightUi, isTrue);
+    expect(
+      Theme.of(
+        tester.element(find.text('Night vision UI')),
+      ).colorScheme.primary,
+      const Color(0xFFD32F2F),
+    );
+    await tester.pageBack();
+    await tester.pumpAndSettle();
+    expect(toggles.last, isTrue);
+    expect(Theme.of(tester.element(image)).colorScheme.surface, Colors.black);
+
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+    await tester.pump();
+    expect(toggles.last, isFalse);
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+    await tester.pump();
+    expect(toggles.last, isTrue);
+    await c.applySetting('volumeKeysEnabled', false);
+    await tester.pumpAndSettle();
+    expect(toggles.last, isFalse);
+    expect(tester.takeException(), isNull);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
   test('UI rotation leaves rendered thermal pixels fixed', () async {
     const size = Size(160, 120);
     final recorder = ui.PictureRecorder();
@@ -326,9 +713,8 @@ void main() {
     await tester.pumpWidget(
       MaterialApp(home: ProbePage(controller: controller)),
     );
-    Finder exportButton(String tooltip) => find.byWidgetPredicate(
-      (w) => w is IconButton && w.tooltip == tooltip,
-    );
+    Finder exportButton(String tooltip) =>
+        find.byWidgetPredicate((w) => w is IconButton && w.tooltip == tooltip);
     final saveButton = exportButton('Save locally');
     final shareButton = exportButton('Export snapshot');
     await tester.tap(saveButton);

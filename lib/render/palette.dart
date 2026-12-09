@@ -110,9 +110,15 @@ class Palette {
     (1.00, ui.Color(0xFFFFFBE6)),
   ]);
 
+  static final Palette blackHot = fromStops('Black hot', const [
+    (0.0, ui.Color(0xFFFFFFFF)),
+    (1.0, ui.Color(0xFF000000)),
+  ]);
+
   static final List<Palette> all = <Palette>[
     iron,
     whiteHot,
+    blackHot,
     rainbow,
     birdAlert,
     birdNight,

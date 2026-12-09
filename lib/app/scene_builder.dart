@@ -12,6 +12,7 @@ SceneData? buildScene(
   VisibleCamera? camera,
   int? highlightedPointId,
   bool editing = false,
+  bool pureView = false,
 }) {
   final ui.Image? image = c.image;
   final FrameStats? s = c.stats;
@@ -62,6 +63,9 @@ SceneData? buildScene(
     sensorHeight: f.height,
     quarterTurns: c.quarterTurns,
     uiTurns: c.effectiveUiTurns,
+    zoomFactor: c.zoomFactor,
+    pureView: pureView,
+    nightUi: c.nightUi,
     crosshairTemp: layout.showCrosshair && layout.showCrosshairTemp
         ? c.temperatureAt(
             (layout.crosshairPos.dx * f.width).floor().clamp(0, f.width - 1),

@@ -56,6 +56,21 @@ class SettingsPage extends StatelessWidget {
                 ),
               ),
             _Section(AppStrings.of(context).text('Display')),
+            SwitchListTile(
+              title: Text(AppStrings.of(context).text('Volume key shortcuts')),
+              subtitle: Text(
+                AppStrings.of(
+                  context,
+                ).text('Volume up: zoom / Volume down: shutter correction'),
+              ),
+              value: c.volumeKeysEnabled,
+              onChanged: (value) => c.applySetting('volumeKeysEnabled', value),
+            ),
+            SwitchListTile(
+              title: Text(AppStrings.of(context).text('Night vision UI')),
+              value: c.nightUi,
+              onChanged: (value) => c.applySetting('nightUi', value),
+            ),
             ListTile(
               title: Text(AppStrings.of(context).text('Language')),
               trailing: DropdownButton<AppLanguage>(

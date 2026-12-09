@@ -6,10 +6,19 @@ void main() {
     expect(Palette.all.map((p) => p.name), [
       'Iron',
       'White hot',
+      'Black hot',
       'Rainbow',
       'Bird alert',
       'Bird dusk',
     ]);
+  });
+
+  test('black hot is an opaque, descending 256-step grayscale ramp', () {
+    expect(Palette.blackHot.rgba, hasLength(256));
+    for (int i = 0; i < 256; i++) {
+      final int gray = 255 - i;
+      expect(Palette.blackHot.rgba[i], 0xFF000000 | (gray * 0x010101));
+    }
   });
 
   test('bird alert keeps cooler pixels neutral while dusk warms earlier', () {

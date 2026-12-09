@@ -4,7 +4,10 @@ enum QuickAction {
   plateauHe,
   crosshair,
   orientation,
-  fixedScale;
+  fixedScale,
+  zoom,
+  focusAssist,
+  nightUi;
 
   static const defaults = <QuickAction>[
     palette,

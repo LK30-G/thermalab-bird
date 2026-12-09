@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 
 import '../probe/probe_controller.dart';
 import '../render/palette.dart';
+import 'night_ui.dart';
 import '../render/geometry.dart';
 import '../render/scene_layout.dart';
 import '../render/thermal_enhance.dart';
@@ -44,9 +45,15 @@ class _EditPanelState extends State<EditPanel> {
         constraints: BoxConstraints(maxHeight: widget.maxHeight),
         padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
         decoration: BoxDecoration(
-          color: const Color(0xD9161619),
+          color: nightColor(context, const Color(0xD9161619), Colors.black87),
           borderRadius: const BorderRadius.all(Radius.circular(10)),
-          border: Border.all(color: const Color(0xFF3A3A40)),
+          border: Border.all(
+            color: nightColor(
+              context,
+              const Color(0xFF3A3A40),
+              Theme.of(context).colorScheme.outline,
+            ),
+          ),
         ),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -96,7 +103,14 @@ class _EditPanelState extends State<EditPanel> {
                         AppStrings.of(context).text(
                           'Drag the clock, colour bar or crosshair to move it.',
                         ),
-                        style: TextStyle(fontSize: 12, color: Colors.white54),
+                        style: TextStyle(
+                          fontSize: 12,
+                          color: nightColor(
+                            context,
+                            Colors.white54,
+                            Theme.of(context).colorScheme.onSurfaceVariant,
+                          ),
+                        ),
                       ),
                       _Section(
                         title: AppStrings.of(context).text('Show'),
@@ -128,6 +142,13 @@ class _EditPanelState extends State<EditPanel> {
                             on: l.showColdest,
                             onTap: () =>
                                 layout(l.copyWith(showColdest: !l.showColdest)),
+                          ),
+                          _Toggle(
+                            icon: Icons.center_focus_strong,
+                            label: AppStrings.of(context).text('Focus assist'),
+                            on: c.focusAssistEnabled,
+                            onTap: () =>
+                                c.setFocusAssistEnabled(!c.focusAssistEnabled),
                           ),
                           _Toggle(
                             icon: Icons.gps_fixed,
@@ -206,9 +227,13 @@ class _EditPanelState extends State<EditPanel> {
                                     'Sharpness {0}%',
                                     [(c.enhanceStrength * 100).round()],
                                   ),
-                                  style: const TextStyle(
+                                  style: TextStyle(
                                     fontSize: 12,
-                                    color: Colors.white70,
+                                    color: nightColor(
+                                      context,
+                                      Colors.white70,
+                                      Theme.of(context).colorScheme.onSurface,
+                                    ),
                                   ),
                                 ),
                               ),
@@ -228,7 +253,11 @@ class _EditPanelState extends State<EditPanel> {
                                     min: 0.0,
                                     max: 1.0,
                                     divisions: 20,
-                                    activeColor: _gold,
+                                    activeColor: nightColor(
+                                      context,
+                                      _gold,
+                                      Theme.of(context).colorScheme.primary,
+                                    ),
                                     onChanged: (double v) =>
                                         c.setEnhanceStrength(v, persist: false),
                                     onChangeEnd: (double v) =>
@@ -250,9 +279,13 @@ class _EditPanelState extends State<EditPanel> {
                                   AppStrings.of(context).text('Detail {0}%', [
                                     (c.ddeStrength * 100).round(),
                                   ]),
-                                  style: const TextStyle(
+                                  style: TextStyle(
                                     fontSize: 12,
-                                    color: Colors.white70,
+                                    color: nightColor(
+                                      context,
+                                      Colors.white70,
+                                      Theme.of(context).colorScheme.onSurface,
+                                    ),
                                   ),
                                 ),
                               ),
@@ -272,7 +305,11 @@ class _EditPanelState extends State<EditPanel> {
                                     min: 0.0,
                                     max: 1.0,
                                     divisions: 20,
-                                    activeColor: _gold,
+                                    activeColor: nightColor(
+                                      context,
+                                      _gold,
+                                      Theme.of(context).colorScheme.primary,
+                                    ),
                                     onChanged: (double v) =>
                                         c.setDdeStrength(v, persist: false),
                                     onChangeEnd: (double v) =>
@@ -406,11 +443,15 @@ class _Section extends StatelessWidget {
         children: <Widget>[
           Text(
             title.toUpperCase(),
-            style: const TextStyle(
+            style: TextStyle(
               fontSize: 11,
               letterSpacing: 0.9,
               fontWeight: FontWeight.w600,
-              color: Colors.white54,
+              color: nightColor(
+                context,
+                Colors.white54,
+                Theme.of(context).colorScheme.onSurfaceVariant,
+              ),
             ),
           ),
           const SizedBox(height: 5),
@@ -444,12 +485,22 @@ class _Toggle extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final Color fg = on ? Colors.black : Colors.white;
+    final colors = Theme.of(context).colorScheme;
+    final Color accent = nightColor(context, _gold, colors.primary);
+    final Color fg = on
+        ? Colors.black
+        : nightColor(context, Colors.white, colors.onSurface);
     return Material(
-      color: on ? _gold : const Color(0xFF2A2A2E),
+      color: on
+          ? accent
+          : nightColor(context, const Color(0xFF2A2A2E), colors.surface),
       shape: RoundedRectangleBorder(
         borderRadius: _radius,
-        side: BorderSide(color: on ? _gold : const Color(0xFF3A3A40)),
+        side: BorderSide(
+          color: on
+              ? accent
+              : nightColor(context, const Color(0xFF3A3A40), colors.outline),
+        ),
       ),
       child: InkWell(
         borderRadius: _radius,
