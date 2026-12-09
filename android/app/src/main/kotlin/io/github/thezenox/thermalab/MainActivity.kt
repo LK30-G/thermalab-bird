@@ -15,6 +15,7 @@ import java.io.File
 import java.io.IOException
 
 class MainActivity : FlutterActivity() {
+    private var resumed = false
     private var orientationListener: OrientationEventListener? = null
     private var encoder: VideoEncoder? = null
 
@@ -36,8 +37,8 @@ class MainActivity : FlutterActivity() {
                         override fun onOrientationChanged(angle: Int) {
                             val turns = when (angle) {
                                 in 330..359, in 0..30 -> 0
-                                in 60..120 -> 1
-                                in 240..300 -> 3
+                                in 60..120 -> 3
+                                in 240..300 -> 1
                                 else -> currentTurns
                             }
                             if (turns != currentTurns) {
@@ -45,7 +46,7 @@ class MainActivity : FlutterActivity() {
                                 events.success(turns)
                             }
                         }
-                    }.also { if (it.canDetectOrientation()) it.enable() }
+                    }.also { if (resumed && it.canDetectOrientation()) it.enable() }
                 }
 
                 override fun onCancel(arguments: Any?) {
@@ -140,6 +141,18 @@ class MainActivity : FlutterActivity() {
             throw e
         }
         return "Downloads/$subfolder"
+    }
+
+    override fun onResume() {
+        super.onResume()
+        resumed = true
+        orientationListener?.let { if (it.canDetectOrientation()) it.enable() }
+    }
+
+    override fun onPause() {
+        resumed = false
+        orientationListener?.disable()
+        super.onPause()
     }
 
     override fun onDestroy() {

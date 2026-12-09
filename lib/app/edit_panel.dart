@@ -35,7 +35,6 @@ class _EditPanelState extends State<EditPanel> {
   @override
   Widget build(BuildContext context) {
     final ProbeController c = widget.controller;
-    final bool bottomDocked = !c.effectiveUiTurns.isOdd;
     final SceneLayout l = c.layout;
     void layout(SceneLayout v) => c.setLayout(v, persist: false);
 
@@ -63,9 +62,7 @@ class _EditPanelState extends State<EditPanel> {
                       : AppStrings.of(context).text('Collapse editing'),
                   onPressed: () => setState(() => _collapsed = !_collapsed),
                   icon: Icon(
-                    _collapsed == bottomDocked
-                        ? Icons.expand_less
-                        : Icons.expand_more,
+                    _collapsed ? Icons.expand_less : Icons.expand_more,
                   ),
                 ),
                 if (!_collapsed)
@@ -326,19 +323,19 @@ class _EditPanelState extends State<EditPanel> {
     void nudge(int x, int y) {
       final Offset pos = c.layout.crosshairPos;
       final int turns = (c.quarterTurns + c.effectiveUiTurns) % 4;
-      // RotatedBox applies the UI rotation after the sensor-space mirror.
+      // Use the same viewer-to-text transform as the scene painter.
       final (double a, double b) = sensorToDisplay(
         pos.dx,
         pos.dy,
         c.quarterTurns,
         mirror: c.mirror,
       );
-      final (double displayX, double displayY) = sensorToDisplay(
+      final (double displayX, double displayY) = displayToSensor(
         a,
         b,
         c.effectiveUiTurns,
       );
-      final (double baseX, double baseY) = displayToSensor(
+      final (double baseX, double baseY) = sensorToDisplay(
         displayX + x / (turns.isOdd ? height : width),
         displayY + y / (turns.isOdd ? width : height),
         c.effectiveUiTurns,

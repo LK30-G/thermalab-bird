@@ -136,8 +136,8 @@ void main() {
         for (int angle = -1; angle <= 360; angle++) {
           final expected = switch (angle) {
             >= 0 && <= 30 || >= 330 && <= 359 => 0,
-            >= 60 && <= 120 => 1,
-            >= 240 && <= 300 => 3,
+            >= 60 && <= 120 => 3,
+            >= 240 && <= 300 => 1,
             _ => current,
           };
           expect(
@@ -304,6 +304,8 @@ void main() {
     final messenger = tester.binding.defaultBinaryMessenger;
     Map<String, dynamic>? saved;
     Map<String, dynamic>? shared;
+    final saveResult = Completer<String>();
+    var saves = 0;
     Map<String, dynamic> reportFrom(List<int> bytes) =>
         jsonDecode(utf8.decode(bytes)) as Map<String, dynamic>;
     messenger.setMockMethodCallHandler(storage, (call) async {
@@ -312,7 +314,8 @@ void main() {
       expect(call.arguments['mimeType'], 'application/json');
       expect(call.arguments['subfolder'], 'thermaLab_Bird');
       saved = reportFrom(call.arguments['bytes'] as Uint8List);
-      return 'Downloads/thermaLab_Bird';
+      saves++;
+      return saveResult.future;
     });
     addTearDown(() {
       messenger.setMockMethodCallHandler(storage, null);
@@ -323,8 +326,21 @@ void main() {
     await tester.pumpWidget(
       MaterialApp(home: ProbePage(controller: controller)),
     );
-    await tester.tap(find.byTooltip('Save locally'));
+    Finder exportButton(String tooltip) => find.byWidgetPredicate(
+      (w) => w is IconButton && w.tooltip == tooltip,
+    );
+    final saveButton = exportButton('Save locally');
+    final shareButton = exportButton('Export snapshot');
+    await tester.tap(saveButton);
+    await tester.tap(saveButton);
+    await tester.tap(shareButton);
+    await tester.pump();
+    expect(saves, 1);
+    expect(tester.widget<IconButton>(saveButton).onPressed, isNull);
+    expect(tester.widget<IconButton>(shareButton).onPressed, isNull);
+    saveResult.complete('Downloads/thermaLab_Bird');
     await tester.pumpAndSettle();
+    expect(tester.widget<IconButton>(shareButton).onPressed, isNotNull);
     expect(
       find.text('Saved 1 files to Downloads/thermaLab_Bird'),
       findsOneWidget,
@@ -432,12 +448,6 @@ void main() {
       expect(data().quarterTurns, 0);
       expect(data().uiTurns, controller.deviceUiTurns);
       expect(
-        tester
-            .getRect(quickBar)
-            .overlaps(clockRect(rect.size, data()).shift(rect.topLeft)),
-        isFalse,
-      );
-      expect(
         clockRect(rect.size, data()).width,
         closeTo(initialClock.height, .001),
       );
@@ -447,6 +457,29 @@ void main() {
             .map((w) => w.turns),
         everyElement(landscape ? 0 : -.25),
       );
+      controller.busy = true;
+      controller.status = 'Shutter correction…';
+      for (final turns in [1, 3]) {
+        controller.deviceUiTurns = turns;
+        controller.setStreamState(connected: true);
+        await tester.pumpAndSettle();
+        final shortcuts = tester.getRect(quickBar);
+        expect(shortcuts.height, greaterThan(220));
+        final clock = clockRect(rect.size, data()).shift(rect.topLeft);
+        expect(
+          shortcuts.overlaps(clock),
+          isFalse,
+          reason: '$turns: $shortcuts vs $clock',
+        );
+        final badge = find.text(zh ? '快门校准中…' : 'Shutter…');
+        expect(shortcuts.overlaps(tester.getRect(badge)), isFalse);
+        final visibleShortcuts = QuickAction.defaults.where(
+          (action) =>
+              find.byKey(ValueKey(action)).hitTestable().evaluate().isNotEmpty,
+        );
+        expect(visibleShortcuts.length, greaterThanOrEqualTo(3));
+      }
+      controller.busy = false;
       controller.deviceUiTurns = initialTurns;
       controller.setStreamState(connected: true);
       await tester.pumpAndSettle();
@@ -496,32 +529,50 @@ void main() {
               controller.deviceUiTurns = uiTurns;
               await controller.applySetting('quarterTurns', imageTurns);
               await controller.applySetting('mirror', mirror);
-              await controller.setLayout(
-                controller.layout.copyWith(crosshairPos: const Offset(.5, .5)),
-              );
-              await tester.pumpAndSettle();
-              final up = find.text('↑');
-              await tester.ensureVisible(up);
-              await tester.tap(up);
-              await tester.pumpAndSettle();
-              var delta = [
-                const Offset(0, -1),
-                const Offset(-1, 0),
-                const Offset(0, 1),
-                const Offset(1, 0),
-              ][uiTurns];
-              if (mirror) delta = Offset(-delta.dx, delta.dy);
-              for (int i = 0; i < imageTurns; i++) {
-                delta = Offset(delta.dy, -delta.dx);
+              for (final (arrow, direction) in [
+                (
+                  '↑',
+                  const [
+                    Offset(0, -1),
+                    Offset(1, 0),
+                    Offset(0, 1),
+                    Offset(-1, 0),
+                  ],
+                ),
+                (
+                  '→',
+                  const [
+                    Offset(1, 0),
+                    Offset(0, 1),
+                    Offset(-1, 0),
+                    Offset(0, -1),
+                  ],
+                ),
+              ]) {
+                await controller.setLayout(
+                  controller.layout.copyWith(
+                    crosshairPos: const Offset(.5, .5),
+                  ),
+                );
+                await tester.pumpAndSettle();
+                final button = find.text(arrow);
+                await tester.ensureVisible(button);
+                await tester.tap(button);
+                await tester.pumpAndSettle();
+                var delta = direction[uiTurns];
+                if (mirror) delta = Offset(-delta.dx, delta.dy);
+                for (int i = 0; i < imageTurns; i++) {
+                  delta = Offset(delta.dy, -delta.dx);
+                }
+                expect(
+                  controller.layout.crosshairPos.dx,
+                  closeTo(.5 + delta.dx / 256, 1e-9),
+                );
+                expect(
+                  controller.layout.crosshairPos.dy,
+                  closeTo(.5 + delta.dy / 192, 1e-9),
+                );
               }
-              expect(
-                controller.layout.crosshairPos.dx,
-                closeTo(.5 + delta.dx / 256, 1e-9),
-              );
-              expect(
-                controller.layout.crosshairPos.dy,
-                closeTo(.5 + delta.dy / 192, 1e-9),
-              );
             }
           }
         }

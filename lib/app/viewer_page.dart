@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:io';
+import 'dart:math' as math;
 
 import 'package:flutter/gestures.dart' show DragStartBehavior;
 import 'package:flutter/material.dart';
@@ -269,11 +270,16 @@ class _ViewerPageState extends State<ViewerPage> {
                 ),
                 if (c.quickActions.isNotEmpty && _dragging == null)
                   Positioned(
-                    left: !sideways || !topOnRight ? 8 : null,
+                    // A sideways clock is drawn flush with the scene's left edge.
+                    left: sideways ? (topOnRight ? null : 20) : 8,
                     right: !sideways || topOnRight ? 8 : null,
                     top: sideways ? 12 : null,
                     // Leave room along the edge for the rotated clock.
-                    bottom: sideways ? viewportBounds.maxHeight * .64 : 6,
+                    bottom: sideways
+                        ? (topOnRight
+                              ? 12
+                              : math.min(viewportBounds.maxHeight * .35, 130))
+                        : 6,
                     child: RotatedBox(
                       quarterTurns: uiTurns,
                       child: _quickBar(),

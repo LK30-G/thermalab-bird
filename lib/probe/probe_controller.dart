@@ -36,8 +36,8 @@ int gravityAngleToUiTurns(int angle, int currentTurns) {
   if ((angle >= 330 && angle <= 359) || (angle >= 0 && angle <= 30)) {
     return 0;
   }
-  if (angle >= 60 && angle <= 120) return 1;
-  if (angle >= 240 && angle <= 300) return 3;
+  if (angle >= 60 && angle <= 120) return 3;
+  if (angle >= 240 && angle <= 300) return 1;
   return currentTurns;
 }
 
@@ -156,7 +156,7 @@ class ProbeController extends ChangeNotifier {
   static const _orientationControl = MethodChannel('t2s_thermal/orientation');
   bool _listeningForOrientation = false;
   int deviceUiTurns = 0;
-  int _lastLandscapeTurns = 3;
+  int _lastLandscapeTurns = 1;
 
   int get effectiveUiTurns => switch (orientationMode) {
     ScreenOrientationMode.portrait => 0,

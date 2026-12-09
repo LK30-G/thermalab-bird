@@ -24,12 +24,20 @@ class ProbePage extends StatefulWidget {
 class _ProbePageState extends State<ProbePage> {
   ProbeController get c => widget.controller;
 
-  Future<void> _showResult(Future<String?> action) async {
-    final result = await action;
-    if (!mounted || result == null) return;
-    ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(content: Text(AppStrings.of(context).localizeResult(result))),
-    );
+  bool _exporting = false;
+
+  Future<void> _export(Future<String?> Function() action) async {
+    if (_exporting) return;
+    setState(() => _exporting = true);
+    try {
+      final result = await action();
+      if (!mounted || result == null) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text(AppStrings.of(context).localizeResult(result))),
+      );
+    } finally {
+      if (mounted) setState(() => _exporting = false);
+    }
   }
 
   @override
@@ -48,12 +56,14 @@ class _ProbePageState extends State<ProbePage> {
             IconButton(
               tooltip: AppStrings.of(context).text('Save locally'),
               icon: const Icon(Icons.save_alt),
-              onPressed: () => _showResult(c.saveSnapshotLocally()),
+              onPressed: _exporting
+                  ? null
+                  : () => _export(c.saveSnapshotLocally),
             ),
             IconButton(
               tooltip: AppStrings.of(context).text('Export snapshot'),
               icon: const Icon(Icons.ios_share),
-              onPressed: () => _showResult(c.exportSnapshot()),
+              onPressed: _exporting ? null : () => _export(c.exportSnapshot),
             ),
           ],
         ),
