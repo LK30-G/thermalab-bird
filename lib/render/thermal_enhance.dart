@@ -32,7 +32,7 @@ const EnhanceMode kDefaultEnhanceMode = EnhanceMode.v2;
 const bool kDefaultEnhanceEnabled = true;
 const double kDefaultEnhanceStrength = 0.5;
 const double kDefaultDdeStrength = 0.6;
-const bool kDefaultPlateauHeEnabled = true;
+const bool kDefaultPlateauHeEnabled = false;
 
 /// Default sensor noise floor (NETD, in °C) for soft DDE noise gating.
 const double kDefaultDdeNoiseSigmaC = 0.06;
@@ -163,14 +163,14 @@ double unpackScalar16(int rgba) {
 /// consumes only a small slice of the colour scale, leaving the remaining
 /// dynamic range for branches and wildlife.
 ///
-/// Mixes up to [maxHeBlend] (85%) equalised CDF with (1 - blend) (15%+) linear
+/// Mixes up to [maxHeBlend] (45%) equalised CDF with (1 - blend) (55%+) linear
 /// ramp so the mapping remains strictly monotonically increasing and preserves
 /// "warmer = higher" physical intuition.
 class PlateauEqualizer {
   PlateauEqualizer({
     this.bins = 256,
     this.plateauFactor = 4.0,
-    this.maxHeBlend = 0.85,
+    this.maxHeBlend = 0.45,
     this.emaAlpha = 0.25,
   });
 

@@ -91,12 +91,12 @@ class Palette {
 
   static final Palette birdAlert = fromStops('Bird alert', const [
     (0.00, ui.Color(0xFF08090C)),
-    (0.25, ui.Color(0xFF242830)),
-    (0.50, ui.Color(0xFF4B525E)),
-    (0.65, ui.Color(0xFF6E7480)),
-    (0.74, ui.Color(0xFFC43218)),
-    (0.85, ui.Color(0xFFF57C00)),
-    (0.94, ui.Color(0xFFFFE033)),
+    (0.28, ui.Color(0xFF242830)),
+    (0.56, ui.Color(0xFF4B525E)),
+    (0.82, ui.Color(0xFF727884)),
+    (0.87, ui.Color(0xFFC43218)),
+    (0.92, ui.Color(0xFFF57C00)),
+    (0.96, ui.Color(0xFFFFE033)),
     (1.00, ui.Color(0xFFFFFFFF)),
   ]);
 
