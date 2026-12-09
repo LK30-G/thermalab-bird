@@ -223,6 +223,21 @@ class _ViewerPageState extends State<ViewerPage> {
         camera,
       ]),
       builder: (context, _) {
+        final bool sceneReady =
+            c.streaming && c.image != null && !c.calibrationPending;
+        final bool draggingLayout = _dragElement != null && sceneReady;
+        if (!sceneReady && (_dragElement != null || _dragging != null)) {
+          WidgetsBinding.instance.addPostFrameCallback((_) {
+            if (!mounted) return;
+            _finishLayoutDrag();
+            if (_dragging != null) {
+              setState(() {
+                _dragging = null;
+                _overTrash = false;
+              });
+            }
+          });
+        }
         final Widget scene = ListenableBuilder(
           listenable: c.frameTick,
           builder: (context, _) => Center(child: _sceneArea()),
@@ -243,15 +258,27 @@ class _ViewerPageState extends State<ViewerPage> {
                 top: 4,
                 left: 8,
                 right: 8,
-                child: Row(
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  spacing: 4,
                   children: [
-                    _badges(),
-                    const Spacer(),
-                    if (landscape) Flexible(flex: 4, child: _secondaryBar()),
+                    Row(
+                      children: [
+                        Flexible(child: _badges()),
+                        const Spacer(),
+                        if (landscape)
+                          Flexible(flex: 4, child: _secondaryBar()),
+                      ],
+                    ),
+                    if (landscape &&
+                        c.quickActions.isNotEmpty &&
+                        _dragging == null)
+                      _quickBar(),
                   ],
                 ),
               ),
-              if (c.quickActions.isNotEmpty)
+              if (!landscape && c.quickActions.isNotEmpty && _dragging == null)
                 Positioned(left: 8, right: 8, bottom: 6, child: _quickBar()),
             ],
           ],
@@ -305,9 +332,9 @@ class _ViewerPageState extends State<ViewerPage> {
                           ? (bounds.maxWidth * .42).clamp(0, 300)
                           : null,
                       child: IgnorePointer(
-                        ignoring: _dragElement != null,
+                        ignoring: draggingLayout,
                         child: AnimatedOpacity(
-                          opacity: _dragElement == null ? 1 : .12,
+                          opacity: draggingLayout ? .12 : 1,
                           duration: const Duration(milliseconds: 140),
                           child: EditPanel(
                             maxHeight: landscape
@@ -342,8 +369,9 @@ class _ViewerPageState extends State<ViewerPage> {
     icon: const _EditLayoutIcon(),
   );
 
-  Widget _badges() => Row(
-    mainAxisSize: MainAxisSize.min,
+  Widget _badges() => Wrap(
+    spacing: 6,
+    runSpacing: 4,
     children: [
       if (capture.streaming)
         _Badge(
@@ -544,10 +572,10 @@ class _ViewerPageState extends State<ViewerPage> {
               dragStartBehavior: DragStartBehavior.down,
               onPanStart: (DragStartDetails d) {
                 final Offset at = d.localPosition;
+                final Offset crosshair = crosshairOffset(size, data);
                 String? hit;
                 if (data.layout.showCrosshair &&
-                    (crosshairOffset(size, data) - at).distance <=
-                        _grabRadius) {
+                    (crosshair - at).distance <= _grabRadius) {
                   hit = 'crosshair';
                 } else if (data.layout.showClock &&
                     clockRect(size, data).inflate(14).contains(at)) {
@@ -559,17 +587,23 @@ class _ViewerPageState extends State<ViewerPage> {
                 if (hit == null) return;
                 setState(() => _dragElement = hit);
                 _dragStartLocal = at;
-                _dragStartFraction = hit == 'clock'
-                    ? c.layout.clockPos
-                    : c.layout.scalePos;
+                _dragStartFraction = switch (hit) {
+                  'clock' => c.layout.clockPos,
+                  'scale' => c.layout.scalePos,
+                  _ => Offset(
+                    crosshair.dx / size.width,
+                    crosshair.dy / size.height,
+                  ),
+                };
               },
               onPanUpdate: (DragUpdateDetails d) {
                 final String? el = _dragElement;
                 if (el == null) return;
+                final Offset delta = d.localPosition - _dragStartLocal;
                 if (el == 'crosshair') {
                   final (double u, double v) = displayToSensor(
-                    d.localPosition.dx / size.width,
-                    d.localPosition.dy / size.height,
+                    _dragStartFraction.dx + delta.dx / size.width,
+                    _dragStartFraction.dy + delta.dy / size.height,
                     data.quarterTurns,
                     mirror: data.mirror,
                   );
@@ -589,7 +623,6 @@ class _ViewerPageState extends State<ViewerPage> {
                     : 6 * size.shortestSide / 360;
                 final double freeW = size.width - 2 * margin - r.width;
                 final double freeH = size.height - 2 * margin - r.height;
-                final Offset delta = d.localPosition - _dragStartLocal;
                 final Offset pos = Offset(
                   snapFraction(
                     _dragStartFraction.dx + (freeW > 0 ? delta.dx / freeW : 0),
@@ -901,7 +934,11 @@ class _ToolButton extends StatelessWidget {
           children: <Widget>[
             Icon(icon, color: fg, size: 30),
             const SizedBox(height: 2),
-            Text(label, style: TextStyle(color: fg, fontSize: 12)),
+            Text(
+              label,
+              textAlign: TextAlign.center,
+              style: TextStyle(color: fg, fontSize: 12),
+            ),
           ],
         ),
       ),

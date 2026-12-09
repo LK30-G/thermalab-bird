@@ -66,7 +66,17 @@ class AppStrings {
     return text(raw);
   }
 
+  static final _lensShadingResult = RegExp(
+    r'^Lens shading corrected \(up to (.+) at the edges\)$',
+  );
+
   String localizeResult(String raw) {
+    final Match? shading = _lensShadingResult.firstMatch(raw);
+    if (shading != null) {
+      return text('Lens shading corrected (up to {0} at the edges)', [
+        shading[1],
+      ]);
+    }
     final int delimiter = raw.indexOf(': ');
     if (delimiter >= 0) {
       final String key = '${raw.substring(0, delimiter)}: {0}';
@@ -86,6 +96,7 @@ class AppStrings {
   };
 
   static const _zh = <String, String>{
+    '  (known {0} ID)': '（已识别的 {0} 设备 ID）',
     'Not connected': '未连接',
     'Opening {0}': '正在打开 {0}',
     'Camera permission denied': '相机权限被拒绝',

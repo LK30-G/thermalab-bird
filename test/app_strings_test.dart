@@ -65,4 +65,19 @@ void main() {
     }
     expect(chinese.localizeStatus('New status'), 'New status');
   });
+
+  test('capture and lens shading results translate with their details', () {
+    const results = {
+      'Photo failed: gallery: unavailable': '拍照失败（gallery: unavailable）',
+      'Live stream failed: port unavailable': '直播启动失败（port unavailable）',
+      'Lens shading corrected (up to 3.2 °C at the edges)':
+          '镜头阴影已校正（边缘最大修正量 3.2 °C）',
+      'No image yet': '暂无热像画面',
+      'Not enough frames': '采集帧数不足',
+    };
+    for (final entry in results.entries) {
+      expect(english.localizeResult(entry.key), entry.key);
+      expect(chinese.localizeResult(entry.key), entry.value);
+    }
+  });
 }

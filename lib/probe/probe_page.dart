@@ -85,6 +85,12 @@ class _ProbePageState extends State<ProbePage> {
   Widget _statusCard() {
     final UvcUsbDevice? d = c.device;
     final ResolvedSerial serial = c.resolvedSerial;
+    final HardwareRevision? revision = c.knownModel?.revision;
+    final String knownId = revision == null
+        ? ''
+        : AppStrings.of(
+            context,
+          ).text('  (known {0} ID)', [revision.name.toUpperCase()]);
     return Card(
       child: Padding(
         padding: const EdgeInsets.all(12),
@@ -102,8 +108,7 @@ class _ProbePageState extends State<ProbePage> {
               ),
               if (d != null)
                 Text(
-                  '${d.displayName}  •  USB ${usbId(d.vendorId, d.productId)}'
-                  '${c.knownModel?.revision != null ? '  (known ${c.knownModel!.revision!.name.toUpperCase()} ID)' : ''}',
+                  '${d.displayName}  •  USB ${usbId(d.vendorId, d.productId)}$knownId',
                 ),
               if (!serial.isEmpty)
                 Text(

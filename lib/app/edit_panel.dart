@@ -35,6 +35,8 @@ class _EditPanelState extends State<EditPanel> {
   @override
   Widget build(BuildContext context) {
     final ProbeController c = widget.controller;
+    final bool bottomDocked =
+        MediaQuery.orientationOf(context) == Orientation.portrait;
     final SceneLayout l = c.layout;
     void layout(SceneLayout v) => c.setLayout(v, persist: false);
 
@@ -62,7 +64,9 @@ class _EditPanelState extends State<EditPanel> {
                       : AppStrings.of(context).text('Collapse editing'),
                   onPressed: () => setState(() => _collapsed = !_collapsed),
                   icon: Icon(
-                    _collapsed ? Icons.expand_more : Icons.expand_less,
+                    _collapsed == bottomDocked
+                        ? Icons.expand_less
+                        : Icons.expand_more,
                   ),
                 ),
                 if (!_collapsed)
@@ -343,6 +347,7 @@ class _EditPanelState extends State<EditPanel> {
     }
 
     void nudge(int x, int y) {
+      final Offset pos = c.layout.crosshairPos;
       final int turns = (c.quarterTurns + c.viewTurns) % 4;
       // RotatedBox applies the view rotation after the sensor-space mirror.
       final (double a, double b) = sensorToDisplay(
@@ -428,7 +433,12 @@ class _Section extends StatelessWidget {
             ),
           ),
           const SizedBox(height: 5),
-          Wrap(spacing: 6, runSpacing: 6, children: children),
+          Wrap(
+            spacing: 6,
+            runSpacing: 6,
+            crossAxisAlignment: WrapCrossAlignment.center,
+            children: children,
+          ),
         ],
       ),
     );

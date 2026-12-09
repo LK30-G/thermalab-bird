@@ -232,7 +232,8 @@ void _paintCrosshair(Canvas canvas, Size size, SceneData data, double unit) {
   void draw(Color color, double width, double dot) {
     paint
       ..color = color
-      ..strokeWidth = width * unit;
+      ..strokeWidth = width * unit
+      ..strokeCap = StrokeCap.round;
     for (final Offset direction in const [
       Offset(1, 0), Offset(-1, 0), Offset(0, 1), Offset(0, -1),
     ]) {
