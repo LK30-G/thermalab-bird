@@ -1,0 +1,68 @@
+import 'dart:ui';
+
+import 'package:flutter_test/flutter_test.dart';
+import 'package:t2s_thermal/app/app_strings.dart';
+import 'package:t2s_thermal/app/quick_actions.dart';
+import 'package:t2s_thermal/render/palette.dart';
+
+void main() {
+  const Locale en = Locale('en');
+  final AppStrings english = AppStrings.forLocale(en);
+  final AppStrings chinese = AppStrings.forLocale(const Locale('zh', 'CN'));
+
+  test('language preferences use stable names with a system fallback', () {
+    expect(AppLanguage.parse(null), AppLanguage.system);
+    expect(AppLanguage.parse('unsupported'), AppLanguage.system);
+    expect(AppLanguage.parse(1), AppLanguage.system);
+    for (final AppLanguage language in AppLanguage.values) {
+      expect(AppLanguage.parse(language.name), language);
+    }
+    expect(AppLanguage.system.locale, isNull);
+    expect(AppLanguage.zh.locale, const Locale('zh'));
+    expect(AppLanguage.en.locale, en);
+    expect(
+      AppStrings.forLocale(const Locale('fr')).text('Settings'),
+      'Settings',
+    );
+  });
+
+  test('display translations preserve stable palette names', () {
+    expect(Palette.all.map((p) => chinese.paletteName(p.name)), [
+      '铁红',
+      '白热',
+      '彩虹',
+      '观鸟红热',
+      '夜观琥珀',
+    ]);
+    for (final Palette palette in Palette.all) {
+      expect(english.paletteName(palette.name), palette.name);
+    }
+    expect(chinese.paletteName('Custom'), 'Custom');
+    expect(chinese.paletteName('Settings'), 'Settings');
+    for (final QuickAction action in QuickAction.values) {
+      expect(
+        chinese.quickActionName(action),
+        isNot(english.quickActionName(action)),
+      );
+    }
+  });
+
+  test('all nine connection phases translate and retain the device name', () {
+    const Map<String, String> statuses = {
+      'Not connected': '未连接',
+      'Opening DV-DP09…': '正在打开 DV-DP09…',
+      'Camera permission denied': '相机权限被拒绝',
+      'Camera not supported': '不支持此相机',
+      'Stream did not start': '视频流未启动',
+      'Streaming': '正在接收热像',
+      'Connect failed': '连接失败',
+      'Shutter correction…': '正在执行快门校准…',
+      'Measuring lens shading…': '正在测量镜头阴影…',
+    };
+    for (final entry in statuses.entries) {
+      expect(english.localizeStatus(entry.key), entry.key);
+      expect(chinese.localizeStatus(entry.key), entry.value);
+    }
+    expect(chinese.localizeStatus('New status'), 'New status');
+  });
+}

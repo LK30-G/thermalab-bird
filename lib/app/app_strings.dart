@@ -28,13 +28,14 @@ class AppStrings {
 
   String text(String english, [List<Object?> args = const []]) {
     final template = isZh ? _zh[english] ?? english : english;
+    if (args.isEmpty) return template;
     return template.replaceAllMapped(
       RegExp(r'\{(\d+)\}'),
       (match) => '${args[int.parse(match[1]!)]}',
     );
   }
 
-  String paletteName(String key) => text(key);
+  String paletteName(String key) => isZh ? _paletteZh[key] ?? key : key;
 
   String languageName(AppLanguage language) => switch (language) {
     AppLanguage.system => text('Follow system'),
@@ -51,6 +52,13 @@ class AppStrings {
     QuickAction.fixedScale => 'Fixed temperature scale',
   });
 
+  String orientationName(String mode, {bool short = false}) =>
+      text(switch (mode) {
+        'landscape' => short ? 'Landscape' : 'Lock landscape',
+        'portrait' => short ? 'Portrait' : 'Lock portrait',
+        _ => 'Auto',
+      });
+
   String localizeStatus(String raw) {
     if (raw.startsWith('Opening ')) {
       return text('Opening {0}', [raw.substring('Opening '.length)]);
@@ -62,18 +70,22 @@ class AppStrings {
     final int delimiter = raw.indexOf(': ');
     if (delimiter >= 0) {
       final String key = '${raw.substring(0, delimiter)}: {0}';
-      if (_zh.containsKey(key))
+      if (_zh.containsKey(key)) {
         return text(key, [raw.substring(delimiter + 2)]);
+      }
     }
     return text(raw);
   }
 
-  static const _zh = <String, String>{
+  static const _paletteZh = <String, String>{
     'Iron': '铁红',
     'White hot': '白热',
     'Rainbow': '彩虹',
     'Bird alert': '观鸟红热',
     'Bird dusk': '夜观琥珀',
+  };
+
+  static const _zh = <String, String>{
     'Not connected': '未连接',
     'Opening {0}': '正在打开 {0}',
     'Camera permission denied': '相机权限被拒绝',
@@ -83,5 +95,212 @@ class AppStrings {
     'Connect failed': '连接失败',
     'Shutter correction…': '正在执行快门校准…',
     'Measuring lens shading…': '正在测量镜头阴影…',
+    'Follow system': '跟随系统',
+    'Auto': '自动',
+    'Lock landscape': '锁定横屏',
+    'Lock portrait': '锁定竖屏',
+    'Landscape': '横屏',
+    'Portrait': '竖屏',
+    'Palette': '调色板',
+    'Lens shading not set up': '尚未校准镜头阴影',
+    'Like most thermal cameras, this one reads the edges of the picture a few degrees warmer than the centre. A one-time measurement on an evenly warm surface corrects this. You can also do it later in Settings.':
+        '这台热像仪在画面边缘的读数比中心高几度。对均匀温热的表面进行一次校准即可修正，也可以稍后在设置中操作。',
+    'Later': '稍后',
+    'Set up now': '立即设置',
+    'Thermal temperature log': '热像测温记录',
+    'Overlay…': '正在启动叠加…',
+    'Overlay (not calibrated)': '叠加（未校准）',
+    'Overlay': '叠加',
+    'CSV paused': 'CSV 已暂停',
+    'Save CSV ({0})': '保存 CSV（{0}）',
+    'Arrange display': '编辑画面布局',
+    'LIVE · {0}': '直播 · {0}',
+    'LIVE': '直播',
+    'Shutter…': '快门校准中…',
+    'Off': '关闭',
+    'Fixed scale': '固定温标',
+    'At most {0} points': '最多添加 {0} 个测温点',
+    'PHOTO': '拍照',
+    'VIDEO': '录像',
+    'Shutter': '快门校准',
+    'Stop recording': '停止录像',
+    'Record video': '开始录像',
+    'Take photo': '拍照',
+    'Settings': '设置',
+    'Start video': '开始录像',
+    'Stop video': '停止录像',
+    'Calibrating camera…': '正在校准热像仪…',
+    'This takes a few seconds': '预计需要几秒钟',
+    'Plug in the camera': '请插入热像仪',
+    'Connect': '连接',
+    'Expand editing': '展开编辑',
+    'Collapse editing': '收起编辑',
+    'Reset layout': '重置布局',
+    'Done': '完成',
+    'Drag the clock, colour bar or crosshair to move it.':
+        '拖动画面上的时钟、色条或准星可调整位置。',
+    'Show': '显示元素',
+    'Clock': '时钟',
+    'Colour bar': '色条',
+    'Centre': '中心',
+    'Max': '最高',
+    'Min': '最低',
+    'Crosshair': '电子准星',
+    'Image': '热像画面',
+    'Mirror': '镜像',
+    'Enhance': '图像增强',
+    'Anti-sky': '冷天空压制',
+    'Sharpness {0}%': '锐化 {0}%',
+    'Detail {0}%': '细节 {0}%',
+    'View': '画面方向',
+    'Rotate image only {0}°': '仅旋转画面 {0}°',
+    'Label outline': '标签描边',
+    'Shadow': '阴影',
+    'Normal': '普通',
+    'Thick': '加粗',
+    'Crosshair adjustment': '准星微调',
+    'Up': '向上',
+    'Down': '向下',
+    'Left': '向左',
+    'Right': '向右',
+    'Centre crosshair': '准星归中',
+    'Tiny1-C protocol: the camera calibrates itself': 'Tiny1-C 协议，相机自行校准',
+    'Xtherm protocol, hardware revision {0}': 'Xtherm 协议，硬件版本 {0}',
+    'Display': '显示',
+    'Language': '语言',
+    'Screen orientation': '屏幕方向',
+    'Viewer shortcuts': '主界面快捷栏',
+    'Use 3–5 shortcuts to keep the image clear.': '建议启用 3–5 项以减少画面遮挡。',
+    'Palette, rotation, mirroring, labels, layout': '调色板、旋转、镜像、标签和布局',
+    'Tap the edit button at the top right of the main screen: all changes show live in the image.':
+        '点按主界面右上方的编辑按钮，调整会实时显示在热像画面上。',
+    'Fixed temperature scale': '固定温标',
+    'Off: the scale follows the scene': '关闭时，温标随当前画面调整',
+    'Minimum colour span': '最小色彩温差',
+    'The scale never gets narrower than {0} °C, so evenly warm scenes stay calm instead of showing sensor noise.':
+        '温标跨度至少为 {0} °C，避免温度均匀时放大传感器噪声。',
+    'Super-resolution & detail mode': '超分辨率与细节增强',
+    'Off: native bilinear scaling': '关闭，使用原生双线性缩放',
+    'V1: scalar Clamped Catmull-Rom + RCAS sharpening':
+        'V1，限幅 Catmull-Rom 标量插值与 RCAS 锐化',
+    'V2 (recommended): SGSR edge-directed upscale + guided DDE + RCAS':
+        'V2（推荐），SGSR 边缘导向超分、自引导 DDE 与 RCAS 锐化',
+    'Sharpening strength': '锐化强度',
+    'RCAS edge contrast boost: {0} %': 'RCAS 边缘对比度提升 {0}%',
+    'Detail enhancement (DDE)': '细节增强（DDE）',
+    'Noise-gated temperature-domain detail boost: {0} %': '抑制噪声后增强温度细节 {0}%',
+    'Anti-cold-sky contrast (Plateau HE)': '冷天空压制（Plateau HE）',
+    'Paused while fixed temperature scale is active': '固定温标开启时暂停',
+    'Compresses cold sky to highlight canopy and wildlife': '压缩冷天空的色阶，突出树冠和动物',
+    'Off: standard linear percentile scale': '关闭，使用标准线性百分位温标',
+    'Automatic shutter': '自动快门校准',
+    'Re-calibrates on its own as the camera warms up.': '相机升温时自动重新校准。',
+    'Lens shading correction': '镜头阴影校正',
+    'Not measured yet': '尚未测量',
+    'Evens out warmer edges and a cooler centre': '修正边缘偏暖、中心偏冷的现象',
+    'Measure lens shading': '测量镜头阴影',
+    'Point the camera at an evenly warm surface first': '先将热像仪对准温度均匀的表面',
+    'Remove lens shading correction': '移除镜头阴影校正',
+    'Camera overlay': '相机叠加',
+    'Calibrate overlay': '校准叠加',
+    'Not calibrated yet': '尚未校准',
+    'Calibrated (match {0} %)': '已校准（匹配度 {0}%）',
+    'Overlay style': '叠加样式',
+    'Edges': '轮廓',
+    'Blend': '混合',
+    'Edge strength': '轮廓强度',
+    'Camera share': '可见光画面占比',
+    'Follow distance (parallax)': '跟随距离调整（视差）',
+    'Keeps re-aligning while you move, since the two cameras are about 10 cm apart.':
+        '两台相机相距约 10 厘米。移动时会持续重新对齐。',
+    'Reset overlay calibration': '重置叠加校准',
+    'Temperature log': '测温记录',
+    'CSV logging': 'CSV 记录',
+    'Adds a CSV record/pause button. Logs hottest, coldest, centre and measurement points over time.':
+        '显示 CSV 记录与暂停按钮，按时间记录最高温、最低温、中心和自定义测温点。',
+    'Log interval': '记录间隔',
+    'Live stream': '直播',
+    'Stream to browsers': '在浏览器观看',
+    'Anyone in the same Wi-Fi can open the address. No password.':
+        '连接到同一 Wi-Fi 的人均可直接打开此地址，无需密码。',
+    'Allow remote control': '允许远程控制',
+    'Viewers can set measurement points, trigger the shutter, take photos, record videos and change display settings. Files are saved on this phone.':
+        '观看者可设置测温点、触发快门校准、拍照、录像及调整显示设置。文件保存在本机。',
+    'Stream frame rate': '直播帧率',
+    'No Wi-Fi address found': '未找到 Wi-Fi 地址',
+    '{0} viewer(s) connected': '已连接 {0} 位观看者',
+    'Copy': '复制',
+    'Share': '分享',
+    'Thermal camera live view': '热像实时画面',
+    'Advanced': '高级',
+    'Diagnostics': '诊断',
+    'Raw data, model options, manual calibration, log export':
+        '原始数据、校准模型选项、手动校准和日志导出',
+    'About': '关于',
+    'Point the camera at a surface that has the same temperature everywhere: a plain wall, a closed door, or a sheet of paper held a few centimetres in front of the lens (blurry is fine). Keep it filling the whole picture and hold still for about three seconds.':
+        '将热像仪对准温度均匀的平墙、关闭的门，或放在镜头前几厘米的纸张。让表面填满整个画面（模糊也可以），保持静止约三秒。',
+    'Cancel': '取消',
+    'Start': '开始',
+    'Search devices': '搜索设备',
+    'Export snapshot': '导出诊断快照',
+    'Serial {0}{1}': '序列号 {0}{1}',
+    ' (from frame metadata)': '（来自帧元数据）',
+    'Enhance {0}  •  sharp {1}%{2}  •  anti-sky {3}  •  shader {4}':
+        '增强 {0} · 锐化 {1}%{2} · 冷天空压制 {3} · 着色器 {4}',
+    'on': '开启',
+    'off': '关闭',
+    'ready': '就绪',
+    'fallback': '回退',
+    'Mode {0}': '模式 {0}',
+    '{0} fps  •  {1} frames  •  {2} undecodable':
+        '{0} 帧/秒 · 共 {1} 帧 · {2} 帧解码失败',
+    'No camera found. Plug in the T2S+ and tap the USB icon.':
+        '未找到热像仪。请插入设备并点击 USB 图标。',
+    'Waiting for frames…': '正在等待热像帧…',
+    'Point': '测温点',
+    'count {0}': '计数 {0}',
+    'tap image': '点击画面选点',
+    'mean count {0}  •  std {1}  •  NaN entries in table {2}/{3}':
+        '平均计数 {0} · 标准差 {1} · 查找表 NaN 项 {2}/{3}',
+    'Model': '校准模型',
+    'V1 (camera corrects)': 'V1（相机校正）',
+    'V2 (app corrects)': 'V2（应用校正）',
+    'Shutter register': '快门寄存器',
+    'Shutter = sensor temp': '快门＝传感器温度',
+    'Corrected': '校正计数',
+    'Raw counts': '原始计数',
+    'shutter offset {0}\nuser offset {1}': '快门偏移 {0}\n用户偏移 {1}',
+    'Shutter correction (V2)': '快门校准（V2）',
+    'Shutter click': '触发快门',
+    'Raw mode': '原始数据模式',
+    'Write ε=0.95 params': '写入 ε=0.95 参数',
+    'Range −20…120': '量程 −20…120',
+    'Range 120…450': '量程 120…450',
+    'Anchor at model level': '按模型基准对齐',
+    'Auto shutter': '自动快门校准',
+    'Calibrate centre…': '校准中心…',
+    'Calibrate point…': '校准测温点…',
+    'Reset calibration': '重置校准',
+    'Clear correction': '清除快门校正',
+    'Rotate ({0}°)': '旋转画面（{0}°）',
+    'Disconnect': '断开',
+    'Known temperature': '已知温度',
+    'Measure the same spot with the Xtherm app or a thermometer and enter that value. Use a large, matte surface (a wall, a book, a mug of water) and let the camera warm up for a few minutes first. Tap the image first to calibrate a point instead of the centre.':
+        '请让热像仪预热几分钟，选择墙壁、书本或装水的杯子等较大的哑光表面。用 Xtherm 应用或温度计测量同一位置，再输入读数。要校准非中心位置，请先点击画面选点。',
+    'Calibrate': '校准',
+    'Frame metadata': '帧元数据',
+    'Log ({0})': '日志（{0}）',
+    'No image yet': '暂无热像画面',
+    'Could not render the photo': '无法生成照片',
+    'No permission to save to the gallery': '没有保存到相册的权限',
+    'Photo failed: {0}': '拍照失败（{0}）',
+    'Recording failed: {0}': '录像失败（{0}）',
+    'Recording produced no file': '录像未生成文件',
+    'Saving the video failed: {0}': '视频保存失败（{0}）',
+    'Live stream failed: {0}': '直播启动失败（{0}）',
+    'No camera image': '暂无热像画面',
+    'Not enough frames': '采集帧数不足',
+    'Could not fit the shading': '无法计算镜头阴影校正',
+    'Lens shading corrected (up to {0} at the edges)': '镜头阴影已校正（边缘最大修正量 {0}）',
   };
 }

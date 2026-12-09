@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:flutter_localizations/flutter_localizations.dart';
 
 import 'app/viewer_page.dart';
 import 'capture/capture_service.dart';
@@ -10,10 +11,9 @@ import 'probe/probe_controller.dart';
 
 void main() {
   WidgetsFlutterBinding.ensureInitialized();
-  // The thermal view turns on its own (edit mode); the app frame stays put.
-  SystemChrome.setPreferredOrientations(<DeviceOrientation>[
-    DeviceOrientation.portraitUp,
-  ]);
+  SystemChrome.setPreferredOrientations(
+    ScreenOrientationMode.auto.orientations,
+  );
   runApp(const T2sThermalApp());
 }
 
@@ -49,18 +49,37 @@ class _T2sThermalAppState extends State<T2sThermalApp> {
 
   @override
   Widget build(BuildContext context) {
-    return MaterialApp(
-      title: 'thermaLab Bird',
-      debugShowCheckedModeBanner: false,
-      theme: ThemeData(
-        colorSchemeSeed: Colors.deepOrange,
-        brightness: Brightness.dark,
-        useMaterial3: true,
-      ),
-      home: ViewerPage(
+    return ListenableBuilder(
+      listenable: controller,
+      child: ViewerPage(
         controller: controller,
         capture: capture,
         overlay: overlay,
+      ),
+      builder: (context, child) => MaterialApp(
+        supportedLocales: const [Locale('zh'), Locale('en')],
+        // The SDK delegate is required for the existing Material widgets.
+        // ignore: deprecated_member_use
+        localizationsDelegates: GlobalMaterialLocalizations.delegates,
+        locale: controller.appLanguage.locale,
+        localeListResolutionCallback: (preferred, supported) {
+          for (final locale in preferred ?? const <Locale>[]) {
+            for (final candidate in supported) {
+              if (locale.languageCode == candidate.languageCode) {
+                return candidate;
+              }
+            }
+          }
+          return const Locale('en');
+        },
+        title: 'thermaLab Bird',
+        debugShowCheckedModeBanner: false,
+        theme: ThemeData(
+          colorSchemeSeed: Colors.deepOrange,
+          brightness: Brightness.dark,
+          useMaterial3: true,
+        ),
+        home: child,
       ),
     );
   }

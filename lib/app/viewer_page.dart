@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:io';
 
+import 'package:flutter/gestures.dart' show DragStartBehavior;
 import 'package:flutter/material.dart';
 import 'package:share_plus/share_plus.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -12,11 +13,15 @@ import '../overlay/overlay_feature.dart';
 import '../overlay/visible_camera.dart';
 import '../probe/probe_controller.dart';
 import '../render/geometry.dart';
+import '../render/palette.dart';
+import '../render/thermal_enhance.dart';
 import '../render/scene_layout.dart';
 import '../render/scene_painter.dart';
 import 'edit_panel.dart';
+import 'quick_actions.dart';
 import 'scene_builder.dart';
 import 'settings_page.dart';
+import 'app_strings.dart';
 
 /// Main screen: the thermal image with its overlays, and four actions.
 class ViewerPage extends StatefulWidget {
@@ -60,27 +65,27 @@ class _ViewerPageState extends State<ViewerPage> {
   /// correction is switched off later.
   Future<void> _maybeShowShadingHint() async {
     final SharedPreferences prefs = await SharedPreferences.getInstance();
-    if (prefs.getBool('shadingHintShown') ?? false) return;
+    if (!mounted || (prefs.getBool('shadingHintShown') ?? false)) return;
     await prefs.setBool('shadingHintShown', true);
     if (c.flatField != null || !mounted) return;
     final bool? setUp = await showDialog<bool>(
       context: context,
       builder: (BuildContext context) => AlertDialog(
-        title: const Text('Lens shading not set up'),
-        content: const Text(
-          'Like most thermal cameras, this one reads the edges of the '
-          'picture a few degrees warmer than the centre. A one-time '
-          'measurement on an evenly warm surface corrects this. You can also '
-          'do it later in Settings.',
+        scrollable: true,
+        title: Text(AppStrings.of(context).text('Lens shading not set up')),
+        content: Text(
+          AppStrings.of(context).text(
+            'Like most thermal cameras, this one reads the edges of the picture a few degrees warmer than the centre. A one-time measurement on an evenly warm surface corrects this. You can also do it later in Settings.',
+          ),
         ),
         actions: <Widget>[
           TextButton(
             onPressed: () => Navigator.pop(context, false),
-            child: const Text('Later'),
+            child: Text(AppStrings.of(context).text('Later')),
           ),
           FilledButton(
             onPressed: () => Navigator.pop(context, true),
-            child: const Text('Set up now'),
+            child: Text(AppStrings.of(context).text('Set up now')),
           ),
         ],
       ),
@@ -88,7 +93,7 @@ class _ViewerPageState extends State<ViewerPage> {
     if (setUp == true && mounted) await measureLensShading(context, c);
   }
 
-  /// Element being dragged in edit mode ('clock' or 'scale').
+  /// Overlay element being dragged in edit mode.
   String? _dragElement;
   Offset _dragStartFraction = Offset.zero;
   Offset _dragStartLocal = Offset.zero;
@@ -97,13 +102,14 @@ class _ViewerPageState extends State<ViewerPage> {
   static const double _grabRadius = 32;
   static const double _trashSize = 56;
 
-
   void _toast(String? error, String success) {
     ScaffoldMessenger.of(context)
       ..hideCurrentSnackBar()
       ..showSnackBar(
         SnackBar(
-          content: Text(error ?? success),
+          content: Text(
+            AppStrings.of(context).localizeResult(error ?? success),
+          ),
           duration: const Duration(seconds: 2),
           behavior: SnackBarBehavior.floating,
         ),
@@ -112,11 +118,11 @@ class _ViewerPageState extends State<ViewerPage> {
 
   Future<void> _finishCsv() async {
     final File? file = await capture.csv.finish();
-    if (file == null) return;
+    if (file == null || !mounted) return;
     await SharePlus.instance.share(
       ShareParams(
         files: <XFile>[XFile(file.path, mimeType: 'text/csv')],
-        subject: 'Thermal temperature log',
+        subject: AppStrings.of(context).text('Thermal temperature log'),
       ),
     );
   }
@@ -124,24 +130,23 @@ class _ViewerPageState extends State<ViewerPage> {
   /// Second row: optional tools (CSV logging, camera overlay).
   Widget _secondaryBar() {
     final CsvLogger csv = capture.csv;
-    final bool ready =
-        c.streaming && c.image != null && !c.calibrationPending;
+    final bool ready = c.streaming && c.image != null && !c.calibrationPending;
     final List<Widget> items = <Widget>[
       if (kCameraOverlayEnabled)
         _ChipButton(
-        icon: camera.enabled ? Icons.layers : Icons.layers_outlined,
-        label: camera.starting
-            ? 'Overlay…'
-            : (camera.calibrated == null && camera.enabled
-                  ? 'Overlay (not calibrated)'
-                  : 'Overlay'),
-        active: camera.enabled,
-        activeColor: Colors.teal,
-        onPressed: () async {
-          await camera.setEnabled(!camera.enabled);
-          if (camera.error != null && mounted) _toast(camera.error, '');
-        },
-      ),
+          icon: camera.enabled ? Icons.layers : Icons.layers_outlined,
+          label: camera.starting
+              ? AppStrings.of(context).text('Overlay…')
+              : (camera.calibrated == null && camera.enabled
+                    ? AppStrings.of(context).text('Overlay (not calibrated)')
+                    : AppStrings.of(context).text('Overlay')),
+          active: camera.enabled,
+          activeColor: Colors.teal,
+          onPressed: () async {
+            await camera.setEnabled(!camera.enabled);
+            if (camera.error != null && mounted) _toast(camera.error, '');
+          },
+        ),
     ];
     if (csv.enabled) {
       final Duration d = csv.elapsed;
@@ -151,7 +156,9 @@ class _ViewerPageState extends State<ViewerPage> {
           label: csv.recording
               ? 'CSV ${d.inMinutes.toString().padLeft(2, '0')}:'
                     '${(d.inSeconds % 60).toString().padLeft(2, '0')}'
-              : (csv.hasData ? 'CSV paused' : 'CSV'),
+              : (csv.hasData
+                    ? AppStrings.of(context).text('CSV paused')
+                    : 'CSV'),
           active: csv.recording,
           onPressed: ready || csv.recording ? csv.toggle : null,
         ),
@@ -160,7 +167,7 @@ class _ViewerPageState extends State<ViewerPage> {
         items.add(
           _ChipButton(
             icon: Icons.ios_share,
-            label: 'Save CSV (${csv.rows})',
+            label: AppStrings.of(context).text('Save CSV ({0})', [csv.rows]),
             onPressed: _finishCsv,
           ),
         );
@@ -206,63 +213,245 @@ class _ViewerPageState extends State<ViewerPage> {
 
   @override
   Widget build(BuildContext context) {
+    final bool landscape =
+        MediaQuery.orientationOf(context) == Orientation.landscape;
     return ListenableBuilder(
-      listenable: Listenable.merge(
-        <Listenable>[c, capture, capture.csv, camera],
-      ),
-      builder: (BuildContext context, _) => Scaffold(
-        backgroundColor: Colors.black,
-        body: SafeArea(
-          child: Column(
-            children: <Widget>[
-              _topBar(),
-              Expanded(child: Center(child: _sceneArea())),
-              if (!_editing) _secondaryBar(),
-              if (!_editing) _toolbar(),
+      listenable: Listenable.merge(<Listenable>[
+        c,
+        capture,
+        capture.csv,
+        camera,
+      ]),
+      builder: (context, _) {
+        final Widget scene = ListenableBuilder(
+          listenable: c.frameTick,
+          builder: (context, _) => Center(child: _sceneArea()),
+        );
+        final Widget controls = Visibility(
+          visible: !_editing,
+          maintainSize: true,
+          maintainAnimation: true,
+          maintainState: true,
+          child: _toolbar(landscape),
+        );
+        final Widget viewport = Stack(
+          fit: StackFit.expand,
+          children: [
+            scene,
+            if (!_editing) ...[
+              Positioned(
+                top: 4,
+                left: 8,
+                right: 8,
+                child: Row(
+                  children: [
+                    _badges(),
+                    const Spacer(),
+                    if (landscape) Flexible(flex: 4, child: _secondaryBar()),
+                  ],
+                ),
+              ),
+              if (c.quickActions.isNotEmpty)
+                Positioned(left: 8, right: 8, bottom: 6, child: _quickBar()),
             ],
+          ],
+        );
+        return Scaffold(
+          backgroundColor: Colors.black,
+          body: SafeArea(
+            child: LayoutBuilder(
+              builder: (context, bounds) => Stack(
+                fit: StackFit.expand,
+                children: [
+                  if (landscape)
+                    Row(
+                      children: [
+                        Expanded(child: viewport),
+                        SizedBox(width: 96, child: controls),
+                      ],
+                    )
+                  else
+                    Column(
+                      children: [
+                        SizedBox(
+                          height: 44,
+                          child: Visibility(
+                            visible: !_editing,
+                            child: Align(
+                              alignment: Alignment.centerRight,
+                              child: _editButton(),
+                            ),
+                          ),
+                        ),
+                        Expanded(child: viewport),
+                        // Reserve the same space while editing.
+                        Visibility(
+                          visible: !_editing,
+                          maintainSize: true,
+                          maintainAnimation: true,
+                          maintainState: true,
+                          child: _secondaryBar(),
+                        ),
+                        controls,
+                      ],
+                    ),
+                  if (_editing)
+                    Positioned(
+                      right: 4,
+                      bottom: 4,
+                      top: landscape ? 4 : null,
+                      left: landscape ? null : 4,
+                      width: landscape
+                          ? (bounds.maxWidth * .42).clamp(0, 300)
+                          : null,
+                      child: IgnorePointer(
+                        ignoring: _dragElement != null,
+                        child: AnimatedOpacity(
+                          opacity: _dragElement == null ? 1 : .12,
+                          duration: const Duration(milliseconds: 140),
+                          child: EditPanel(
+                            maxHeight: landscape
+                                ? bounds.maxHeight - 8
+                                : bounds.maxHeight * .42,
+                            controller: c,
+                            onDone: () {
+                              c.setLayout(c.layout);
+                              setState(() {
+                                _editing = false;
+                                _dragElement = null;
+                              });
+                            },
+                          ),
+                        ),
+                      ),
+                    ),
+                ],
+              ),
+            ),
           ),
-        ),
-      ),
+        );
+      },
     );
   }
 
-  Widget _topBar() {
-    final List<Widget> chips = <Widget>[];
-    if (capture.streaming) {
-      chips.add(_Badge(
-        color: Colors.teal,
-        text: capture.liveServer.hasViewers
-            ? 'LIVE · ${capture.liveServer.viewerCount}'
-            : 'LIVE',
-      ));
-    }
-    if (c.busy && c.streaming) {
-      chips.add(const _Badge(color: Colors.blueGrey, text: 'Shutter…'));
-    }
-    if (_editing) {
-      return EditPanel(
-        controller: c,
-        onDone: () {
-          c.setLayout(c.layout);
-          setState(() {
-            _editing = false;
-            _dragElement = null;
-          });
-        },
-      );
-    }
-    return SizedBox(
-      height: 40,
+  Widget _editButton() => IconButton(
+    tooltip: AppStrings.of(context).text('Arrange display'),
+    onPressed: c.image == null || c.calibrationPending
+        ? null
+        : () => setState(() => _editing = true),
+    icon: const _EditLayoutIcon(),
+  );
+
+  Widget _badges() => Row(
+    mainAxisSize: MainAxisSize.min,
+    children: [
+      if (capture.streaming)
+        _Badge(
+          color: Colors.teal.withValues(alpha: .75),
+          text: capture.liveServer.hasViewers
+              ? AppStrings.of(
+                  context,
+                ).text('LIVE · {0}', [capture.liveServer.viewerCount])
+              : AppStrings.of(context).text('LIVE'),
+        ),
+      if (c.busy && c.streaming)
+        _Badge(
+          color: Colors.blueGrey,
+          text: c.status == 'Shutter correction…'
+              ? AppStrings.of(context).text('Shutter…')
+              : AppStrings.of(context).localizeStatus(c.status),
+        ),
+    ],
+  );
+
+  Widget _quickBar() {
+    final AppStrings strings = AppStrings.of(context);
+    final ScreenOrientationMode orientation = c.orientationMode;
+    return SingleChildScrollView(
+      key: const ValueKey('quick-actions'),
+      scrollDirection: Axis.horizontal,
       child: Row(
-        mainAxisAlignment: MainAxisAlignment.end,
-        children: <Widget>[
-          for (final Widget w in chips)
-            Padding(padding: const EdgeInsets.only(right: 8), child: w),
-          IconButton(
-            tooltip: 'Arrange display',
-            onPressed: c.image == null ? null : () => setState(() => _editing = true),
-            icon: const _EditLayoutIcon(),
-          ),
+        spacing: 5,
+        children: [
+          for (final QuickAction action in c.quickActions)
+            Builder(
+              builder: (context) {
+                final (
+                  String label,
+                  IconData? icon,
+                  bool active,
+                  VoidCallback tap,
+                ) = switch (action) {
+                  QuickAction.palette => (
+                    strings.paletteName(c.palette.name),
+                    null,
+                    false,
+                    () => c.setPalette(
+                      Palette.all[(Palette.all.indexOf(c.palette) + 1) %
+                          Palette.all.length],
+                    ),
+                  ),
+                  QuickAction.enhanceMode => (
+                    c.enhanceMode == EnhanceMode.off
+                        ? strings.text('Off')
+                        : c.enhanceMode.name.toUpperCase(),
+                    Icons.auto_fix_high,
+                    c.enhanceEnabled,
+                    () => c.setEnhanceMode(
+                      EnhanceMode.values[(c.enhanceMode.index + 1) %
+                          EnhanceMode.values.length],
+                    ),
+                  ),
+                  QuickAction.plateauHe => (
+                    strings.quickActionName(action),
+                    Icons.filter_hdr,
+                    c.plateauHe,
+                    () => c.setPlateauHe(!c.plateauHe),
+                  ),
+                  QuickAction.crosshair => (
+                    strings.quickActionName(action),
+                    Icons.gps_fixed,
+                    c.layout.showCrosshair,
+                    () => c.setLayout(
+                      c.layout.copyWith(showCrosshair: !c.layout.showCrosshair),
+                    ),
+                  ),
+                  QuickAction.orientation => (
+                    strings.orientationName(orientation.name, short: true),
+                    switch (orientation) {
+                      ScreenOrientationMode.landscape =>
+                        Icons.stay_current_landscape,
+                      ScreenOrientationMode.portrait =>
+                        Icons.stay_current_portrait,
+                      ScreenOrientationMode.auto => Icons.screen_rotation_alt,
+                    },
+                    orientation != ScreenOrientationMode.auto,
+                    () => c.setOrientationMode(
+                      ScreenOrientationMode.values[(orientation.index + 1) %
+                          ScreenOrientationMode.values.length],
+                    ),
+                  ),
+                  QuickAction.fixedScale => (
+                    strings.text('Fixed scale'),
+                    Icons.thermostat,
+                    c.fixedScale,
+                    () => c.applySetting('fixedScale', !c.fixedScale),
+                  ),
+                };
+                return _ChipButton(
+                  key: ValueKey(action),
+                  icon: icon,
+                  label: label,
+                  swatch: action == QuickAction.palette
+                      ? PaletteSwatch(c.palette)
+                      : null,
+                  active: active,
+                  activeColor: const Color(0xFFD4A84B),
+                  capsule: true,
+                  onPressed: tap,
+                );
+              },
+            ),
         ],
       ),
     );
@@ -294,6 +483,7 @@ class _ViewerPageState extends State<ViewerPage> {
     if (data == null) return const CircularProgressIndicator();
 
     final Widget scene = AspectRatio(
+      key: const ValueKey('thermal-image'),
       aspectRatio: data.aspectRatio,
       child: LayoutBuilder(
         builder: (BuildContext context, BoxConstraints box) {
@@ -351,10 +541,15 @@ class _ViewerPageState extends State<ViewerPage> {
 
           if (_editing) {
             return GestureDetector(
+              dragStartBehavior: DragStartBehavior.down,
               onPanStart: (DragStartDetails d) {
                 final Offset at = d.localPosition;
                 String? hit;
-                if (data.layout.showClock &&
+                if (data.layout.showCrosshair &&
+                    (crosshairOffset(size, data) - at).distance <=
+                        _grabRadius) {
+                  hit = 'crosshair';
+                } else if (data.layout.showClock &&
                     clockRect(size, data).inflate(14).contains(at)) {
                   hit = 'clock';
                 } else if (data.layout.showScale &&
@@ -362,7 +557,7 @@ class _ViewerPageState extends State<ViewerPage> {
                   hit = 'scale';
                 }
                 if (hit == null) return;
-                _dragElement = hit;
+                setState(() => _dragElement = hit);
                 _dragStartLocal = at;
                 _dragStartFraction = hit == 'clock'
                     ? c.layout.clockPos
@@ -371,13 +566,27 @@ class _ViewerPageState extends State<ViewerPage> {
               onPanUpdate: (DragUpdateDetails d) {
                 final String? el = _dragElement;
                 if (el == null) return;
+                if (el == 'crosshair') {
+                  final (double u, double v) = displayToSensor(
+                    d.localPosition.dx / size.width,
+                    d.localPosition.dy / size.height,
+                    data.quarterTurns,
+                    mirror: data.mirror,
+                  );
+                  c.setLayout(
+                    c.layout.copyWith(crosshairPos: Offset(u, v)),
+                    persist: false,
+                  );
+                  return;
+                }
                 // Free space the fraction is relative to (element size and
                 // edge margin as used by the painter).
                 final Rect r = el == 'clock'
                     ? clockRect(size, data)
                     : scaleRect(size, data);
-                final double margin =
-                    el == 'clock' ? 0 : 6 * size.shortestSide / 360;
+                final double margin = el == 'clock'
+                    ? 0
+                    : 6 * size.shortestSide / 360;
                 final double freeW = size.width - 2 * margin - r.width;
                 final double freeH = size.height - 2 * margin - r.height;
                 final Offset delta = d.localPosition - _dragStartLocal;
@@ -396,7 +605,8 @@ class _ViewerPageState extends State<ViewerPage> {
                   persist: false,
                 );
               },
-              onPanEnd: (_) => _dragElement = null,
+              onPanEnd: (_) => _finishLayoutDrag(),
+              onPanCancel: _finishLayoutDrag,
               child: CustomPaint(size: size, painter: ScenePainter(data)),
             );
           }
@@ -408,8 +618,12 @@ class _ViewerPageState extends State<ViewerPage> {
                 final (int x, int y) = toSensor(d.localPosition);
                 p = c.addMeasurePoint(x, y);
                 if (p == null) {
-                  _toast('At most ${ProbeController.maxMeasurePoints} '
-                      'points', '');
+                  _toast(
+                    AppStrings.of(context).text('At most {0} points', [
+                      ProbeController.maxMeasurePoints,
+                    ]),
+                    '',
+                  );
                   return;
                 }
               }
@@ -470,9 +684,14 @@ class _ViewerPageState extends State<ViewerPage> {
     return RotatedBox(quarterTurns: c.viewTurns % 4, child: scene);
   }
 
-  Widget _toolbar() {
-    final bool ready =
-        c.streaming && c.image != null && !c.calibrationPending;
+  void _finishLayoutDrag() {
+    if (_dragElement == null) return;
+    setState(() => _dragElement = null);
+    c.setLayout(c.layout);
+  }
+
+  Widget _toolbar(bool landscape) {
+    final bool ready = c.streaming && c.image != null && !c.calibrationPending;
     final bool recording = capture.recording;
     final Duration d = capture.recordingDuration;
     const Color gold = Color(0xFFD4A84B);
@@ -497,69 +716,71 @@ class _ViewerPageState extends State<ViewerPage> {
       );
     }
 
-    return Padding(
-      padding: const EdgeInsets.fromLTRB(12, 4, 12, 12),
-      child: Column(
-        mainAxisSize: MainAxisSize.min,
-        children: <Widget>[
-          SizedBox(
-            height: 32,
-            child: recording
-                ? Center(
-                    child: Text(
-                      '● ${d.inMinutes.toString().padLeft(2, '0')}:'
-                      '${(d.inSeconds % 60).toString().padLeft(2, '0')}',
-                      style: const TextStyle(
-                        color: Colors.redAccent,
-                        fontSize: 15,
-                        fontWeight: FontWeight.w600,
-                        fontFeatures: <FontFeature>[
-                          FontFeature.tabularFigures(),
-                        ],
-                      ),
-                    ),
-                  )
-                : Row(
-                    mainAxisAlignment: MainAxisAlignment.center,
-                    children: <Widget>[
-                      modeLabel('PHOTO', false),
-                      modeLabel('VIDEO', true),
-                    ],
-                  ),
-          ),
-          Row(
-            mainAxisAlignment: MainAxisAlignment.spaceEvenly,
-            children: <Widget>[
-              _ToolButton(
-                icon: Icons.shutter_speed,
-                label: 'Shutter',
-                onPressed: ready && !c.busy && c.canTriggerShutter
-                    ? c.runShutterCorrection
-                    : null,
-              ),
-              _ReleaseButton(
-                mode: recording
-                    ? _ReleaseMode.recording
-                    : (_videoMode ? _ReleaseMode.video : _ReleaseMode.photo),
-                onPressed: ready || recording ? _release : null,
-              ),
-              _ToolButton(
-                icon: Icons.settings,
-                label: 'Settings',
-                onPressed: () => Navigator.of(context).push(
-                  MaterialPageRoute<void>(
-                    builder: (_) => SettingsPage(
-                      controller: c,
-                      capture: capture,
-                      overlay: widget.overlay,
-                    ),
-                  ),
-                ),
-              ),
+    final Widget modes = recording
+        ? Text(
+            '● ${d.inMinutes.toString().padLeft(2, '0')}:'
+            '${(d.inSeconds % 60).toString().padLeft(2, '0')}',
+            style: const TextStyle(color: Colors.redAccent, fontSize: 15),
+          )
+        : Flex(
+            direction: landscape ? Axis.vertical : Axis.horizontal,
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              modeLabel(AppStrings.of(context).text('PHOTO'), false),
+              modeLabel(AppStrings.of(context).text('VIDEO'), true),
             ],
-          ),
-        ],
+          );
+    final List<Widget> buttons = [
+      _ToolButton(
+        icon: Icons.shutter_speed,
+        label: AppStrings.of(context).text('Shutter'),
+        onPressed: ready && !c.busy && c.canTriggerShutter
+            ? c.runShutterCorrection
+            : null,
       ),
+      _ReleaseButton(
+        mode: recording
+            ? _ReleaseMode.recording
+            : (_videoMode ? _ReleaseMode.video : _ReleaseMode.photo),
+        onPressed: ready || recording ? _release : null,
+      ),
+      _ToolButton(
+        icon: Icons.settings,
+        label: AppStrings.of(context).text('Settings'),
+        onPressed: () => Navigator.of(context).push(
+          MaterialPageRoute<void>(
+            builder: (_) => SettingsPage(
+              controller: c,
+              capture: capture,
+              overlay: widget.overlay,
+            ),
+          ),
+        ),
+      ),
+    ];
+    if (landscape) {
+      return LayoutBuilder(
+        builder: (context, bounds) => SingleChildScrollView(
+          child: ConstrainedBox(
+            constraints: BoxConstraints(minHeight: bounds.maxHeight),
+            child: Column(
+              mainAxisAlignment: MainAxisAlignment.spaceEvenly,
+              children: [_editButton(), modes, ...buttons],
+            ),
+          ),
+        ),
+      );
+    }
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        SizedBox(height: 32, child: Center(child: modes)),
+        Row(
+          mainAxisAlignment: MainAxisAlignment.spaceEvenly,
+          children: buttons,
+        ),
+        const SizedBox(height: 8),
+      ],
     );
   }
 }
@@ -618,9 +839,9 @@ class _ReleaseButtonState extends State<_ReleaseButton> {
     return Semantics(
       button: true,
       label: switch (mode) {
-        _ReleaseMode.photo => 'Take photo',
-        _ReleaseMode.video => 'Start video',
-        _ReleaseMode.recording => 'Stop video',
+        _ReleaseMode.photo => AppStrings.of(context).text('Take photo'),
+        _ReleaseMode.video => AppStrings.of(context).text('Start video'),
+        _ReleaseMode.recording => AppStrings.of(context).text('Stop video'),
       },
       child: GestureDetector(
         onTapDown: enabled ? (_) => setState(() => _down = true) : null,
@@ -721,7 +942,7 @@ class _Calibrating extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return const Padding(
+    return Padding(
       padding: EdgeInsets.all(32),
       child: Column(
         mainAxisSize: MainAxisSize.min,
@@ -732,12 +953,12 @@ class _Calibrating extends StatelessWidget {
           ),
           SizedBox(height: 16),
           Text(
-            'Calibrating camera…',
+            AppStrings.of(context).text('Calibrating camera…'),
             style: TextStyle(color: Colors.white70, fontSize: 16),
           ),
           SizedBox(height: 4),
           Text(
-            'This takes a few seconds',
+            AppStrings.of(context).text('This takes a few seconds'),
             style: TextStyle(color: Colors.white38, fontSize: 13),
           ),
         ],
@@ -763,7 +984,9 @@ class _NoCamera extends StatelessWidget {
           const Icon(Icons.usb, color: Colors.white38, size: 48),
           const SizedBox(height: 12),
           Text(
-            busy ? status : 'Plug in the camera',
+            status == 'Not connected'
+                ? AppStrings.of(context).text('Plug in the camera')
+                : AppStrings.of(context).localizeStatus(status),
             textAlign: TextAlign.center,
             style: const TextStyle(color: Colors.white70, fontSize: 16),
           ),
@@ -771,7 +994,10 @@ class _NoCamera extends StatelessWidget {
           if (busy)
             const CircularProgressIndicator()
           else
-            OutlinedButton(onPressed: onRetry, child: const Text('Connect')),
+            OutlinedButton(
+              onPressed: onRetry,
+              child: Text(AppStrings.of(context).text('Connect')),
+            ),
         ],
       ),
     );
@@ -780,14 +1006,19 @@ class _NoCamera extends StatelessWidget {
 
 class _ChipButton extends StatelessWidget {
   const _ChipButton({
-    required this.icon,
+    super.key,
+    this.icon,
+    this.swatch,
+    this.capsule = false,
     required this.label,
     required this.onPressed,
     this.active = false,
     this.activeColor = Colors.redAccent,
   });
 
-  final IconData icon;
+  final IconData? icon;
+  final Widget? swatch;
+  final bool capsule;
   final String label;
   final VoidCallback? onPressed;
   final bool active;
@@ -796,20 +1027,26 @@ class _ChipButton extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final bool enabled = onPressed != null;
-    final Color fg = enabled ? Colors.white : Colors.white30;
+    final Color fg = !enabled
+        ? Colors.white30
+        : (active && capsule ? Colors.black : Colors.white);
+    final radius = BorderRadius.circular(capsule ? 18 : 6);
     return Material(
-      color: active ? activeColor.withValues(alpha: 0.85) : Colors.white10,
-      borderRadius: BorderRadius.circular(6),
+      color: active
+          ? activeColor.withValues(alpha: 0.85)
+          : const Color(0xB3161619),
+      borderRadius: radius,
       child: InkWell(
-        borderRadius: BorderRadius.circular(6),
+        borderRadius: radius,
         onTap: onPressed,
         child: Padding(
           padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 7),
           child: Row(
             mainAxisSize: MainAxisSize.min,
             children: <Widget>[
-              Icon(icon, size: 18, color: fg),
-              const SizedBox(width: 6),
+              if (icon != null) Icon(icon, size: 18, color: fg),
+              if (swatch != null) swatch!,
+              if (icon != null || swatch != null) const SizedBox(width: 6),
               Text(label, style: TextStyle(color: fg, fontSize: 13)),
             ],
           ),
@@ -833,7 +1070,11 @@ class _EditLayoutIcon extends StatelessWidget {
           Positioned(
             left: 0,
             top: 0,
-            child: Icon(Icons.settings_outlined, color: Colors.white70, size: 22),
+            child: Icon(
+              Icons.settings_outlined,
+              color: Colors.white70,
+              size: 22,
+            ),
           ),
           Positioned(
             right: 0,

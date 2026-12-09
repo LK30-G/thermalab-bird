@@ -101,7 +101,7 @@ class FrameStats {
 }
 
 class ProbeController extends ChangeNotifier {
-  ProbeController() {
+  ProbeController({UvcCamera? camera}) : _camera = camera ?? uvcCamera {
     _deviceEventsSub = _camera.deviceEvents.listen((UvcDeviceEvent event) {
       log('USB ${event.type.name}: ${event.device.displayName} '
           '(${usbId(event.device.vendorId, event.device.productId)})');
@@ -122,7 +122,7 @@ class ProbeController extends ChangeNotifier {
     });
   }
 
-  final UvcCamera _camera = uvcCamera;
+  final UvcCamera _camera;
   StreamSubscription<UvcDeviceEvent>? _deviceEventsSub;
   StreamSubscription<UvcStreamError>? _streamErrorSub;
 
@@ -1803,6 +1803,7 @@ class ProbeController extends ChangeNotifier {
       scalarImage = nextScalar;
       _rendering = false;
       frameTick.value++;
+      // Controls need the readiness transition. Frame consumers use frameTick.
       if (firstImage) notifyListeners();
     }
 

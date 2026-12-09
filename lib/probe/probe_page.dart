@@ -8,6 +8,7 @@ import '../t2s/t2s_frame.dart';
 import '../t2s/temperature_model.dart';
 import 'probe_controller.dart';
 import 'probe_diagnostics.dart';
+import '../app/app_strings.dart';
 
 /// Diagnostic screen: finds the camera, shows what it sends and lets every
 /// control command and calibration step be tried by hand.
@@ -29,15 +30,15 @@ class _ProbePageState extends State<ProbePage> {
       listenable: c,
       builder: (BuildContext context, _) => Scaffold(
         appBar: AppBar(
-          title: const Text('Diagnostics'),
+          title: Text(AppStrings.of(context).text('Diagnostics')),
           actions: <Widget>[
             IconButton(
-              tooltip: 'Search devices',
+              tooltip: AppStrings.of(context).text('Search devices'),
               icon: const Icon(Icons.usb),
               onPressed: c.busy ? null : c.refreshDevices,
             ),
             IconButton(
-              tooltip: 'Export snapshot',
+              tooltip: AppStrings.of(context).text('Export snapshot'),
               icon: const Icon(Icons.ios_share),
               onPressed: c.frame == null ? null : c.exportSnapshot,
             ),
@@ -46,21 +47,34 @@ class _ProbePageState extends State<ProbePage> {
         body: ListView(
           padding: const EdgeInsets.all(12),
           children: <Widget>[
-            _statusCard(),
+            ListenableBuilder(
+              listenable: c.frameTick,
+              builder: (context, _) => _statusCard(),
+            ),
             if (!c.streaming) _deviceList(),
             if (c.streaming) ...<Widget>[
-              _imageView(),
-              const SizedBox(height: 8),
-              _scaleBar(),
-              const SizedBox(height: 8),
-              _readouts(),
+              ListenableBuilder(
+                listenable: c.frameTick,
+                builder: (context, _) => Column(
+                  children: [
+                    _imageView(),
+                    const SizedBox(height: 8),
+                    _scaleBar(),
+                    const SizedBox(height: 8),
+                    _readouts(),
+                  ],
+                ),
+              ),
               const SizedBox(height: 12),
               _modelControls(),
               const SizedBox(height: 12),
               _cameraControls(),
             ],
             const SizedBox(height: 12),
-            _metadata(),
+            ListenableBuilder(
+              listenable: c.frameTick,
+              builder: (context, _) => _metadata(),
+            ),
             _log(),
           ],
         ),
@@ -80,7 +94,7 @@ class _ProbePageState extends State<ProbePage> {
             crossAxisAlignment: CrossAxisAlignment.start,
             children: <Widget>[
               Text(
-                c.status,
+                AppStrings.of(context).localizeStatus(c.status),
                 style: const TextStyle(
                   fontSize: 16,
                   fontWeight: FontWeight.w600,
@@ -93,22 +107,42 @@ class _ProbePageState extends State<ProbePage> {
                 ),
               if (!serial.isEmpty)
                 Text(
-                  'Serial ${serial.serial}'
-                  '${serial.fromMetadata ? ' (from frame metadata)' : ''}',
+                  AppStrings.of(context).text('Serial {0}{1}', [
+                    serial.serial,
+                    serial.fromMetadata
+                        ? AppStrings.of(context).text(' (from frame metadata)')
+                        : '',
+                  ]),
                 ),
               Text(
-                'Enhance ${c.enhanceMode.name.toUpperCase()}'
-                '  •  sharp ${(c.enhanceStrength * 100).round()}%'
-                '${c.enhanceMode == EnhanceMode.v2 ? '  •  DDE ${(c.ddeStrength * 100).round()}%' : ''}'
-                '  •  anti-sky ${c.plateauHe ? 'on' : 'off'}'
-                '  •  shader ${c.enhanceProgram != null ? 'ready' : 'fallback'}',
+                AppStrings.of(context).text(
+                  'Enhance {0}  •  sharp {1}%{2}  •  anti-sky {3}  •  shader {4}',
+                  [
+                    c.enhanceMode.name.toUpperCase(),
+                    (c.enhanceStrength * 100).round(),
+                    c.enhanceMode == EnhanceMode.v2
+                        ? '  •  DDE ${(c.ddeStrength * 100).round()}%'
+                        : '',
+                    c.plateauHe
+                        ? AppStrings.of(context).text('on')
+                        : AppStrings.of(context).text('off'),
+                    c.enhanceProgram != null
+                        ? AppStrings.of(context).text('ready')
+                        : AppStrings.of(context).text('fallback'),
+                  ],
+                ),
               ),
-              if (c.mode != null) Text('Mode ${c.mode!.label}'),
+              if (c.mode != null)
+                Text(AppStrings.of(context).text('Mode {0}', [c.mode!.label])),
               if (c.streaming)
                 Text(
-                  '${c.fps.toStringAsFixed(1)} fps  •  '
-                  '${c.framesReceived} frames  •  '
-                  '${c.undecodableFrames} undecodable',
+                  AppStrings.of(
+                    context,
+                  ).text('{0} fps  •  {1} frames  •  {2} undecodable', [
+                    c.fps.toStringAsFixed(1),
+                    c.framesReceived,
+                    c.undecodableFrames,
+                  ]),
                 ),
               if (c.lastFrameInfo.isNotEmpty) Text(c.lastFrameInfo),
               if (c.busy) const LinearProgressIndicator(),
@@ -121,10 +155,12 @@ class _ProbePageState extends State<ProbePage> {
 
   Widget _deviceList() {
     if (c.devices.isEmpty) {
-      return const Padding(
+      return Padding(
         padding: EdgeInsets.symmetric(vertical: 24),
         child: Text(
-          'No camera found. Plug in the T2S+ and tap the USB icon.',
+          AppStrings.of(
+            context,
+          ).text('No camera found. Plug in the T2S+ and tap the USB icon.'),
           textAlign: TextAlign.center,
         ),
       );
@@ -141,7 +177,7 @@ class _ProbePageState extends State<ProbePage> {
             ),
             trailing: FilledButton(
               onPressed: c.busy ? null : () => c.connect(d),
-              child: const Text('Connect'),
+              child: Text(AppStrings.of(context).text('Connect')),
             ),
           ),
       ],
@@ -151,9 +187,11 @@ class _ProbePageState extends State<ProbePage> {
   Widget _imageView() {
     final T2sFrame? f = c.frame;
     if (f == null || c.image == null) {
-      return const AspectRatio(
+      return AspectRatio(
         aspectRatio: 4 / 3,
-        child: Center(child: Text('Waiting for frames…')),
+        child: Center(
+          child: Text(AppStrings.of(context).text('Waiting for frames…')),
+        ),
       );
     }
     final int turns = c.quarterTurns;
@@ -205,8 +243,8 @@ class _ProbePageState extends State<ProbePage> {
   Widget _scaleBar() {
     final FrameStats? s = c.stats;
     if (s == null) return const SizedBox.shrink();
-    final bool temp = c.displaySource == DisplaySource.temperature &&
-        !s.centerTemp.isNaN;
+    final bool temp =
+        c.displaySource == DisplaySource.temperature && !s.centerTemp.isNaN;
     String fmt(double v) =>
         temp ? '${v.toStringAsFixed(1)} °C' : v.toStringAsFixed(0);
     return Row(
@@ -258,21 +296,41 @@ class _ProbePageState extends State<ProbePage> {
       children: <Widget>[
         Row(
           children: <Widget>[
-            cell('Centre', t(s.centerTemp), 'count ${s.centerCount}'),
             cell(
-              'Point',
-              t(s.pointTemp),
-              s.pointCount == null ? 'tap image' : 'count ${s.pointCount}',
+              AppStrings.of(context).text('Centre'),
+              t(s.centerTemp),
+              AppStrings.of(context).text('count {0}', [s.centerCount]),
             ),
-            cell('Min', t(s.minTemp), 'count ${s.minCount}'),
-            cell('Max', t(s.maxTemp), 'count ${s.maxCount}'),
+            cell(
+              AppStrings.of(context).text('Point'),
+              t(s.pointTemp),
+              s.pointCount == null
+                  ? AppStrings.of(context).text('tap image')
+                  : AppStrings.of(context).text('count {0}', [s.pointCount]),
+            ),
+            cell(
+              AppStrings.of(context).text('Min'),
+              t(s.minTemp),
+              AppStrings.of(context).text('count {0}', [s.minCount]),
+            ),
+            cell(
+              AppStrings.of(context).text('Max'),
+              t(s.maxTemp),
+              AppStrings.of(context).text('count {0}', [s.maxCount]),
+            ),
           ],
         ),
         const SizedBox(height: 4),
         Text(
-          'mean count ${s.meanCount.toStringAsFixed(0)}  •  '
-          'std ${s.stdDev.toStringAsFixed(1)}  •  '
-          'NaN entries in table ${s.nanCount}/$kTableSize',
+          AppStrings.of(context).text(
+            'mean count {0}  •  std {1}  •  NaN entries in table {2}/{3}',
+            [
+              s.meanCount.toStringAsFixed(0),
+              s.stdDev.toStringAsFixed(1),
+              s.nanCount,
+              kTableSize,
+            ],
+          ),
           style: TextStyle(
             fontSize: 12,
             color: s.nanCount > 0 ? Colors.orange : null,
@@ -286,17 +344,17 @@ class _ProbePageState extends State<ProbePage> {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: <Widget>[
-        const Text('Model'),
+        Text(AppStrings.of(context).text('Model')),
         const SizedBox(height: 4),
         SegmentedButton<HardwareRevision>(
-          segments: const <ButtonSegment<HardwareRevision>>[
+          segments: <ButtonSegment<HardwareRevision>>[
             ButtonSegment<HardwareRevision>(
               value: HardwareRevision.v1,
-              label: Text('V1 (camera corrects)'),
+              label: Text(AppStrings.of(context).text('V1 (camera corrects)')),
             ),
             ButtonSegment<HardwareRevision>(
               value: HardwareRevision.v2,
-              label: Text('V2 (app corrects)'),
+              label: Text(AppStrings.of(context).text('V2 (app corrects)')),
             ),
           ],
           selected: <HardwareRevision>{c.settings.revision},
@@ -305,14 +363,14 @@ class _ProbePageState extends State<ProbePage> {
         ),
         const SizedBox(height: 8),
         SegmentedButton<ShutterSource>(
-          segments: const <ButtonSegment<ShutterSource>>[
+          segments: <ButtonSegment<ShutterSource>>[
             ButtonSegment<ShutterSource>(
               value: ShutterSource.register,
-              label: Text('Shutter register'),
+              label: Text(AppStrings.of(context).text('Shutter register')),
             ),
             ButtonSegment<ShutterSource>(
               value: ShutterSource.fpa,
-              label: Text('Shutter = sensor temp'),
+              label: Text(AppStrings.of(context).text('Shutter = sensor temp')),
             ),
           ],
           selected: <ShutterSource>{c.settings.shutterSource},
@@ -321,18 +379,18 @@ class _ProbePageState extends State<ProbePage> {
         ),
         const SizedBox(height: 8),
         SegmentedButton<DisplaySource>(
-          segments: const <ButtonSegment<DisplaySource>>[
+          segments: <ButtonSegment<DisplaySource>>[
             ButtonSegment<DisplaySource>(
               value: DisplaySource.temperature,
               label: Text('°C'),
             ),
             ButtonSegment<DisplaySource>(
               value: DisplaySource.correctedCounts,
-              label: Text('Corrected'),
+              label: Text(AppStrings.of(context).text('Corrected')),
             ),
             ButtonSegment<DisplaySource>(
               value: DisplaySource.rawCounts,
-              label: Text('Raw counts'),
+              label: Text(AppStrings.of(context).text('Raw counts')),
             ),
           ],
           selected: <DisplaySource>{c.displaySource},
@@ -342,12 +400,15 @@ class _ProbePageState extends State<ProbePage> {
         const SizedBox(height: 8),
         Row(
           children: <Widget>[
-            const Text('Palette  '),
+            Text("${AppStrings.of(context).text('Palette')}  "),
             DropdownButton<Palette>(
               value: c.palette,
               items: <DropdownMenuItem<Palette>>[
                 for (final Palette p in Palette.all)
-                  DropdownMenuItem<Palette>(value: p, child: Text(p.name)),
+                  DropdownMenuItem<Palette>(
+                    value: p,
+                    child: Text(AppStrings.of(context).paletteName(p.name)),
+                  ),
               ],
               onChanged: (Palette? p) {
                 if (p != null) c.setPalette(p);
@@ -355,8 +416,12 @@ class _ProbePageState extends State<ProbePage> {
             ),
             const Spacer(),
             Text(
-              'shutter offset ${c.settings.shutterOffset.toStringAsFixed(2)}\n'
-              'user offset ${c.settings.userOffset.toStringAsFixed(2)}',
+              AppStrings.of(
+                context,
+              ).text('shutter offset {0}\nuser offset {1}', [
+                c.settings.shutterOffset.toStringAsFixed(2),
+                c.settings.userOffset.toStringAsFixed(2),
+              ]),
               style: const TextStyle(fontSize: 12),
               textAlign: TextAlign.right,
             ),
@@ -374,62 +439,64 @@ class _ProbePageState extends State<ProbePage> {
       children: <Widget>[
         FilledButton.tonal(
           onPressed: idle ? c.runShutterCorrection : null,
-          child: const Text('Shutter correction (V2)'),
+          child: Text(AppStrings.of(context).text('Shutter correction (V2)')),
         ),
         OutlinedButton(
           onPressed: idle ? c.triggerShutter : null,
-          child: const Text('Shutter click'),
+          child: Text(AppStrings.of(context).text('Shutter click')),
         ),
         OutlinedButton(
-          onPressed: idle
-              ? () => c.sendCommand(0x8004, 'raw mode')
-              : null,
-          child: const Text('Raw mode'),
+          onPressed: idle ? () => c.sendCommand(0x8004, 'raw mode') : null,
+          child: Text(AppStrings.of(context).text('Raw mode')),
         ),
         OutlinedButton(
           onPressed: idle ? c.writeDefaultParameters : null,
-          child: const Text('Write ε=0.95 params'),
+          child: Text(AppStrings.of(context).text('Write ε=0.95 params')),
         ),
         OutlinedButton(
           onPressed: idle ? () => c.setRange(MeasurementRange.normal) : null,
-          child: const Text('Range −20…120'),
+          child: Text(AppStrings.of(context).text('Range −20…120')),
         ),
         OutlinedButton(
           onPressed: idle ? () => c.setRange(MeasurementRange.high) : null,
-          child: const Text('Range 120…450'),
+          child: Text(AppStrings.of(context).text('Range 120…450')),
         ),
         FilterChip(
-          label: const Text('Anchor at model level'),
+          label: Text(AppStrings.of(context).text('Anchor at model level')),
           selected: c.anchorToModel,
           onSelected: c.setAnchorToModel,
         ),
         FilterChip(
-          label: const Text('Auto shutter'),
+          label: Text(AppStrings.of(context).text('Auto shutter')),
           selected: c.autoShutter,
           onSelected: c.setAutoShutter,
         ),
         FilledButton.tonal(
           onPressed: idle ? _askCalibration : null,
           child: Text(
-            c.point == null ? 'Calibrate centre…' : 'Calibrate point…',
+            c.point == null
+                ? AppStrings.of(context).text('Calibrate centre…')
+                : AppStrings.of(context).text('Calibrate point…'),
           ),
         ),
         OutlinedButton(
           onPressed: idle ? c.resetCalibration : null,
-          child: const Text('Reset calibration'),
+          child: Text(AppStrings.of(context).text('Reset calibration')),
         ),
         OutlinedButton(
           onPressed: idle ? c.clearShutterCorrection : null,
-          child: const Text('Clear correction'),
+          child: Text(AppStrings.of(context).text('Clear correction')),
         ),
         OutlinedButton.icon(
           onPressed: c.rotate,
           icon: const Icon(Icons.rotate_90_degrees_cw),
-          label: Text('Rotate (${c.quarterTurns * 90}°)'),
+          label: Text(
+            AppStrings.of(context).text('Rotate ({0}°)', [c.quarterTurns * 90]),
+          ),
         ),
         OutlinedButton(
           onPressed: idle ? () => c.disconnect(keepLog: true) : null,
-          child: const Text('Disconnect'),
+          child: Text(AppStrings.of(context).text('Disconnect')),
         ),
       ],
     );
@@ -440,17 +507,16 @@ class _ProbePageState extends State<ProbePage> {
     final double? value = await showDialog<double>(
       context: context,
       builder: (BuildContext context) => AlertDialog(
-        title: const Text('Known temperature'),
+        scrollable: true,
+        title: Text(AppStrings.of(context).text('Known temperature')),
         content: Column(
           mainAxisSize: MainAxisSize.min,
           crossAxisAlignment: CrossAxisAlignment.start,
           children: <Widget>[
-            const Text(
-              'Measure the same spot with the Xtherm app or a thermometer '
-              'and enter that value. Use a large, matte surface (a wall, '
-              'a book, a mug of water) and let the camera warm up for a '
-              'few minutes first. Tap the image first to calibrate a '
-              'point instead of the centre.',
+            Text(
+              AppStrings.of(context).text(
+                'Measure the same spot with the Xtherm app or a thermometer and enter that value. Use a large, matte surface (a wall, a book, a mug of water) and let the camera warm up for a few minutes first. Tap the image first to calibrate a point instead of the centre.',
+              ),
             ),
             TextField(
               controller: input,
@@ -466,14 +532,14 @@ class _ProbePageState extends State<ProbePage> {
         actions: <Widget>[
           TextButton(
             onPressed: () => Navigator.pop(context),
-            child: const Text('Cancel'),
+            child: Text(AppStrings.of(context).text('Cancel')),
           ),
           FilledButton(
             onPressed: () => Navigator.pop(
               context,
               double.tryParse(input.text.replaceAll(',', '.')),
             ),
-            child: const Text('Calibrate'),
+            child: Text(AppStrings.of(context).text('Calibrate')),
           ),
         ],
       ),
@@ -494,7 +560,7 @@ class _ProbePageState extends State<ProbePage> {
       },
     };
     return ExpansionTile(
-      title: const Text('Frame metadata'),
+      title: Text(AppStrings.of(context).text('Frame metadata')),
       children: <Widget>[
         for (final MapEntry<String, Object?> e in rows.entries)
           Padding(
@@ -517,7 +583,9 @@ class _ProbePageState extends State<ProbePage> {
 
   Widget _log() {
     return ExpansionTile(
-      title: Text('Log (${c.logLines.length})'),
+      title: Text(
+        AppStrings.of(context).text('Log ({0})', [c.logLines.length]),
+      ),
       initiallyExpanded: true,
       children: <Widget>[
         for (final String line in c.logLines.reversed.take(80))
@@ -563,6 +631,7 @@ class _OverlayPainter extends CustomPainter {
       );
       return Offset(a * size.width, b * size.height);
     }
+
     final Paint stroke = Paint()
       ..style = PaintingStyle.stroke
       ..strokeWidth = 1.5;
@@ -603,4 +672,3 @@ class _OverlayPainter extends CustomPainter {
   @override
   bool shouldRepaint(_OverlayPainter old) => true;
 }
-

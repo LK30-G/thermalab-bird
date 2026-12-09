@@ -2,255 +2,405 @@ import 'package:flutter/material.dart';
 
 import '../probe/probe_controller.dart';
 import '../render/palette.dart';
+import '../render/geometry.dart';
 import '../render/scene_layout.dart';
 import '../render/thermal_enhance.dart';
+import 'app_strings.dart';
 
 const Color _gold = Color(0xFFD4A84B);
 const BorderRadius _radius = BorderRadius.all(Radius.circular(6));
 
 /// Edit mode controls: every display setting with a live preview in the
 /// image below. Clock and colour bar are moved by dragging them there.
-class EditPanel extends StatelessWidget {
-  const EditPanel({super.key, required this.controller, required this.onDone});
+class EditPanel extends StatefulWidget {
+  const EditPanel({
+    super.key,
+    required this.controller,
+    required this.onDone,
+    required this.maxHeight,
+  });
+
+  final double maxHeight;
 
   final ProbeController controller;
   final VoidCallback onDone;
 
   @override
+  State<EditPanel> createState() => _EditPanelState();
+}
+
+class _EditPanelState extends State<EditPanel> {
+  bool _collapsed = false;
+
+  @override
   Widget build(BuildContext context) {
-    final ProbeController c = controller;
+    final ProbeController c = widget.controller;
     final SceneLayout l = c.layout;
     void layout(SceneLayout v) => c.setLayout(v, persist: false);
 
-    return Container(
-      margin: const EdgeInsets.fromLTRB(8, 4, 8, 6),
-      padding: const EdgeInsets.fromLTRB(12, 8, 12, 10),
-      decoration: BoxDecoration(
-        color: const Color(0xFF1B1B1E),
-        borderRadius: const BorderRadius.all(Radius.circular(10)),
-        border: Border.all(color: const Color(0xFF333338)),
-      ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        mainAxisSize: MainAxisSize.min,
-        children: <Widget>[
-          Row(
-            children: <Widget>[
-              const Expanded(
-                child: Text(
-                  'Arrange display',
-                  style: TextStyle(fontSize: 15, fontWeight: FontWeight.w600),
-                ),
-              ),
-              TextButton(
-                onPressed: () => layout(const SceneLayout()),
-                child: const Text('Reset layout'),
-              ),
-              const SizedBox(width: 4),
-              FilledButton(
-                style: FilledButton.styleFrom(
-                  shape: const RoundedRectangleBorder(borderRadius: _radius),
-                  visualDensity: VisualDensity.compact,
-                ),
-                onPressed: onDone,
-                child: const Text('Done'),
-              ),
-            ],
-          ),
-          const Text(
-            'Drag clock and colour bar in the image to move them.',
-            style: TextStyle(fontSize: 12, color: Colors.white54),
-          ),
-          _Section(
-            title: 'Show',
-            children: <Widget>[
-              _Toggle(
-                icon: Icons.schedule,
-                label: 'Clock',
-                on: l.showClock,
-                onTap: () => layout(l.copyWith(showClock: !l.showClock)),
-              ),
-              _Toggle(
-                icon: Icons.linear_scale,
-                label: 'Colour bar',
-                on: l.showScale,
-                onTap: () => layout(l.copyWith(showScale: !l.showScale)),
-              ),
-              _Toggle(
-                icon: Icons.add,
-                label: 'Centre',
-                on: l.showCentre,
-                onTap: () => layout(l.copyWith(showCentre: !l.showCentre)),
-              ),
-              _Toggle(
-                icon: Icons.change_history,
-                label: 'Max',
-                on: l.showHottest,
-                onTap: () => layout(l.copyWith(showHottest: !l.showHottest)),
-              ),
-              _Toggle(
-                icon: Icons.details,
-                label: 'Min',
-                on: l.showColdest,
-                onTap: () => layout(l.copyWith(showColdest: !l.showColdest)),
-              ),
-            ],
-          ),
-          _Section(
-            title: 'Image',
-            children: <Widget>[
-              _Toggle(
-                icon: Icons.rotate_90_degrees_cw,
-                label: '${c.quarterTurns * 90}°',
-                on: false,
-                onTap: () => c.applySetting('quarterTurns', c.quarterTurns + 1),
-              ),
-              _Toggle(
-                icon: Icons.flip,
-                label: 'Mirror',
-                on: c.mirror,
-                onTap: () => c.applySetting('mirror', !c.mirror),
-              ),
-              for (final Palette p in Palette.all)
-                _Toggle(
-                  swatch: p,
-                  label: p.name,
-                  on: c.palette == p,
-                  onTap: () => c.setPalette(p),
-                ),
-            ],
-          ),
-          _Section(
-            title: 'Enhance',
-            children: <Widget>[
-              _Toggle(
-                label: 'Off',
-                on: c.enhanceMode == EnhanceMode.off,
-                onTap: () => c.setEnhanceMode(EnhanceMode.off),
-              ),
-              _Toggle(
-                label: 'V1',
-                on: c.enhanceMode == EnhanceMode.v1,
-                onTap: () => c.setEnhanceMode(EnhanceMode.v1),
-              ),
-              _Toggle(
-                icon: Icons.auto_fix_high,
-                label: 'V2',
-                on: c.enhanceMode == EnhanceMode.v2,
-                onTap: () => c.setEnhanceMode(EnhanceMode.v2),
-              ),
-              _Toggle(
-                icon: Icons.filter_hdr,
-                label: 'Anti-sky',
-                on: c.plateauHe,
-                onTap: () => c.setPlateauHe(!c.plateauHe),
-              ),
-            ],
-          ),
-          if (c.enhanceEnabled)
-            Padding(
-              padding: const EdgeInsets.only(top: 6),
-              child: Row(
-                children: <Widget>[
-                  SizedBox(
-                    width: 108,
-                    child: Text(
-                      'Sharpness ${(c.enhanceStrength * 100).round()}%',
-                      style: const TextStyle(fontSize: 12, color: Colors.white70),
-                    ),
+    return Align(
+      alignment: Alignment.topRight,
+      child: Container(
+        constraints: BoxConstraints(maxHeight: widget.maxHeight),
+        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+        decoration: BoxDecoration(
+          color: const Color(0xD9161619),
+          borderRadius: const BorderRadius.all(Radius.circular(10)),
+          border: Border.all(color: const Color(0xFF3A3A40)),
+        ),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          mainAxisSize: MainAxisSize.min,
+          children: <Widget>[
+            Wrap(
+              alignment: WrapAlignment.spaceBetween,
+              crossAxisAlignment: WrapCrossAlignment.center,
+              children: [
+                IconButton(
+                  tooltip: _collapsed
+                      ? AppStrings.of(context).text('Expand editing')
+                      : AppStrings.of(context).text('Collapse editing'),
+                  onPressed: () => setState(() => _collapsed = !_collapsed),
+                  icon: Icon(
+                    _collapsed ? Icons.expand_more : Icons.expand_less,
                   ),
-                  Expanded(
-                    child: SliderTheme(
-                      data: SliderTheme.of(context).copyWith(
-                        trackHeight: 3,
-                        thumbShape: const RoundSliderThumbShape(
-                          enabledThumbRadius: 7,
-                        ),
-                        overlayShape: const RoundSliderOverlayShape(
-                          overlayRadius: 14,
-                        ),
-                      ),
-                      child: Slider(
-                        value: c.enhanceStrength.clamp(0.0, 1.0),
-                        min: 0.0,
-                        max: 1.0,
-                        divisions: 20,
-                        activeColor: _gold,
-                        onChanged: (double v) =>
-                            c.setEnhanceStrength(v, persist: false),
-                        onChangeEnd: (double v) => c.setEnhanceStrength(v),
+                ),
+                if (!_collapsed)
+                  TextButton(
+                    onPressed: () => layout(
+                      const SceneLayout().copyWith(
+                        showCrosshair: l.showCrosshair,
+                        crosshairPos: l.crosshairPos,
                       ),
                     ),
+                    child: Text(AppStrings.of(context).text('Reset layout')),
                   ),
-                ],
-              ),
+                FilledButton(
+                  style: FilledButton.styleFrom(
+                    shape: const RoundedRectangleBorder(borderRadius: _radius),
+                    visualDensity: VisualDensity.compact,
+                  ),
+                  onPressed: widget.onDone,
+                  child: Text(AppStrings.of(context).text('Done')),
+                ),
+              ],
             ),
-          if (c.enhanceMode == EnhanceMode.v2)
-            Padding(
-              padding: const EdgeInsets.only(top: 2),
-              child: Row(
-                children: <Widget>[
-                  SizedBox(
-                    width: 108,
-                    child: Text(
-                      'Detail ${(c.ddeStrength * 100).round()}%',
-                      style: const TextStyle(fontSize: 12, color: Colors.white70),
-                    ),
-                  ),
-                  Expanded(
-                    child: SliderTheme(
-                      data: SliderTheme.of(context).copyWith(
-                        trackHeight: 3,
-                        thumbShape: const RoundSliderThumbShape(
-                          enabledThumbRadius: 7,
+            if (!_collapsed)
+              Flexible(
+                child: SingleChildScrollView(
+                  padding: const EdgeInsets.fromLTRB(4, 0, 4, 8),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      Text(
+                        AppStrings.of(context).text(
+                          'Drag the clock, colour bar or crosshair to move it.',
                         ),
-                        overlayShape: const RoundSliderOverlayShape(
-                          overlayRadius: 14,
+                        style: TextStyle(fontSize: 12, color: Colors.white54),
+                      ),
+                      _Section(
+                        title: AppStrings.of(context).text('Show'),
+                        children: <Widget>[
+                          _Toggle(
+                            icon: Icons.schedule,
+                            label: AppStrings.of(context).text('Clock'),
+                            on: l.showClock,
+                            onTap: () =>
+                                layout(l.copyWith(showClock: !l.showClock)),
+                          ),
+                          _Toggle(
+                            icon: Icons.linear_scale,
+                            label: AppStrings.of(context).text('Colour bar'),
+                            on: l.showScale,
+                            onTap: () =>
+                                layout(l.copyWith(showScale: !l.showScale)),
+                          ),
+                          _Toggle(
+                            icon: Icons.add,
+                            label: AppStrings.of(context).text('Centre'),
+                            on: l.showCentre,
+                            onTap: () =>
+                                layout(l.copyWith(showCentre: !l.showCentre)),
+                          ),
+                          _Toggle(
+                            icon: Icons.change_history,
+                            label: AppStrings.of(context).text('Max'),
+                            on: l.showHottest,
+                            onTap: () =>
+                                layout(l.copyWith(showHottest: !l.showHottest)),
+                          ),
+                          _Toggle(
+                            icon: Icons.details,
+                            label: AppStrings.of(context).text('Min'),
+                            on: l.showColdest,
+                            onTap: () =>
+                                layout(l.copyWith(showColdest: !l.showColdest)),
+                          ),
+                          _Toggle(
+                            icon: Icons.gps_fixed,
+                            label: AppStrings.of(context).text('Crosshair'),
+                            on: l.showCrosshair,
+                            onTap: () => layout(
+                              l.copyWith(showCrosshair: !l.showCrosshair),
+                            ),
+                          ),
+                        ],
+                      ),
+                      if (l.showCrosshair) _crosshairControls(c),
+                      _Section(
+                        title: AppStrings.of(context).text('Image'),
+                        children: <Widget>[
+                          _Toggle(
+                            icon: Icons.rotate_90_degrees_cw,
+                            label: '${c.quarterTurns * 90}°',
+                            on: false,
+                            onTap: () => c.applySetting(
+                              'quarterTurns',
+                              c.quarterTurns + 1,
+                            ),
+                          ),
+                          _Toggle(
+                            icon: Icons.flip,
+                            label: AppStrings.of(context).text('Mirror'),
+                            on: c.mirror,
+                            onTap: () => c.applySetting('mirror', !c.mirror),
+                          ),
+                          for (final Palette p in Palette.all)
+                            _Toggle(
+                              swatch: p,
+                              label: AppStrings.of(context).paletteName(p.name),
+                              on: c.palette == p,
+                              onTap: () => c.setPalette(p),
+                            ),
+                        ],
+                      ),
+                      _Section(
+                        title: AppStrings.of(context).text('Enhance'),
+                        children: <Widget>[
+                          _Toggle(
+                            label: AppStrings.of(context).text('Off'),
+                            on: c.enhanceMode == EnhanceMode.off,
+                            onTap: () => c.setEnhanceMode(EnhanceMode.off),
+                          ),
+                          _Toggle(
+                            label: 'V1',
+                            on: c.enhanceMode == EnhanceMode.v1,
+                            onTap: () => c.setEnhanceMode(EnhanceMode.v1),
+                          ),
+                          _Toggle(
+                            icon: Icons.auto_fix_high,
+                            label: 'V2',
+                            on: c.enhanceMode == EnhanceMode.v2,
+                            onTap: () => c.setEnhanceMode(EnhanceMode.v2),
+                          ),
+                          _Toggle(
+                            icon: Icons.filter_hdr,
+                            label: AppStrings.of(context).text('Anti-sky'),
+                            on: c.plateauHe,
+                            onTap: () => c.setPlateauHe(!c.plateauHe),
+                          ),
+                        ],
+                      ),
+                      if (c.enhanceEnabled)
+                        Padding(
+                          padding: const EdgeInsets.only(top: 6),
+                          child: Row(
+                            children: <Widget>[
+                              SizedBox(
+                                width: 108,
+                                child: Text(
+                                  AppStrings.of(context).text(
+                                    'Sharpness {0}%',
+                                    [(c.enhanceStrength * 100).round()],
+                                  ),
+                                  style: const TextStyle(
+                                    fontSize: 12,
+                                    color: Colors.white70,
+                                  ),
+                                ),
+                              ),
+                              Expanded(
+                                child: SliderTheme(
+                                  data: SliderTheme.of(context).copyWith(
+                                    trackHeight: 3,
+                                    thumbShape: const RoundSliderThumbShape(
+                                      enabledThumbRadius: 7,
+                                    ),
+                                    overlayShape: const RoundSliderOverlayShape(
+                                      overlayRadius: 14,
+                                    ),
+                                  ),
+                                  child: Slider(
+                                    value: c.enhanceStrength.clamp(0.0, 1.0),
+                                    min: 0.0,
+                                    max: 1.0,
+                                    divisions: 20,
+                                    activeColor: _gold,
+                                    onChanged: (double v) =>
+                                        c.setEnhanceStrength(v, persist: false),
+                                    onChangeEnd: (double v) =>
+                                        c.setEnhanceStrength(v),
+                                  ),
+                                ),
+                              ),
+                            ],
+                          ),
                         ),
+                      if (c.enhanceMode == EnhanceMode.v2)
+                        Padding(
+                          padding: const EdgeInsets.only(top: 2),
+                          child: Row(
+                            children: <Widget>[
+                              SizedBox(
+                                width: 108,
+                                child: Text(
+                                  AppStrings.of(context).text('Detail {0}%', [
+                                    (c.ddeStrength * 100).round(),
+                                  ]),
+                                  style: const TextStyle(
+                                    fontSize: 12,
+                                    color: Colors.white70,
+                                  ),
+                                ),
+                              ),
+                              Expanded(
+                                child: SliderTheme(
+                                  data: SliderTheme.of(context).copyWith(
+                                    trackHeight: 3,
+                                    thumbShape: const RoundSliderThumbShape(
+                                      enabledThumbRadius: 7,
+                                    ),
+                                    overlayShape: const RoundSliderOverlayShape(
+                                      overlayRadius: 14,
+                                    ),
+                                  ),
+                                  child: Slider(
+                                    value: c.ddeStrength.clamp(0.0, 1.0),
+                                    min: 0.0,
+                                    max: 1.0,
+                                    divisions: 20,
+                                    activeColor: _gold,
+                                    onChanged: (double v) =>
+                                        c.setDdeStrength(v, persist: false),
+                                    onChangeEnd: (double v) =>
+                                        c.setDdeStrength(v),
+                                  ),
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                      _Section(
+                        title: AppStrings.of(context).text('View'),
+                        children: <Widget>[
+                          _Toggle(
+                            icon: Icons.screen_rotation_alt,
+                            label: AppStrings.of(context).text(
+                              'Rotate image only {0}°',
+                              [c.viewTurns * 90],
+                            ),
+                            on: false,
+                            onTap: () =>
+                                c.applySetting('viewTurns', c.viewTurns + 1),
+                          ),
+                        ],
                       ),
-                      child: Slider(
-                        value: c.ddeStrength.clamp(0.0, 1.0),
-                        min: 0.0,
-                        max: 1.0,
-                        divisions: 20,
-                        activeColor: _gold,
-                        onChanged: (double v) =>
-                            c.setDdeStrength(v, persist: false),
-                        onChangeEnd: (double v) => c.setDdeStrength(v),
+                      _Section(
+                        title: AppStrings.of(context).text('Label outline'),
+                        children: <Widget>[
+                          for (final (int v, String name)
+                              in const <(int, String)>[
+                                (0, 'Shadow'),
+                                (1, 'Normal'),
+                                (2, 'Thick'),
+                              ])
+                            _Toggle(
+                              label: AppStrings.of(context).text(name),
+                              on: c.labelOutline == v,
+                              onTap: () => c.applySetting('labelOutline', v),
+                            ),
+                        ],
                       ),
-                    ),
+                    ],
                   ),
-                ],
-              ),
-            ),
-          _Section(
-            title: 'View',
-            children: <Widget>[
-              _Toggle(
-                icon: Icons.screen_rotation_alt,
-                label: 'Turn display ${c.viewTurns * 90}°',
-                on: false,
-                onTap: () => c.applySetting('viewTurns', c.viewTurns + 1),
-              ),
-            ],
-          ),
-          _Section(
-            title: 'Label outline',
-            children: <Widget>[
-              for (final (int v, String name) in const <(int, String)>[
-                (0, 'Shadow'),
-                (1, 'Normal'),
-                (2, 'Thick'),
-              ])
-                _Toggle(
-                  label: name,
-                  on: c.labelOutline == v,
-                  onTap: () => c.applySetting('labelOutline', v),
                 ),
-            ],
-          ),
-        ],
+              ),
+          ],
+        ),
       ),
+    );
+  }
+
+  Widget _crosshairControls(ProbeController c) {
+    final AppStrings strings = AppStrings.of(context);
+    final frame = c.frame;
+    final int width = frame?.width ?? 0;
+    final int height = frame?.height ?? 0;
+    final Offset pos = c.layout.crosshairPos;
+    String signed(double value) {
+      final int pixels = value.round();
+      return pixels > 0 ? '+$pixels' : '$pixels';
+    }
+
+    void nudge(int x, int y) {
+      final int turns = (c.quarterTurns + c.viewTurns) % 4;
+      // RotatedBox applies the view rotation after the sensor-space mirror.
+      final (double a, double b) = sensorToDisplay(
+        pos.dx,
+        pos.dy,
+        c.quarterTurns,
+        mirror: c.mirror,
+      );
+      final (double displayX, double displayY) = sensorToDisplay(
+        a,
+        b,
+        c.viewTurns,
+      );
+      final (double baseX, double baseY) = displayToSensor(
+        displayX + x / (turns.isOdd ? height : width),
+        displayY + y / (turns.isOdd ? width : height),
+        c.viewTurns,
+      );
+      final (double u, double v) = displayToSensor(
+        baseX,
+        baseY,
+        c.quarterTurns,
+        mirror: c.mirror,
+      );
+      c.setLayout(c.layout.copyWith(crosshairPos: Offset(u, v)));
+    }
+
+    return _Section(
+      title: strings.text('Crosshair adjustment'),
+      children: [
+        for (final (String arrow, String direction, int x, int y) in const [
+          ('↑', 'Up', 0, -1),
+          ('↓', 'Down', 0, 1),
+          ('←', 'Left', -1, 0),
+          ('→', 'Right', 1, 0),
+        ])
+          Tooltip(
+            message: strings.text(direction),
+            child: OutlinedButton(
+              style: OutlinedButton.styleFrom(
+                minimumSize: const Size(36, 36),
+                padding: EdgeInsets.zero,
+                tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+              ),
+              onPressed: width == 0 || height == 0 ? null : () => nudge(x, y),
+              child: Text(arrow),
+            ),
+          ),
+        Text(
+          'ΔX ${signed((pos.dx - .5) * width)}, ΔY ${signed((pos.dy - .5) * height)} px',
+        ),
+        TextButton(
+          onPressed: () => c.setLayout(
+            c.layout.copyWith(crosshairPos: const Offset(.5, .5)),
+          ),
+          child: Text(strings.text('Centre crosshair')),
+        ),
+      ],
     );
   }
 }
@@ -323,10 +473,12 @@ class _Toggle extends StatelessWidget {
                 const SizedBox(width: 6),
               ],
               if (swatch != null) ...<Widget>[
-                _Swatch(swatch!),
+                PaletteSwatch(swatch!),
                 const SizedBox(width: 6),
               ],
-              Text(label, style: TextStyle(fontSize: 13, color: fg)),
+              Flexible(
+                child: Text(label, style: TextStyle(fontSize: 13, color: fg)),
+              ),
             ],
           ),
         ),
@@ -335,8 +487,8 @@ class _Toggle extends StatelessWidget {
   }
 }
 
-class _Swatch extends StatelessWidget {
-  const _Swatch(this.palette);
+class PaletteSwatch extends StatelessWidget {
+  const PaletteSwatch(this.palette, {super.key});
 
   final Palette palette;
 
@@ -344,9 +496,7 @@ class _Swatch extends StatelessWidget {
   Widget build(BuildContext context) {
     Color at(int i) {
       final int v = palette.rgba[i];
-      return Color(
-        (v & 0xFF00FF00) | ((v & 0xFF) << 16) | ((v >> 16) & 0xFF),
-      );
+      return Color((v & 0xFF00FF00) | ((v & 0xFF) << 16) | ((v >> 16) & 0xFF));
     }
 
     return Container(
