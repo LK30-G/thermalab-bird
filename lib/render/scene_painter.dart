@@ -200,6 +200,7 @@ void paintScene(Canvas canvas, Size size, SceneData data) {
   }
   if (data.layout.showScale) _paintScale(canvas, size, data, unit);
   if (data.layout.showClock) _paintTimestamp(canvas, size, data, unit);
+  if (data.layout.showCrosshair) _paintCrosshair(canvas, size, data, unit);
   if (data.editing) {
     final Paint frame = Paint()
       ..style = PaintingStyle.stroke
@@ -212,6 +213,47 @@ void paintScene(Canvas canvas, Size size, SceneData data) {
       _dashedRect(canvas, clockRect(size, data).inflate(1 * unit), frame, unit);
     }
   }
+}
+
+Offset crosshairOffset(Size size, SceneData data) {
+  final Offset pos = data.layout.crosshairPos;
+  final (double x, double y) = sensorToDisplay(
+    pos.dx, pos.dy, data.quarterTurns, mirror: data.mirror,
+  );
+  return Offset(x * size.width, y * size.height);
+}
+
+void _paintCrosshair(Canvas canvas, Size size, SceneData data, double unit) {
+  final Offset center = crosshairOffset(size, data);
+  final Paint paint = Paint();
+  canvas.save();
+  canvas.clipRect(Offset.zero & size);
+
+  void draw(Color color, double width, double dot) {
+    paint
+      ..color = color
+      ..strokeWidth = width * unit;
+    for (final Offset direction in const [
+      Offset(1, 0), Offset(-1, 0), Offset(0, 1), Offset(0, -1),
+    ]) {
+      canvas.drawLine(center + direction * (5 * unit), center + direction * (18 * unit), paint);
+    }
+    canvas.drawCircle(center, dot * unit, paint);
+  }
+
+  draw(Colors.black, 2.6, 2);
+  draw(Colors.cyanAccent, 1.2, 1.2);
+  if (data.editing) {
+    paint
+      ..color = const Color(0xFFD4A84B)
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = 1.5 * unit;
+    final Rect ring = Rect.fromCircle(center: center, radius: 22 * unit);
+    for (int i = 0; i < 16; i++) {
+      canvas.drawArc(ring, i * math.pi / 8, math.pi / 13, false, paint);
+    }
+  }
+  canvas.restore();
 }
 
 void _dashedRect(Canvas canvas, Rect r, Paint paint, double unit) {

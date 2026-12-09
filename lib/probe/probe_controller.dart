@@ -6,11 +6,14 @@ import 'dart:typed_data';
 import 'dart:ui' as ui;
 
 import 'package:flutter/foundation.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_ffi_uvc/flutter_ffi_uvc.dart';
 import 'package:path_provider/path_provider.dart';
 import 'package:share_plus/share_plus.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+import '../app/app_strings.dart';
+import '../app/quick_actions.dart';
 import '../render/palette.dart';
 import '../render/scene_layout.dart';
 import '../render/thermal_enhance.dart';
@@ -28,6 +31,25 @@ final Set<String> kKnownV2UsbIds = <String>{
   for (final KnownCamera c in kKnownCameras)
     if (c.revision == HardwareRevision.v2) c.usbId,
 };
+
+enum ScreenOrientationMode {
+  auto,
+  landscape,
+  portrait;
+
+  static ScreenOrientationMode parse(Object? value) => values.firstWhere(
+    (mode) => mode.name == value,
+    orElse: () => auto,
+  );
+
+  List<DeviceOrientation> get orientations => [
+    if (this != landscape) DeviceOrientation.portraitUp,
+    if (this != portrait) ...[
+      DeviceOrientation.landscapeLeft,
+      DeviceOrientation.landscapeRight,
+    ],
+  ];
+}
 
 enum DisplaySource { temperature, correctedCounts, rawCounts }
 
@@ -112,6 +134,38 @@ class ProbeController extends ChangeNotifier {
   bool get streaming => _pollTimer != null;
   bool busy = false;
   String status = 'Not connected';
+
+  ScreenOrientationMode orientationMode = ScreenOrientationMode.auto;
+  List<QuickAction> quickActions = QuickAction.defaults;
+  AppLanguage appLanguage = AppLanguage.system;
+
+  Future<void> applyOrientation() =>
+      SystemChrome.setPreferredOrientations(orientationMode.orientations);
+
+  Future<void> setOrientationMode(ScreenOrientationMode value) async {
+    orientationMode = value;
+    final Future<void> applying = applyOrientation();
+    notifyListeners();
+    final SharedPreferences prefs = await SharedPreferences.getInstance();
+    await prefs.setString('orientationMode', value.name);
+    await applying;
+  }
+
+  Future<void> setQuickActions(Iterable<QuickAction> value) async {
+    final List<String> keys = QuickAction.encode(value);
+    quickActions = QuickAction.decode(keys);
+    notifyListeners();
+    final SharedPreferences prefs = await SharedPreferences.getInstance();
+    await prefs.setStringList('quickActions', keys);
+  }
+
+  Future<void> setAppLanguage(AppLanguage value) async {
+    appLanguage = value;
+    notifyListeners();
+    final SharedPreferences prefs = await SharedPreferences.getInstance();
+    await prefs.setString('appLanguage', value.name);
+  }
+
 
   // Processing state.
   // Wall measurements (2026-11-06): with the closed shutter anchored at the
@@ -330,6 +384,13 @@ class ProbeController extends ChangeNotifier {
   /// (or exactly one camera at all) is attached.
   Future<void> loadPreferences() async {
     final SharedPreferences prefs = await SharedPreferences.getInstance();
+    orientationMode = ScreenOrientationMode.parse(prefs.get('orientationMode'));
+    appLanguage = AppLanguage.parse(prefs.get('appLanguage'));
+    final Object? savedQuickActions = prefs.get('quickActions');
+    quickActions = QuickAction.decode(
+      savedQuickActions is List ? savedQuickActions.whereType<String>().toList() : null,
+    );
+    final Future<void> applyingOrientation = applyOrientation();
     quarterTurns = prefs.getInt('quarterTurns') ?? 1;
     minSpan = prefs.getDouble('minSpan') ?? 10.0;
     autoShutter = prefs.getBool('autoShutter') ?? true;
@@ -362,6 +423,7 @@ class ProbeController extends ChangeNotifier {
     );
     unawaited(_initEnhancer());
     notifyListeners();
+    await applyingOrientation;
   }
 
   Future<void> _initEnhancer() async {
@@ -1734,13 +1796,14 @@ class ProbeController extends ChangeNotifier {
     void finishOne() {
       pending--;
       if (pending > 0) return;
+      final bool firstImage = image == null;
       image?.dispose();
       image = nextRgba;
       scalarImage?.dispose();
       scalarImage = nextScalar;
       _rendering = false;
       frameTick.value++;
-      notifyListeners();
+      if (firstImage) notifyListeners();
     }
 
     ui.decodeImageFromPixels(
