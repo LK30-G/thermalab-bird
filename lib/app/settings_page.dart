@@ -371,7 +371,7 @@ class SettingsPage extends StatelessWidget {
               ),
             ),
             const AboutListTile(
-              applicationName: 'thermaLab',
+              applicationName: 'thermaLab Bird',
               applicationLegalese: 'GNU General Public License v3.0',
               child: Text('About'),
             ),

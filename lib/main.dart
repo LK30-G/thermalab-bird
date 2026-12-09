@@ -50,7 +50,7 @@ class _T2sThermalAppState extends State<T2sThermalApp> {
   @override
   Widget build(BuildContext context) {
     return MaterialApp(
-      title: 'thermaLab',
+      title: 'thermaLab Bird',
       debugShowCheckedModeBanner: false,
       theme: ThemeData(
         colorSchemeSeed: Colors.deepOrange,
