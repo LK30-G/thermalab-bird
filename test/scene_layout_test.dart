@@ -31,11 +31,12 @@ void main() {
     const layout = SceneLayout(
       showCrosshair: true,
       crosshairPos: Offset(0.6, 0.35),
-      showCentre: false,
+      showCrosshairTemp: false,
     );
     final loaded = SceneLayout.fromJson(layout.toJson());
     expect(loaded.showCrosshair, isTrue);
-    expect(loaded.showCentre, isFalse);
+    expect(loaded.showCentre, isTrue);
+    expect(loaded.showCrosshairTemp, isFalse);
     expect(loaded.crosshairPos, const Offset(0.6, 0.35));
   });
 
@@ -54,7 +55,21 @@ void main() {
   test(
     'legacy and partial JSON preserve crosshair defaults or prior calibration',
     () {
-      final legacy = SceneLayout.fromJson({'showClock': false, 'clockX': 0.25});
+      expect(const SceneLayout().showCrosshair, isTrue);
+      expect(const SceneLayout().showCrosshairTemp, isTrue);
+      final legacy = SceneLayout.fromJson({
+        'showClock': false,
+        'clockX': 0.25,
+        'showCentre': false,
+      });
+      expect(legacy.toJson()['showCentre'], isFalse);
+      expect(
+        SceneLayout.fromJson({
+          'showCrosshair': true,
+          'showCentre': false,
+        }).showCrosshair,
+        isTrue,
+      );
       expect(legacy.showClock, isFalse);
       expect(legacy.clockPos.dx, 0.25);
       expect(legacy.showCrosshair, isFalse);

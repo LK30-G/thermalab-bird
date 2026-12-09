@@ -66,8 +66,20 @@ void main() {
     expect(chinese.localizeStatus('New status'), 'New status');
   });
 
+  test('diagnostics and crosshair labels translate', () {
+    expect(english.text('Save locally'), 'Save locally');
+    expect(chinese.text('Save locally'), '保存到本地');
+    expect(english.text('Crosshair temp'), 'Crosshair temp');
+    expect(chinese.text('Crosshair temp'), '准星测温');
+  });
+
   test('capture and lens shading results translate with their details', () {
     const results = {
+      'Saved 1 files to Downloads/thermaLab_Bird':
+          '已保存 1 个文件至 下载/thermaLab_Bird',
+      'Save failed: unavailable': '保存失败（unavailable）',
+      'Exported 1 files': '已导出 1 个文件',
+      'Export failed: unavailable': '导出失败（unavailable）',
       'Photo failed: gallery: unavailable': '拍照失败（gallery: unavailable）',
       'Live stream failed: port unavailable': '直播启动失败（port unavailable）',
       'Lens shading corrected (up to 3.2 °C at the edges)':

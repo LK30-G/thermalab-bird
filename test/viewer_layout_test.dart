@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:io';
 import 'dart:ui' as ui;
 
 // The viewer still uses the SDK Material widgets.
@@ -10,6 +11,12 @@ import 'package:flutter/services.dart';
 import 'package:flutter_localizations/flutter_localizations.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:flutter_ffi_uvc/flutter_ffi_uvc.dart';
+// The path provider plugin exposes platform substitution through this interface.
+// ignore: depend_on_referenced_packages
+import 'package:path_provider_platform_interface/path_provider_platform_interface.dart';
+// ignore: depend_on_referenced_packages
+import 'package:share_plus_platform_interface/share_plus_platform_interface.dart';
+import 'package:share_plus/share_plus.dart' show SharePlus;
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:t2s_thermal/app/app_strings.dart';
 import 'package:t2s_thermal/app/edit_panel.dart';
@@ -20,8 +27,10 @@ import 'package:t2s_thermal/capture/csv_logger.dart';
 import 'package:t2s_thermal/overlay/overlay_engine.dart';
 import 'package:t2s_thermal/overlay/visible_camera.dart';
 import 'package:t2s_thermal/probe/probe_controller.dart';
+import 'package:t2s_thermal/probe/probe_page.dart';
 import 'package:t2s_thermal/render/palette.dart';
 import 'package:t2s_thermal/render/scene_painter.dart';
+import 'package:t2s_thermal/render/scene_layout.dart';
 import 'package:t2s_thermal/render/thermal_enhance.dart';
 import 'package:t2s_thermal/t2s/t2s_frame.dart';
 
@@ -99,8 +108,47 @@ class _LiveCaptureService extends CaptureService {
   bool get streaming => true;
 }
 
+class _TestPathProvider extends PathProviderPlatform {
+  _TestPathProvider(this.directory);
+  final Directory directory;
+
+  @override
+  Future<String?> getTemporaryPath() async => directory.path;
+}
+
+class _TestShare extends SharePlatform {
+  late Completer<ShareParams> reports;
+
+  @override
+  Future<ShareResult> share(ShareParams params) async {
+    reports.complete(params);
+    return const ShareResult('test-target', ShareResultStatus.success);
+  }
+}
+
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
+
+  test(
+    'gravity mapping covers every angle, including dead bands and inversion',
+    () {
+      for (final current in [0, 1, 3]) {
+        for (int angle = -1; angle <= 360; angle++) {
+          final expected = switch (angle) {
+            >= 0 && <= 30 || >= 330 && <= 359 => 0,
+            >= 60 && <= 120 => 1,
+            >= 240 && <= 300 => 3,
+            _ => current,
+          };
+          expect(
+            gravityAngleToUiTurns(angle, current),
+            expected,
+            reason: '$angle degrees from $current',
+          );
+        }
+      }
+    },
+  );
 
   test(
     'orientation modes parse safely and request the supported orientations',
@@ -136,6 +184,8 @@ void main() {
       'mirror': true,
       'enhanceMode': 'v1',
       'flatFieldEnabled': false,
+      'viewTurns': 2,
+      'plateauHe': true,
       'layout':
           '{"showClock":false,"clockX":0.2,"clockY":0.3,"showCentre":false}',
     };
@@ -165,9 +215,9 @@ void main() {
     expect(controller.orientationMode, ScreenOrientationMode.auto);
     expect(controller.appLanguage, AppLanguage.system);
     expect(controller.quickActions, QuickAction.defaults);
-    expect(requests, [
-      ScreenOrientationMode.auto.orientations.map((o) => o.toString()).toList(),
-    ]);
+    expect(requests, isEmpty);
+    expect(controller.plateauHe, isTrue);
+    expect(controller.effectiveUiTurns, 0);
     expect(controller.palette, Palette.rainbow);
     expect(controller.quarterTurns, 2);
     expect(controller.mirror, isTrue);
@@ -182,9 +232,138 @@ void main() {
     expect({for (final key in prefs.getKeys()) key: prefs.get(key)}, legacy);
   });
 
+  test('UI rotation leaves rendered thermal pixels fixed', () async {
+    const size = Size(160, 120);
+    final recorder = ui.PictureRecorder();
+    final canvas = Canvas(recorder);
+    canvas.drawColor(Colors.blue, BlendMode.src);
+    canvas.drawRect(
+      const Rect.fromLTWH(0, 0, 50, 30),
+      Paint()..color = Colors.orange,
+    );
+    final picture = recorder.endRecording();
+    final image = picture.toImageSync(160, 120);
+    picture.dispose();
+    addTearDown(image.dispose);
+    SceneData scene(int turns, {bool labels = false}) => SceneData(
+      image: image,
+      sensorWidth: 160,
+      sensorHeight: 120,
+      quarterTurns: 2,
+      palette: Palette.iron,
+      scaleLow: 15,
+      scaleHigh: 25,
+      markers: [],
+      timestamp: DateTime(2026, 12, 9),
+      uiTurns: turns,
+      layout: SceneLayout(
+        showCrosshair: false,
+        showClock: labels,
+        showScale: labels,
+      ),
+    );
+    Future<Uint8List> pixels(SceneData data) async {
+      final rendered = await renderScene(data, size);
+      try {
+        return (await rendered.toByteData())!.buffer.asUint8List();
+      } finally {
+        rendered.dispose();
+      }
+    }
+
+    final original = await pixels(scene(0));
+    final uprightLabels = await pixels(scene(0, labels: true));
+    for (final turns in [1, 3]) {
+      expect(await pixels(scene(turns)), original);
+      final rotated = scene(turns, labels: true);
+      expect(await pixels(rotated), isNot(uprightLabels));
+      final clock = clockRect(size, rotated);
+      final scale = scaleRect(size, rotated);
+      expect(clock.width, closeTo(clockRect(size, scene(0)).height, .001));
+      expect(scale.width, closeTo(scaleRect(size, scene(0)).height, .001));
+      expect(scale.height, closeTo(scaleRect(size, scene(0)).width, .001));
+      expect(clock.bottom, lessThanOrEqualTo(size.height));
+      expect(scale.right, lessThanOrEqualTo(size.width));
+    }
+  });
+
+  testWidgets('offline diagnostics save and share a complete report', (
+    tester,
+  ) async {
+    final directory = Directory.systemTemp.createTempSync(
+      'thermalab-diagnostics-',
+    );
+    final previousPaths = PathProviderPlatform.instance;
+    final share = _TestShare();
+    PathProviderPlatform.instance = _TestPathProvider(directory);
+    final controller = ProbeController(
+      camera: _TestUvcCamera(),
+      share: SharePlus.custom(share),
+    )..log('Offline test log');
+    const storage = MethodChannel('t2s_thermal/storage');
+    final messenger = tester.binding.defaultBinaryMessenger;
+    Map<String, dynamic>? saved;
+    Map<String, dynamic>? shared;
+    Map<String, dynamic> reportFrom(List<int> bytes) =>
+        jsonDecode(utf8.decode(bytes)) as Map<String, dynamic>;
+    messenger.setMockMethodCallHandler(storage, (call) async {
+      expect(call.method, 'saveToDownloads');
+      expect(call.arguments['filename'], matches(r'^t2s_report_.+\.json$'));
+      expect(call.arguments['mimeType'], 'application/json');
+      expect(call.arguments['subfolder'], 'thermaLab_Bird');
+      saved = reportFrom(call.arguments['bytes'] as Uint8List);
+      return 'Downloads/thermaLab_Bird';
+    });
+    addTearDown(() {
+      messenger.setMockMethodCallHandler(storage, null);
+      PathProviderPlatform.instance = previousPaths;
+      directory.deleteSync(recursive: true);
+      controller.dispose();
+    });
+    await tester.pumpWidget(
+      MaterialApp(home: ProbePage(controller: controller)),
+    );
+    await tester.tap(find.byTooltip('Save locally'));
+    await tester.pumpAndSettle();
+    expect(
+      find.text('Saved 1 files to Downloads/thermaLab_Bird'),
+      findsOneWidget,
+    );
+    await tester.runAsync(() async {
+      share.reports = Completer<ShareParams>();
+      await tester.tap(find.byTooltip('Export snapshot'));
+      final params = await share.reports.future.timeout(
+        const Duration(seconds: 5),
+      );
+      final file = params.files!.single;
+      expect(file.mimeType, 'application/json');
+      shared = reportFrom(File(file.path).readAsBytesSync());
+    });
+    await tester.pumpAndSettle();
+    for (final report in [saved!, shared!]) {
+      for (final field in ['frame', 'metadata', 'fpaTemp', 'model', 'stats']) {
+        expect(report, containsPair(field, null));
+      }
+      for (final field in [
+        'app',
+        'timestamp',
+        'device',
+        'modes',
+        'mode',
+        'settings',
+        'family',
+        'camera',
+        'log',
+      ]) {
+        expect(report, contains(field));
+      }
+      expect(report['log'], contains(contains('Offline test log')));
+    }
+  });
+
   for (final (Size size, bool landscape, Locale locale) in const [
     (Size(320, 640), false, Locale('en')),
-    (Size(740, 320), true, Locale('zh')),
+    (Size(320, 740), true, Locale('zh')),
   ]) {
     testWidgets('viewer and floating editor fit ${size.width}×${size.height}', (
       tester,
@@ -198,6 +377,8 @@ void main() {
         'csvEnabled': landscape,
       });
       final controller = _StreamingController();
+      controller.layout = controller.layout.copyWith(showCrosshair: false);
+      controller.deviceUiTurns = landscape ? 1 : 0;
       final csv = CsvLogger(controller);
       final camera = _InactiveVisibleCamera();
       final capture = landscape
@@ -232,43 +413,50 @@ void main() {
       final rect = tester.getRect(image);
       final bool zh = locale.languageCode == 'zh';
       expect(rect.width / rect.height, closeTo(4 / 3, .001));
-      if (landscape) {
-        expect(rect.height, size.height);
-        controller.status = 'Shutter correction…';
-        controller.busy = true;
-        controller.setStreamState(connected: true);
-        await tester.pumpAndSettle();
-        final Rect shortcuts = tester.getRect(quickBar);
-        expect(shortcuts.right, lessThan(size.width - 96));
-        for (final label in ['直播', '快门校准中…', 'CSV']) {
-          final badge = tester.getRect(find.text(label));
-          expect(badge.bottom, lessThan(shortcuts.top));
-        }
-        final scene =
-            tester
-                    .widget<CustomPaint>(
-                      find.descendant(
-                        of: image,
-                        matching: find.byWidgetPredicate(
-                          (w) => w is CustomPaint && w.painter is ScenePainter,
-                        ),
-                      ),
-                    )
-                    .painter!
-                as ScenePainter;
-        final clock = clockRect(rect.size, scene.data).shift(rect.topLeft);
-        expect(shortcuts.overlaps(clock), isFalse);
-        expect(tester.takeException(), isNull);
-        controller.busy = false;
-        controller.setStreamState(connected: true);
-        await tester.pumpAndSettle();
-      }
+      final painter = find.descendant(
+        of: image,
+        matching: find.byWidgetPredicate(
+          (w) => w is CustomPaint && w.painter is ScenePainter,
+        ),
+      );
+      SceneData data() =>
+          (tester.widget<CustomPaint>(painter).painter as ScenePainter).data;
+      final initialClock = clockRect(rect.size, data());
+      final initialBackground = data().image;
+      final initialTurns = controller.deviceUiTurns;
+      controller.deviceUiTurns = landscape ? 0 : 3;
+      controller.setStreamState(connected: true);
+      await tester.pumpAndSettle();
+      expect(tester.getRect(image), rect);
+      expect(data().image, same(initialBackground));
+      expect(data().quarterTurns, 0);
+      expect(data().uiTurns, controller.deviceUiTurns);
+      expect(
+        tester
+            .getRect(quickBar)
+            .overlaps(clockRect(rect.size, data()).shift(rect.topLeft)),
+        isFalse,
+      );
+      expect(
+        clockRect(rect.size, data()).width,
+        closeTo(initialClock.height, .001),
+      );
+      expect(
+        tester
+            .widgetList<AnimatedRotation>(find.byType(AnimatedRotation))
+            .map((w) => w.turns),
+        everyElement(landscape ? 0 : -.25),
+      );
+      controller.deviceUiTurns = initialTurns;
+      controller.setStreamState(connected: true);
+      await tester.pumpAndSettle();
       expect(quickBar, findsOneWidget);
       expect(find.byKey(const ValueKey(QuickAction.palette)), findsOneWidget);
       if (!landscape) {
         await tester.drag(quickBar, const Offset(-160, 0));
         await tester.pumpAndSettle();
       }
+      await tester.ensureVisible(crosshair);
       await tester.tap(crosshair);
       await tester.pumpAndSettle();
       expect(controller.layout.showCrosshair, isTrue);
@@ -300,19 +488,44 @@ void main() {
       await tester.pumpAndSettle();
       expect(controller.layout.crosshairPos, position);
 
-      await controller.applySetting('quarterTurns', 1);
-      await controller.applySetting('mirror', true);
-      await controller.applySetting('viewTurns', 1);
-      await tester.pumpAndSettle();
-      final up = find.text('↑');
-      await tester.ensureVisible(up);
-      await tester.tap(up);
-      await tester.pumpAndSettle();
-      expect(controller.layout.crosshairPos.dx, closeTo(position.dx, 1e-9));
-      expect(
-        controller.layout.crosshairPos.dy,
-        closeTo(position.dy - 1 / 192, 1e-9),
-      );
+      if (!landscape) {
+        // A visual up step is one pixel on the sensor axis selected by both rotations.
+        for (final uiTurns in [0, 1, 3]) {
+          for (final imageTurns in [0, 1, 2, 3]) {
+            for (final mirror in [false, true]) {
+              controller.deviceUiTurns = uiTurns;
+              await controller.applySetting('quarterTurns', imageTurns);
+              await controller.applySetting('mirror', mirror);
+              await controller.setLayout(
+                controller.layout.copyWith(crosshairPos: const Offset(.5, .5)),
+              );
+              await tester.pumpAndSettle();
+              final up = find.text('↑');
+              await tester.ensureVisible(up);
+              await tester.tap(up);
+              await tester.pumpAndSettle();
+              var delta = [
+                const Offset(0, -1),
+                const Offset(-1, 0),
+                const Offset(0, 1),
+                const Offset(1, 0),
+              ][uiTurns];
+              if (mirror) delta = Offset(-delta.dx, delta.dy);
+              for (int i = 0; i < imageTurns; i++) {
+                delta = Offset(delta.dy, -delta.dx);
+              }
+              expect(
+                controller.layout.crosshairPos.dx,
+                closeTo(.5 + delta.dx / 256, 1e-9),
+              );
+              expect(
+                controller.layout.crosshairPos.dy,
+                closeTo(.5 + delta.dy / 192, 1e-9),
+              );
+            }
+          }
+        }
+      }
       final prefs = await SharedPreferences.getInstance();
       final savedLayout =
           jsonDecode(prefs.getString('layout')!) as Map<String, dynamic>;
@@ -324,7 +537,9 @@ void main() {
       await tester.pumpAndSettle();
       expect(controller.layout.crosshairPos, const Offset(.5, .5));
       await controller.applySetting('quarterTurns', 0);
-      await controller.applySetting('viewTurns', 0);
+      await controller.applySetting('mirror', false);
+      controller.deviceUiTurns = initialTurns;
+      controller.setStreamState(connected: true);
       await tester.pumpAndSettle();
 
       await tester.tap(find.byTooltip(zh ? '收起编辑' : 'Collapse editing'));

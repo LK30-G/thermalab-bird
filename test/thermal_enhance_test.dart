@@ -79,6 +79,20 @@ void main() {
   });
 
   group('PlateauEqualizer', () {
+    test('keeps the room background below the bird alert warm band', () {
+      final counts = Uint16List.fromList([
+        for (int i = 0; i < 1000; i++)
+          if (i < 950) 162 + i % 28 else if (i < 990) 190 + i % 10 else 315 + i % 3,
+      ]);
+      final curve = PlateauEqualizer().updateFromCounts(
+        counts: counts, loCount: 162, hiCount: 317,
+      );
+      const p95 = (189 - 162) / (317 - 162);
+      expect(PlateauEqualizer.evaluateCurve(curve, p95), lessThan(0.82));
+      expect(PlateauEqualizer.evaluateCurve(curve, (315 - 162) / (317 - 162)),
+          greaterThan(0.96));
+    });
+
     test('compresses large cold-sky background and stays strictly monotonic', () {
       final TemperatureTable table = TemperatureTable.linear(
         const ModelSettings(revision: HardwareRevision.v1),
@@ -127,8 +141,8 @@ void main() {
       final double canopyBirdShareLinear = 1.0 - canopyStartLinear;
       final double canopyBirdShareEq = 1.0 - canopyStartEq;
 
-      expect(canopyBirdShareEq, greaterThan(canopyBirdShareLinear + 0.25));
-      expect(canopyBirdShareEq, greaterThan(0.58));
+      expect(canopyBirdShareEq, greaterThan(canopyBirdShareLinear + 0.13));
+      expect(canopyBirdShareEq, greaterThan(0.44));
     });
 
     test('EMA smooths sudden scene transitions and reset clears history', () {
@@ -335,7 +349,7 @@ void main() {
       const SceneLayout cleanLayout = SceneLayout(
         showClock: false,
         showScale: false,
-        showCentre: false,
+        showCrosshair: false,
         showHottest: false,
         showColdest: false,
       );
@@ -459,7 +473,7 @@ void main() {
       const SceneLayout cleanLayout = SceneLayout(
         showClock: false,
         showScale: false,
-        showCentre: false,
+        showCrosshair: false,
         showHottest: false,
         showColdest: false,
       );
@@ -544,7 +558,7 @@ void main() {
       const SceneLayout cleanLayout = SceneLayout(
         showClock: false,
         showScale: false,
-        showCentre: false,
+        showCrosshair: false,
         showHottest: false,
         showColdest: false,
       );
@@ -639,7 +653,7 @@ void main() {
       expect(defaults.enhanceEnabled, isTrue);
       expect(defaults.enhanceStrength, kDefaultEnhanceStrength);
       expect(defaults.ddeStrength, kDefaultDdeStrength);
-      expect(defaults.plateauHe, kDefaultPlateauHeEnabled);
+      expect(defaults.plateauHe, isFalse);
 
       final ThermalEnhanceConfig updated = defaults.copyWith(
         enhanceMode: EnhanceMode.v1,

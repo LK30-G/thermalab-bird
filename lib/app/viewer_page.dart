@@ -272,8 +272,8 @@ class _ViewerPageState extends State<ViewerPage> {
                     left: !sideways || !topOnRight ? 8 : null,
                     right: !sideways || topOnRight ? 8 : null,
                     top: sideways ? 12 : null,
-                    // Leave the lower half clear for the default clock.
-                    bottom: sideways ? viewportBounds.maxHeight / 2 : 6,
+                    // Leave room along the edge for the rotated clock.
+                    bottom: sideways ? viewportBounds.maxHeight * .64 : 6,
                     child: RotatedBox(
                       quarterTurns: uiTurns,
                       child: _quickBar(),

@@ -12,6 +12,16 @@ void main() {
     ]);
   });
 
+  test('bird alert keeps cooler pixels neutral while dusk warms earlier', () {
+    final neutral = Palette.birdAlert.rgba[(0.82 * 255).floor()];
+    final hot = Palette.birdAlert.rgba[(0.87 * 255).round()];
+    final dusk = Palette.birdNight.rgba[(0.82 * 255).floor()];
+    int warmth(int rgba) => (rgba & 255) - ((rgba >> 16) & 255);
+    expect(warmth(neutral), lessThan(0));
+    expect(warmth(hot), greaterThan(150));
+    expect(warmth(dusk), greaterThan(0));
+  });
+
   for (final (Palette palette, int first, int last) in [
     (Palette.birdAlert, 0xFF0C0908, 0xFFFFFFFF),
     (Palette.birdNight, 0xFF120703, 0xFFE6FBFF),
