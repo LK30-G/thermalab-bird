@@ -216,8 +216,51 @@ class _EditPanelState extends State<EditPanel> {
                               on: c.palette == p,
                               onTap: () => c.setPalette(p),
                             ),
+                          _Toggle(
+                            icon: Icons.whatshot,
+                            label: AppStrings.of(context).text('Highlight'),
+                            on: c.highlightSpan > 0,
+                            onTap: c.toggleHighlight,
+                          ),
                         ],
                       ),
+                      if (c.highlightSpan > 0)
+                        Padding(
+                          padding: const EdgeInsets.only(top: 6),
+                          child: Row(
+                            children: <Widget>[
+                              SizedBox(
+                                width: 108,
+                                child: Text(
+                                  AppStrings.of(context).text(
+                                    'Highlight {0}%',
+                                    [(c.highlightSpan * 100).round()],
+                                  ),
+                                  style: TextStyle(
+                                    fontSize: 12,
+                                    color: nightColor(
+                                      context,
+                                      Colors.white70,
+                                      Theme.of(context).colorScheme.onSurface,
+                                    ),
+                                  ),
+                                ),
+                              ),
+                              Expanded(
+                                child: Slider(
+                                  value: c.highlightSpan.clamp(0.05, 0.40),
+                                  min: 0.05,
+                                  max: 0.40,
+                                  divisions: 7,
+                                  onChanged: (double v) =>
+                                      c.setHighlightSpan(v, persist: false),
+                                  onChangeEnd: (double v) =>
+                                      c.setHighlightSpan(v),
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
                       _Section(
                         title: AppStrings.of(context).text('Enhance'),
                         children: <Widget>[

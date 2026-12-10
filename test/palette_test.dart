@@ -13,6 +13,75 @@ void main() {
     ]);
   });
 
+  test('disabled and non-finite spans reuse all base LUTs byte for byte', () {
+    for (final palette in Palette.all) {
+      final bytes = palette.rgba.buffer.asUint8List().toList();
+      for (final span in [0.0, -0.1, double.nan, double.infinity]) {
+        final result = palette.withHighlight(span);
+        expect(result, same(palette));
+        expect(result.rgba.buffer.asUint8List(), bytes);
+      }
+      expect(
+        palette.withHighlight(0.001).rgba,
+        palette.withHighlight(0.01).rgba,
+      );
+      expect(
+        palette.withHighlight(0.75).rgba,
+        palette.withHighlight(0.50).rgba,
+      );
+    }
+  });
+
+  for (final palette in Palette.all.where((p) => p.backgroundCutoff == null)) {
+    test(
+      '${palette.name} preserves cold entries and blends the highlight seam',
+      () {
+        final highlighted = palette.withHighlight(0.20);
+        expect(highlighted.name, palette.name);
+        expect(highlighted.rgba.take(204), palette.rgba.take(204));
+        expect(highlighted.rgba[204], palette.rgba[204]);
+        expect(highlighted.rgba.last, 0xFFFFFFFF);
+        expect(highlighted.rgba.map((color) => color >> 24), everyElement(255));
+        for (final shift in [0, 8, 16]) {
+          final before = (highlighted.rgba[204] >> shift) & 255;
+          final after = (highlighted.rgba[205] >> shift) & 255;
+          expect((after - before).abs(), lessThan(36));
+        }
+      },
+    );
+  }
+
+  for (final palette in [Palette.birdAlert, Palette.birdNight]) {
+    for (final span in [0.05, 0.10, 0.35]) {
+      test('${palette.name} at $span contains one highlight band', () {
+        final highlighted = palette.withHighlight(span);
+        expect(highlighted.name, palette.name);
+        expect(highlighted.backgroundCutoff, palette.backgroundCutoff);
+        expect(highlighted.rgba.first, palette.rgba.first);
+        final start = ((1 - span) * 255).ceil();
+        for (final color in highlighted.rgba.take(start)) {
+          // The cold gray or blue ramp always has at least as much blue as red.
+          expect(color & 255, lessThanOrEqualTo((color >> 16) & 255));
+        }
+        expect(highlighted.rgba[start], isNot(highlighted.rgba[start - 1]));
+        for (final shift in [0, 8, 16]) {
+          final before = (highlighted.rgba[start - 1] >> shift) & 255;
+          final after = (highlighted.rgba[start] >> shift) & 255;
+          expect((after - before).abs(), lessThan(115));
+        }
+        final orange =
+            highlighted.rgba[((1 - span + 0.35 * span) * 255).round()];
+        final yellow =
+            highlighted.rgba[((1 - span + 0.72 * span) * 255).round()];
+        expect(orange & 255, greaterThan(225));
+        expect((orange >> 8) & 255, inInclusiveRange(100, 155));
+        expect((yellow >> 8) & 255, greaterThan(200));
+        expect(highlighted.rgba.last, 0xFFFFFFFF);
+        expect(highlighted.rgba.map((color) => color >> 24), everyElement(255));
+      });
+    }
+  }
+
   test('black hot is an opaque, descending 256-step grayscale ramp', () {
     expect(Palette.blackHot.rgba, hasLength(256));
     for (int i = 0; i < 256; i++) {

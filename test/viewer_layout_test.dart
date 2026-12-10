@@ -344,6 +344,107 @@ void main() {
     expect({for (final key in prefs.getKeys()) key: prefs.get(key)}, legacy);
   });
 
+  test(
+    'highlight preferences round trip, clamp and remember the enabled span',
+    () async {
+      SharedPreferences.setMockInitialValues({'palette': 'Bird dusk'});
+      final c = ProbeController(camera: _TestUvcCamera());
+      addTearDown(c.dispose);
+      await c.loadPreferences();
+      final prefs = await SharedPreferences.getInstance();
+      expect(c.highlightSpan, 0.0);
+      expect(c.activePalette, same(Palette.birdNight));
+      expect(prefs.containsKey('highlightSpan'), isFalse);
+
+      await c.toggleHighlight();
+      expect(c.highlightSpan, 0.20);
+      expect(prefs.getDouble('highlightSpan'), 0.20);
+      await c.setHighlightSpan(0.253, persist: false);
+      expect(c.highlightSpan, 0.25);
+      expect(prefs.getDouble('highlightSpan'), 0.20);
+      await c.setHighlightSpan(0.253);
+      expect(prefs.getDouble('highlightSpan'), 0.25);
+      await c.toggleHighlight();
+      expect(c.activePalette, same(Palette.birdNight));
+      expect(prefs.getDouble('highlightSpan'), 0.0);
+      await c.toggleHighlight();
+      expect(c.highlightSpan, 0.25);
+
+      for (final (value, expected) in [
+        (0.001, 0.05),
+        (1.0, 0.40),
+        (-0.2, 0.0),
+        (double.nan, 0.0),
+        (double.infinity, 0.0),
+        (0.316, 0.32),
+      ]) {
+        await c.applySetting('highlightSpan', value);
+        expect(c.highlightSpan, expected);
+        expect(c.viewSettings()['highlightSpan'], expected);
+        expect(prefs.getDouble('highlightSpan'), expected);
+      }
+
+      final restored = ProbeController(camera: _TestUvcCamera());
+      addTearDown(restored.dispose);
+      final lutReady = Completer<void>();
+      restored.addListener(() {
+        if (restored.paletteLutImage != null && !lutReady.isCompleted) {
+          lutReady.complete();
+        }
+      });
+      await restored.loadPreferences();
+      await lutReady.future;
+      expect(restored.highlightSpan, 0.32);
+      expect(restored.palette, same(Palette.birdNight));
+      expect(restored.activePalette.rgba, c.activePalette.rgba);
+      expect(restored.paletteLutImage, same(restored.activePalette.lutImage));
+      await restored.toggleHighlight();
+      await restored.toggleHighlight();
+      expect(restored.highlightSpan, 0.32);
+    },
+  );
+
+  test(
+    'cached GPU LUT swaps immediately and obsolete decodes cannot replace it',
+    () async {
+      SharedPreferences.setMockInitialValues({});
+      final c = ProbeController(camera: _TestUvcCamera());
+      addTearDown(c.dispose);
+      await c.setHighlightSpan(0.20);
+      final cached = c.activePalette;
+      final cachedImage = cached.lutImage!;
+      final spanPending = c.setHighlightSpan(0.35, persist: false);
+      final oldSpan = c.activePalette;
+      expect(oldSpan.lutImage, isNull);
+      expect(c.paletteLutImage, same(cachedImage));
+      final palettePending = c.setPalette(Palette.birdAlert);
+      final oldPalette = c.activePalette;
+      expect(oldPalette.lutImage, isNull);
+      expect(c.palette, same(Palette.birdAlert));
+      expect(c.paletteLutImage, same(cachedImage));
+      final latestSpan = c.setHighlightSpan(0.20);
+      final latestPalette = c.setPalette(cached);
+      expect(c.palette, same(Palette.iron));
+      expect(c.activePalette, same(cached));
+      expect(c.paletteLutImage, same(cachedImage));
+      await Future.wait([
+        spanPending,
+        palettePending,
+        latestSpan,
+        latestPalette,
+      ]);
+      expect(oldSpan.lutImage, isNotNull);
+      expect(oldPalette.lutImage, isNotNull);
+      expect(c.paletteLutImage, same(cachedImage));
+
+      final disable = c.setHighlightSpan(0.0);
+      final reenable = c.setHighlightSpan(0.20);
+      expect(c.paletteLutImage, same(cachedImage));
+      await Future.wait([disable, reenable]);
+      expect(c.paletteLutImage, same(cachedImage));
+    },
+  );
+
   test('zoom shortcut advances intermediate values and wraps near 4x', () {
     final c = ProbeController(camera: _TestUvcCamera());
     addTearDown(c.dispose);
@@ -1161,6 +1262,48 @@ void main() {
       expect(quickBar, findsNothing);
       expect(tester.takeException(), isNull);
 
+      final highlightLabel = zh ? '高亮带' : 'Highlight';
+      final highlightToggle = find.text(highlightLabel);
+      final highlightSlider = find.byWidgetPredicate(
+        (w) => w is Slider && w.divisions == 7,
+      );
+      expect(highlightSlider, findsNothing);
+      await tester.ensureVisible(highlightToggle);
+      await tester.tap(highlightToggle);
+      await tester.pumpAndSettle();
+      expect(find.text('$highlightLabel 20%'), findsOneWidget);
+      expect(data().palette, same(controller.activePalette));
+      expect(controller.palette, same(Palette.iron));
+      expect(data().palette, isNot(same(controller.palette)));
+      expect(
+        tester.widget<EditPanel>(find.byType(EditPanel)).dock,
+        landscape ? EditPanelDock.left : EditPanelDock.top,
+      );
+
+      await tester.ensureVisible(highlightSlider);
+      await tester.pumpAndSettle();
+      final highlightPrefs = await SharedPreferences.getInstance();
+      final slide = await tester.startGesture(
+        tester.getCenter(highlightSlider),
+      );
+      final sliderWidth = tester.getSize(highlightSlider).width;
+      await slide.moveBy(
+        landscape ? Offset(0, sliderWidth) : Offset(sliderWidth, 0),
+      );
+      await tester.pumpAndSettle();
+      expect(find.text('$highlightLabel 40%'), findsOneWidget);
+      expect(highlightPrefs.getDouble('highlightSpan'), 0.20);
+      await slide.up();
+      await tester.pumpAndSettle();
+      expect(highlightPrefs.getDouble('highlightSpan'), 0.40);
+      expect(data().palette, same(controller.activePalette));
+      expect(tester.takeException(), isNull);
+      await tester.ensureVisible(highlightToggle);
+      await tester.tap(highlightToggle);
+      await tester.pumpAndSettle();
+      expect(highlightSlider, findsNothing);
+      expect(data().palette, same(controller.palette));
+
       final gesture = await tester.startGesture(
         rect.center + const Offset(20, -10),
       );
@@ -1177,7 +1320,9 @@ void main() {
       final position = controller.layout.crosshairPos;
       expect(position.dx, closeTo(.5 - 30 / rect.width, 1e-9));
       expect(position.dy, closeTo(.5 + 24 / rect.height, 1e-9));
-      await tester.tap(find.text(zh ? '重置布局' : 'Reset layout'));
+      final resetLayout = find.text(zh ? '重置布局' : 'Reset layout');
+      await tester.ensureVisible(resetLayout);
+      await tester.tap(resetLayout);
       await tester.pumpAndSettle();
       expect(controller.layout.crosshairPos, position);
 

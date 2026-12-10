@@ -72,7 +72,7 @@ SceneData? buildScene(
             (layout.crosshairPos.dy * f.height).floor().clamp(0, f.height - 1),
           )
         : null,
-    palette: c.palette,
+    palette: c.activePalette,
     scaleLow: c.scaleLow,
     scaleHigh: c.scaleHigh,
     markers: markers,

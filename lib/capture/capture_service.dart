@@ -339,16 +339,17 @@ class CaptureService extends ChangeNotifier {
         'interval': csv.interval,
       },
     };
-    final String palette = controller.palette.name;
+    final String paletteKey =
+        '${controller.palette.name}:${(controller.highlightSpan * 100).round()}';
     for (final LiveClient c in ready) {
       final Map<String, Object?> h = Map<String, Object?>.of(header);
-      if (c.paletteSent != palette) {
+      if (c.paletteSent != paletteKey) {
         // Colour table as 0xRRGGBB, sent once per palette change.
         h['lut'] = <int>[
-          for (final int v in controller.palette.rgba)
+          for (final int v in controller.activePalette.rgba)
             ((v & 0xFF) << 16) | (v & 0xFF00) | ((v >> 16) & 0xFF),
         ];
-        c.paletteSent = palette;
+        c.paletteSent = paletteKey;
       }
       c.sendFrame(encodeFrame(h, temps));
     }
