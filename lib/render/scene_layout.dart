@@ -7,35 +7,50 @@ import 'dart:ui' show Offset;
 /// whatever the element's size.
 class SceneLayout {
   const SceneLayout({
+    this.showCrosshair = true,
+    Offset crosshairPos = const Offset(0.5, 0.5),
     this.showClock = true,
     this.showScale = true,
-    this.showCentre = true,
+    this.showCrosshairTemp = true,
     this.showHottest = true,
     this.showColdest = true,
     this.clockPos = const Offset(0, 1),
     this.scalePos = const Offset(1, 0.5),
-  });
+  }) : _crosshairPos = crosshairPos;
 
+  final bool showCrosshair;
+  final Offset _crosshairPos;
+
+  /// Normalised sensor coordinates, independent of display transforms.
+  Offset get crosshairPos => Offset(
+    _crosshairPos.dx.clamp(0.0, 1.0),
+    _crosshairPos.dy.clamp(0.0, 1.0),
+  );
   final bool showClock;
   final bool showScale;
-  final bool showCentre;
+  final bool showCrosshairTemp;
+  bool get showCentre => showCrosshair;
   final bool showHottest;
   final bool showColdest;
   final Offset clockPos;
   final Offset scalePos;
 
   SceneLayout copyWith({
+    bool? showCrosshair,
+    Offset? crosshairPos,
     bool? showClock,
     bool? showScale,
-    bool? showCentre,
+    bool? showCrosshairTemp,
     bool? showHottest,
     bool? showColdest,
     Offset? clockPos,
     Offset? scalePos,
   }) => SceneLayout(
+    showCrosshair: showCrosshair ?? this.showCrosshair,
+    crosshairPos: crosshairPos ?? this.crosshairPos,
     showClock: showClock ?? this.showClock,
     showScale: showScale ?? this.showScale,
-    showCentre: showCentre ?? this.showCentre,
+    showCrosshairTemp: showCrosshairTemp ?? this.showCrosshairTemp,
     showHottest: showHottest ?? this.showHottest,
     showColdest: showColdest ?? this.showColdest,
     clockPos: clockPos ?? this.clockPos,
@@ -43,9 +58,13 @@ class SceneLayout {
   );
 
   Map<String, Object> toJson() => <String, Object>{
+    'showCrosshair': showCrosshair,
+    'crosshairX': crosshairPos.dx,
+    'crosshairY': crosshairPos.dy,
     'showClock': showClock,
     'showScale': showScale,
-    'showCentre': showCentre,
+    'showCentre': showCrosshair,
+    'showCrosshairTemp': showCrosshairTemp,
     'showHottest': showHottest,
     'showColdest': showColdest,
     'clockX': clockPos.dx,
@@ -63,13 +82,24 @@ class SceneLayout {
     double n(String k, double d) =>
         j[k] is num ? (j[k] as num).toDouble().clamp(0.0, 1.0) : d;
     return SceneLayout(
+      showCrosshair: b('showCrosshair', b('showCentre', base.showCrosshair)),
+      crosshairPos: Offset(
+        n('crosshairX', base.crosshairPos.dx),
+        n('crosshairY', base.crosshairPos.dy),
+      ),
       showClock: b('showClock', base.showClock),
       showScale: b('showScale', base.showScale),
-      showCentre: b('showCentre', base.showCentre),
+      showCrosshairTemp: b('showCrosshairTemp', base.showCrosshairTemp),
       showHottest: b('showHottest', base.showHottest),
       showColdest: b('showColdest', base.showColdest),
-      clockPos: Offset(n('clockX', base.clockPos.dx), n('clockY', base.clockPos.dy)),
-      scalePos: Offset(n('scaleX', base.scalePos.dx), n('scaleY', base.scalePos.dy)),
+      clockPos: Offset(
+        n('clockX', base.clockPos.dx),
+        n('clockY', base.clockPos.dy),
+      ),
+      scalePos: Offset(
+        n('scaleX', base.scalePos.dx),
+        n('scaleY', base.scalePos.dy),
+      ),
     );
   }
 

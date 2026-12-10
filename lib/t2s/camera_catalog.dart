@@ -3,9 +3,18 @@
 import 't2s_frame.dart';
 import 'temperature_model.dart';
 
-/// A camera model recognised by its USB vendor:product ID.
+/// A camera model recognised by its USB vendor:product ID (and optionally
+/// product/serial descriptors when multiple hardware revisions share a VID:PID).
 class KnownCamera {
-  const KnownCamera(this.usbId, this.name, this.family, {this.revision});
+  const KnownCamera(
+    this.usbId,
+    this.name,
+    this.family, {
+    this.revision,
+    this.shutterSource,
+    this.product,
+    this.serial,
+  });
 
   /// `vvvv:pppp` in lower-case hex.
   final String usbId;
@@ -15,6 +24,17 @@ class KnownCamera {
   /// Xtherm hardware revision when known from the ID; null means it is
   /// detected from the picture.
   final HardwareRevision? revision;
+
+  /// Default shutter temperature source when known from the catalogue.
+  final ShutterSource? shutterSource;
+
+  /// Optional USB product descriptor to disambiguate hardware sharing a VID:PID
+  /// (matched trimmed and case-insensitively).
+  final String? product;
+
+  /// Optional USB serial number to disambiguate hardware sharing a VID:PID
+  /// (matched trimmed and case-insensitively).
+  final String? serial;
 }
 
 const List<KnownCamera> kKnownCameras = <KnownCamera>[
@@ -23,28 +43,110 @@ const List<KnownCamera> kKnownCameras = <KnownCamera>[
     'InfiRay T2S+ V2',
     CameraFamily.xtherm,
     revision: HardwareRevision.v2,
+    shutterSource: ShutterSource.fpa,
+  ),
+  KnownCamera(
+    '1514:0001',
+    'InfiRay T2 (DV-DP09 V1)',
+    CameraFamily.xtherm,
+    revision: HardwareRevision.v1,
+    shutterSource: ShutterSource.register,
+    product: 'DV-DP09',
+  ),
+  KnownCamera(
+    '1514:0001',
+    'InfiRay T2 (DV-DP09 V1)',
+    CameraFamily.xtherm,
+    revision: HardwareRevision.v1,
+    shutterSource: ShutterSource.register,
+    serial: 'LG1755',
   ),
   KnownCamera(
     '1514:0001',
     'InfiRay T2S+ V2',
     CameraFamily.xtherm,
     revision: HardwareRevision.v2,
+    shutterSource: ShutterSource.fpa,
   ),
   KnownCamera(
     '3474:6002',
     'Xtherm II T2S+',
     CameraFamily.xtherm,
     revision: HardwareRevision.v2,
+    shutterSource: ShutterSource.fpa,
   ),
   // Realtek bridge used by InfiRay's Tiny1-C modules.
   KnownCamera('0bda:5830', 'InfiRay P2 Pro / Topdon TC001', CameraFamily.tiny1c),
 ];
 
-KnownCamera? knownCamera(String usbId) {
+String _normalizeDescriptor(String? value) => (value ?? '').trim().toLowerCase();
+
+/// Matches a USB device against [kKnownCameras], preferring more specific
+/// entries (matching [serial] and/or [product]) over generic VID:PID entries.
+KnownCamera? knownCamera(
+  String usbId, {
+  String? product,
+  String? serial,
+}) {
+  final String id = _normalizeDescriptor(usbId);
+  final String prod = _normalizeDescriptor(product);
+  final String ser = _normalizeDescriptor(serial);
+  KnownCamera? best;
+  int bestScore = -1;
   for (final KnownCamera c in kKnownCameras) {
-    if (c.usbId == usbId) return c;
+    if (_normalizeDescriptor(c.usbId) != id) continue;
+    if (c.product != null && _normalizeDescriptor(c.product) != prod) continue;
+    if (c.serial != null && _normalizeDescriptor(c.serial) != ser) continue;
+    final int score = (c.serial != null ? 2 : 0) + (c.product != null ? 1 : 0);
+    if (score > bestScore) {
+      best = c;
+      bestScore = score;
+    }
   }
-  return null;
+  return best;
+}
+
+/// Default shutter temperature source for an Xtherm hardware [revision].
+ShutterSource defaultShutterSourceFor(HardwareRevision revision) =>
+    revision == HardwareRevision.v1
+    ? ShutterSource.register
+    : ShutterSource.fpa;
+
+/// Plausibility bounds (°C) used to detect V1 Xtherm metadata that was
+/// initially interpreted with V2 settings.
+const double kPlausibleShutterV2MinC = -40.0;
+const double kPlausibleShutterV2MaxC = 120.0;
+const double kPlausibleShutterV1MinC = -20.0;
+const double kPlausibleShutterV1MaxC = 85.0;
+
+/// Checks whether Xtherm frame [meta] strongly indicates V1 hardware when
+/// [current] is still configured as V2.
+///
+/// Returns updated [ModelSettings] (`v1` + `register`) when the V2 shutter
+/// temperature is physically implausible (`< -40 °C` or `> 120 °C`) while the
+/// V1 shutter temperature sits within a plausible operating range
+/// (`-20 °C .. 85 °C`), or `null` when no fallback should occur.
+ModelSettings? checkMetadataV1Fallback(
+  T2sMetadata meta,
+  ModelSettings current, {
+  bool manualRevision = false,
+  bool manualShutterSource = false,
+  bool alreadyTriggered = false,
+}) {
+  if (alreadyTriggered || manualRevision || manualShutterSource) return null;
+  if (current.revision != HardwareRevision.v2) return null;
+  final double v2 = meta.shutterTempV2;
+  final double v1 = meta.shutterTempV1;
+  if (!v2.isFinite || !v1.isFinite) return null;
+  final bool v2Implausible =
+      v2 < kPlausibleShutterV2MinC || v2 > kPlausibleShutterV2MaxC;
+  final bool v1Plausible =
+      v1 >= kPlausibleShutterV1MinC && v1 <= kPlausibleShutterV1MaxC;
+  if (!v2Implausible || !v1Plausible) return null;
+  return current.copyWith(
+    revision: HardwareRevision.v1,
+    shutterSource: ShutterSource.register,
+  );
 }
 
 /// A video mode as offered by the camera (format name, size).
