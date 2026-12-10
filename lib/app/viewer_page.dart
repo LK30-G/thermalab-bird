@@ -369,6 +369,7 @@ class _ViewerPageState extends State<ViewerPage> with WidgetsBindingObserver {
         _setKeyCapture(_canCaptureVolumeKeys);
         final int uiTurns = c.effectiveUiTurns;
         final bool sideways = uiTurns.isOdd;
+        final bool upsideDown = uiTurns == 2;
         final bool topOnRight = uiTurns == 1;
         final bool sceneReady =
             c.streaming && c.image != null && !c.calibrationPending;
@@ -394,7 +395,7 @@ class _ViewerPageState extends State<ViewerPage> with WidgetsBindingObserver {
           maintainSize: true,
           maintainAnimation: true,
           maintainState: true,
-          child: _toolbar(),
+          child: _toolbar(upsideDown: upsideDown),
         );
         final Widget viewport = LayoutBuilder(
           builder: (context, viewportBounds) {
@@ -413,21 +414,14 @@ class _ViewerPageState extends State<ViewerPage> with WidgetsBindingObserver {
                   );
               shortcuts = sideways
                   ? Rect.fromLTWH(
-                      topOnRight ? viewportSize.width - 8 - thickness : 20,
+                      topOnRight ? viewportSize.width - 8 - thickness : 8,
                       12,
                       thickness,
-                      math.max(
-                        0,
-                        viewportSize.height -
-                            12 -
-                            (topOnRight
-                                ? 12
-                                : math.min(viewportSize.height * .35, 130)),
-                      ),
+                      math.max(0, viewportSize.height - 24),
                     )
                   : Rect.fromLTWH(
                       8,
-                      viewportSize.height - 6 - thickness,
+                      upsideDown ? 6 : viewportSize.height - 6 - thickness,
                       math.max(0, viewportSize.width - 16),
                       thickness,
                     );
@@ -442,13 +436,16 @@ class _ViewerPageState extends State<ViewerPage> with WidgetsBindingObserver {
                 ),
                 if (!_editing && !_pureView) ...[
                   Positioned(
-                    top: 4,
+                    top: upsideDown ? null : 4,
+                    bottom: upsideDown ? 4 : null,
                     left: 8,
                     right: 8,
                     child: Align(
-                      alignment: !sideways || topOnRight
-                          ? Alignment.topLeft
-                          : Alignment.topRight,
+                      alignment: upsideDown
+                          ? Alignment.bottomRight
+                          : (!sideways || topOnRight
+                                ? Alignment.topLeft
+                                : Alignment.topRight),
                       child: RotatedBox(
                         quarterTurns: uiTurns,
                         child: _badges(),
@@ -476,6 +473,9 @@ class _ViewerPageState extends State<ViewerPage> with WidgetsBindingObserver {
                 fit: StackFit.expand,
                 children: [
                   Column(
+                    verticalDirection: upsideDown
+                        ? VerticalDirection.up
+                        : VerticalDirection.down,
                     children: [
                       if (!_pureView)
                         SizedBox(
@@ -483,7 +483,9 @@ class _ViewerPageState extends State<ViewerPage> with WidgetsBindingObserver {
                           child: Visibility(
                             visible: !_editing,
                             child: Align(
-                              alignment: Alignment.centerRight,
+                              alignment: upsideDown
+                                  ? Alignment.centerLeft
+                                  : Alignment.centerRight,
                               child: _editButton(),
                             ),
                           ),
@@ -496,17 +498,20 @@ class _ViewerPageState extends State<ViewerPage> with WidgetsBindingObserver {
                           maintainSize: true,
                           maintainAnimation: true,
                           maintainState: true,
-                          child: _secondaryBar(),
+                          child: RotatedBox(
+                            quarterTurns: upsideDown ? 2 : 0,
+                            child: _secondaryBar(),
+                          ),
                         ),
                       if (!_pureView) controls,
                     ],
                   ),
                   if (_editing)
                     Positioned(
-                      right: !sideways || !topOnRight ? 4 : null,
-                      bottom: 4,
-                      top: sideways ? 4 : null,
-                      left: !sideways || topOnRight ? 4 : null,
+                      left: 4,
+                      right: 4,
+                      top: upsideDown ? null : 4,
+                      bottom: upsideDown ? 4 : null,
                       child: IgnorePointer(
                         ignoring: draggingLayout,
                         child: AnimatedOpacity(
@@ -515,9 +520,17 @@ class _ViewerPageState extends State<ViewerPage> with WidgetsBindingObserver {
                           child: RotatedBox(
                             quarterTurns: uiTurns,
                             child: EditPanel(
+                              dock: switch (uiTurns) {
+                                1 => EditPanelDock.left,
+                                3 => EditPanelDock.right,
+                                _ => EditPanelDock.top,
+                              },
+                              maxWidth: sideways
+                                  ? (bounds.maxHeight * .36).clamp(0.0, 360.0)
+                                  : null,
                               maxHeight: sideways
-                                  ? (bounds.maxWidth * .42).clamp(0, 300)
-                                  : bounds.maxHeight * .42,
+                                  ? math.max(0, bounds.maxWidth - 8)
+                                  : bounds.maxHeight * .36,
                               controller: c,
                               onDone: () {
                                 c.setLayout(c.layout);
@@ -710,7 +723,10 @@ class _ViewerPageState extends State<ViewerPage> with WidgetsBindingObserver {
       );
     }
     if (c.streaming && (c.image == null || c.calibrationPending)) {
-      return const _Calibrating();
+      return RotatedBox(
+        quarterTurns: c.effectiveUiTurns,
+        child: const _Calibrating(),
+      );
     }
     if (!_shadingHintChecked && c.streaming && c.image != null) {
       _shadingHintChecked = true;
@@ -719,10 +735,13 @@ class _ViewerPageState extends State<ViewerPage> with WidgetsBindingObserver {
       );
     }
     if (!c.streaming || c.image == null) {
-      return _NoCamera(
-        status: c.status,
-        busy: c.busy,
-        onRetry: c.busy ? null : c.autoConnect,
+      return RotatedBox(
+        quarterTurns: c.effectiveUiTurns,
+        child: _NoCamera(
+          status: c.status,
+          busy: c.busy,
+          onRetry: c.busy ? null : c.autoConnect,
+        ),
       );
     }
     final SceneData? data = buildScene(
@@ -741,7 +760,12 @@ class _ViewerPageState extends State<ViewerPage> with WidgetsBindingObserver {
         builder: (BuildContext context, BoxConstraints box) {
           final Size size = box.biggest;
           final Rect trash = Rect.fromCenter(
-            center: Offset(size.width / 2, size.height - _trashSize),
+            center: switch (data.uiTurns) {
+              1 => Offset(_trashSize, size.height / 2),
+              2 => Offset(size.width / 2, _trashSize),
+              3 => Offset(size.width - _trashSize, size.height / 2),
+              _ => Offset(size.width / 2, size.height - _trashSize),
+            },
             width: _trashSize,
             height: _trashSize,
           );
@@ -876,15 +900,19 @@ class _ViewerPageState extends State<ViewerPage> with WidgetsBindingObserver {
                       : 6 * size.shortestSide / 360;
                   final double freeW = size.width - 2 * margin - r.width;
                   final double freeH = size.height - 2 * margin - r.height;
+                  final (double startX, double startY) = sensorToDisplay(
+                    _dragStartFraction.dx,
+                    _dragStartFraction.dy,
+                    data.uiTurns,
+                  );
+                  final (double uiX, double uiY) = displayToSensor(
+                    startX + (freeW > 0 ? delta.dx / freeW : 0),
+                    startY + (freeH > 0 ? delta.dy / freeH : 0),
+                    data.uiTurns,
+                  );
                   final Offset pos = Offset(
-                    snapFraction(
-                      _dragStartFraction.dx +
-                          (freeW > 0 ? delta.dx / freeW : 0),
-                    ),
-                    snapFraction(
-                      _dragStartFraction.dy +
-                          (freeH > 0 ? delta.dy / freeH : 0),
-                    ),
+                    snapFraction(uiX),
+                    snapFraction(uiY),
                   );
                   c.setLayout(
                     el == 'clock'
@@ -1016,9 +1044,12 @@ class _ViewerPageState extends State<ViewerPage> with WidgetsBindingObserver {
                               : Colors.black54,
                           border: Border.all(color: Colors.white70),
                         ),
-                        child: const Icon(
-                          Icons.delete_outline,
-                          color: Colors.white,
+                        child: RotatedBox(
+                          quarterTurns: data.uiTurns,
+                          child: const Icon(
+                            Icons.delete_outline,
+                            color: Colors.white,
+                          ),
                         ),
                       ),
                     ),
@@ -1029,8 +1060,6 @@ class _ViewerPageState extends State<ViewerPage> with WidgetsBindingObserver {
         },
       ),
     );
-    // The whole display (image and annotations) turns as one; touches are
-    // mapped back by RotatedBox, so dragging works in any orientation.
     return scene;
   }
 
@@ -1124,7 +1153,8 @@ class _ViewerPageState extends State<ViewerPage> with WidgetsBindingObserver {
     }
   }
 
-  Widget _toolbar() {
+  Widget _toolbar({required bool upsideDown}) {
+    final textDirection = upsideDown ? TextDirection.rtl : TextDirection.ltr;
     final bool ready = c.streaming && c.image != null && !c.calibrationPending;
     final bool recording = capture.recording;
     final Duration d = capture.recordingDuration;
@@ -1171,6 +1201,7 @@ class _ViewerPageState extends State<ViewerPage> with WidgetsBindingObserver {
           )
         : Row(
             mainAxisSize: MainAxisSize.min,
+            textDirection: textDirection,
             children: [
               modeLabel(AppStrings.of(context).text('PHOTO'), false),
               modeLabel(AppStrings.of(context).text('VIDEO'), true),
@@ -1198,9 +1229,13 @@ class _ViewerPageState extends State<ViewerPage> with WidgetsBindingObserver {
     ];
     return Column(
       mainAxisSize: MainAxisSize.min,
+      verticalDirection: upsideDown
+          ? VerticalDirection.up
+          : VerticalDirection.down,
       children: [
         SizedBox(height: 58, child: Center(child: modes)),
         Row(
+          textDirection: textDirection,
           mainAxisAlignment: MainAxisAlignment.spaceEvenly,
           children: buttons.map(_turnControl).toList(),
         ),

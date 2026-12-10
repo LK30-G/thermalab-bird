@@ -38,6 +38,7 @@ int gravityAngleToUiTurns(int angle, int currentTurns) {
     return 0;
   }
   if (angle >= 60 && angle <= 120) return 3;
+  if (angle >= 150 && angle <= 210) return 2;
   if (angle >= 240 && angle <= 300) return 1;
   return currentTurns;
 }
@@ -51,7 +52,10 @@ enum ScreenOrientationMode {
       values.firstWhere((mode) => mode.name == value, orElse: () => auto);
 
   List<DeviceOrientation> get orientations => [
-    if (this != landscape) DeviceOrientation.portraitUp,
+    if (this != landscape) ...[
+      DeviceOrientation.portraitUp,
+      DeviceOrientation.portraitDown,
+    ],
     if (this != portrait) ...[
       DeviceOrientation.landscapeLeft,
       DeviceOrientation.landscapeRight,
@@ -156,11 +160,22 @@ class ProbeController extends ChangeNotifier {
   static const _orientation = EventChannel('t2s_thermal/orientation');
   static const _orientationControl = MethodChannel('t2s_thermal/orientation');
   bool _listeningForOrientation = false;
-  int deviceUiTurns = 0;
+  int _deviceUiTurns = 0;
   int _lastLandscapeTurns = 1;
+  int _lastPortraitTurns = 0;
+
+  int get deviceUiTurns => _deviceUiTurns;
+  set deviceUiTurns(int turns) {
+    _deviceUiTurns = turns;
+    if (turns.isEven) {
+      _lastPortraitTurns = turns;
+    } else {
+      _lastLandscapeTurns = turns;
+    }
+  }
 
   int get effectiveUiTurns => switch (orientationMode) {
-    ScreenOrientationMode.portrait => 0,
+    ScreenOrientationMode.portrait => _lastPortraitTurns,
     ScreenOrientationMode.landscape => _lastLandscapeTurns,
     ScreenOrientationMode.auto => deviceUiTurns,
   };
@@ -173,10 +188,9 @@ class ProbeController extends ChangeNotifier {
     ) async {
       if (data != null && _listeningForOrientation) {
         final turns = _orientation.codec.decodeEnvelope(data);
-        if (turns is int && (turns == 0 || turns == 1 || turns == 3)) {
+        if (turns is int && turns >= 0 && turns <= 3) {
           final previous = effectiveUiTurns;
           deviceUiTurns = turns;
-          if (turns.isOdd) _lastLandscapeTurns = turns;
           if (effectiveUiTurns != previous) notifyListeners();
         }
       }

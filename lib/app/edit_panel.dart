@@ -11,6 +11,8 @@ import 'app_strings.dart';
 const Color _gold = Color(0xFFD4A84B);
 const BorderRadius _radius = BorderRadius.all(Radius.circular(6));
 
+enum EditPanelDock { top, left, right }
+
 /// Edit mode controls: every display setting with a live preview in the
 /// image below. Clock and colour bar are moved by dragging them there.
 class EditPanel extends StatefulWidget {
@@ -19,9 +21,13 @@ class EditPanel extends StatefulWidget {
     required this.controller,
     required this.onDone,
     required this.maxHeight,
+    this.maxWidth,
+    this.dock = EditPanelDock.top,
   });
 
   final double maxHeight;
+  final double? maxWidth;
+  final EditPanelDock dock;
 
   final ProbeController controller;
   final VoidCallback onDone;
@@ -39,10 +45,50 @@ class _EditPanelState extends State<EditPanel> {
     final SceneLayout l = c.layout;
     void layout(SceneLayout v) => c.setLayout(v, persist: false);
 
+    final bool left = widget.dock == EditPanelDock.left;
+    final bool side = widget.dock != EditPanelDock.top;
+    final Widget collapseBtn = IconButton(
+      tooltip: AppStrings.of(
+        context,
+      ).text(_collapsed ? 'Expand editing' : 'Collapse editing'),
+      onPressed: () => setState(() => _collapsed = !_collapsed),
+      icon: Icon(switch (widget.dock) {
+        EditPanelDock.top => _collapsed ? Icons.expand_more : Icons.expand_less,
+        EditPanelDock.left =>
+          _collapsed ? Icons.chevron_right : Icons.chevron_left,
+        EditPanelDock.right =>
+          _collapsed ? Icons.chevron_left : Icons.chevron_right,
+      }),
+    );
+    final Widget doneBtn = FilledButton(
+      style: FilledButton.styleFrom(
+        shape: const RoundedRectangleBorder(borderRadius: _radius),
+        visualDensity: VisualDensity.compact,
+      ),
+      onPressed: widget.onDone,
+      child: Text(AppStrings.of(context).text('Done')),
+    );
+    final Widget sideButtons = Row(
+      mainAxisSize: MainAxisSize.min,
+      children: [collapseBtn, doneBtn],
+    );
+    final Widget resetBtn = TextButton(
+      onPressed: () => layout(
+        const SceneLayout().copyWith(
+          showCrosshair: l.showCrosshair,
+          crosshairPos: l.crosshairPos,
+        ),
+      ),
+      child: Text(AppStrings.of(context).text('Reset layout')),
+    );
+
     return Align(
-      alignment: Alignment.topRight,
+      alignment: left ? Alignment.topLeft : Alignment.topRight,
       child: Container(
-        constraints: BoxConstraints(maxHeight: widget.maxHeight),
+        constraints: BoxConstraints(
+          maxWidth: widget.maxWidth ?? double.infinity,
+          maxHeight: widget.maxHeight,
+        ),
         padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
         decoration: BoxDecoration(
           color: nightColor(context, const Color(0xD9161619), Colors.black87),
@@ -56,42 +102,24 @@ class _EditPanelState extends State<EditPanel> {
           ),
         ),
         child: Column(
-          crossAxisAlignment: CrossAxisAlignment.stretch,
+          crossAxisAlignment: side && _collapsed
+              ? CrossAxisAlignment.start
+              : CrossAxisAlignment.stretch,
           mainAxisSize: MainAxisSize.min,
           children: <Widget>[
-            Wrap(
-              alignment: WrapAlignment.spaceBetween,
-              crossAxisAlignment: WrapCrossAlignment.center,
-              children: [
-                IconButton(
-                  tooltip: _collapsed
-                      ? AppStrings.of(context).text('Expand editing')
-                      : AppStrings.of(context).text('Collapse editing'),
-                  onPressed: () => setState(() => _collapsed = !_collapsed),
-                  icon: Icon(
-                    _collapsed ? Icons.expand_less : Icons.expand_more,
-                  ),
-                ),
-                if (!_collapsed)
-                  TextButton(
-                    onPressed: () => layout(
-                      const SceneLayout().copyWith(
-                        showCrosshair: l.showCrosshair,
-                        crosshairPos: l.crosshairPos,
-                      ),
-                    ),
-                    child: Text(AppStrings.of(context).text('Reset layout')),
-                  ),
-                FilledButton(
-                  style: FilledButton.styleFrom(
-                    shape: const RoundedRectangleBorder(borderRadius: _radius),
-                    visualDensity: VisualDensity.compact,
-                  ),
-                  onPressed: widget.onDone,
-                  child: Text(AppStrings.of(context).text('Done')),
-                ),
-              ],
-            ),
+            if (side && _collapsed)
+              sideButtons
+            else if (side)
+              Align(
+                alignment: left ? Alignment.centerLeft : Alignment.centerRight,
+                child: sideButtons,
+              )
+            else
+              Wrap(
+                alignment: WrapAlignment.spaceBetween,
+                crossAxisAlignment: WrapCrossAlignment.center,
+                children: [collapseBtn, if (!_collapsed) resetBtn, doneBtn],
+              ),
             if (!_collapsed)
               Flexible(
                 child: SingleChildScrollView(
@@ -99,6 +127,8 @@ class _EditPanelState extends State<EditPanel> {
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.stretch,
                     children: [
+                      if (side)
+                        Align(alignment: Alignment.centerLeft, child: resetBtn),
                       Text(
                         AppStrings.of(context).text(
                           'Drag the clock, colour bar or crosshair to move it.',
