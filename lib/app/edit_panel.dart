@@ -217,6 +217,19 @@ class _EditPanelState extends State<EditPanel> {
                               onTap: () => c.setPalette(p),
                             ),
                           _Toggle(
+                            icon: Icons.shutter_speed,
+                            label: AppStrings.of(context).text('Shutter'),
+                            on: false,
+                            onTap:
+                                c.streaming &&
+                                    c.image != null &&
+                                    !c.calibrationPending &&
+                                    !c.busy &&
+                                    c.canTriggerShutter
+                                ? c.runShutterCorrection
+                                : null,
+                          ),
+                          _Toggle(
                             icon: Icons.whatshot,
                             label: AppStrings.of(context).text('Highlight'),
                             on: c.highlightSpan > 0,
@@ -552,7 +565,7 @@ class _Toggle extends StatelessWidget {
 
   final String label;
   final bool on;
-  final VoidCallback onTap;
+  final VoidCallback? onTap;
   final IconData? icon;
   final Palette? swatch;
 
@@ -560,7 +573,9 @@ class _Toggle extends StatelessWidget {
   Widget build(BuildContext context) {
     final colors = Theme.of(context).colorScheme;
     final Color accent = nightColor(context, _gold, colors.primary);
-    final Color fg = on
+    final Color fg = onTap == null
+        ? colors.onSurface.withValues(alpha: .38)
+        : on
         ? Colors.black
         : nightColor(context, Colors.white, colors.onSurface);
     return Material(

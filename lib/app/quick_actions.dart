@@ -7,7 +7,16 @@ enum QuickAction {
   fixedScale,
   zoom,
   focusAssist,
-  nightUi;
+  nightUi,
+  highlight,
+  shutter;
+
+  static const defaultPrimaryAction = QuickAction.palette;
+
+  static QuickAction parsePrimary(Object? value) => values.firstWhere(
+    (action) => action.name == value,
+    orElse: () => defaultPrimaryAction,
+  );
 
   static const defaults = <QuickAction>[
     palette,

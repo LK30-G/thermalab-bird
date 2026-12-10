@@ -327,6 +327,7 @@ void main() {
     expect(controller.orientationMode, ScreenOrientationMode.auto);
     expect(controller.appLanguage, AppLanguage.system);
     expect(controller.quickActions, QuickAction.defaults);
+    expect(controller.primaryToolbarAction, QuickAction.palette);
     expect(requests, isEmpty);
     expect(controller.plateauHe, isTrue);
     expect(controller.effectiveUiTurns, 0);
@@ -794,11 +795,8 @@ void main() {
     }
     expect(tester.widget<IconButton>(reset).color, const Color(0xFFEF9A9A));
     expect(
-      find.descendant(
-        of: image,
-        matching: find.byWidgetPredicate(
-          (w) => w is ColoredBox && w.color == const Color(0xFFEF9A9A),
-        ),
+      find.byWidgetPredicate(
+        (w) => w is ColoredBox && w.color == const Color(0xFFEF9A9A),
       ),
       findsOneWidget,
     );
@@ -869,17 +867,6 @@ void main() {
       } finally {
         rendered.dispose();
       }
-    }
-
-    const barSize = Size(120, 28);
-    for (final (turns, expected) in [
-      (0, const Rect.fromLTWH(20, 86, 120, 28)),
-      (1, const Rect.fromLTWH(6, 6, 28, 120)),
-      (2, const Rect.fromLTWH(20, 6, 120, 28)),
-      (3, const Rect.fromLTWH(126, 6, 28, 120)),
-    ]) {
-      final bounds = turns.isOdd ? const Size(160, 132) : size;
-      expect(focusBarPlacement(bounds, scene(turns), barSize), expected);
     }
 
     final original = await pixels(scene(0));
@@ -1039,6 +1026,335 @@ void main() {
     }
   });
 
+  for (final size in const [Size(320, 640), Size(320, 740), Size(412, 915)]) {
+    for (final locale in const [Locale('en'), Locale('zh')]) {
+      testWidgets(
+        'margin layout fits ${size.width}×${size.height} ${locale.languageCode}',
+        (tester) async {
+          tester.view.devicePixelRatio = 1;
+          tester.view.physicalSize = size;
+          addTearDown(tester.view.resetPhysicalSize);
+          addTearDown(tester.view.resetDevicePixelRatio);
+          SharedPreferences.setMockInitialValues({'shadingHintShown': true});
+          final c = _StreamingController();
+          final csv = CsvLogger(c);
+          final camera = _InactiveVisibleCamera();
+          final capture = _LiveCaptureService(c, csv, camera);
+          final overlay = OverlayEngine(c, camera);
+          addTearDown(() {
+            overlay.dispose();
+            capture.dispose();
+            csv.dispose();
+            camera.dispose();
+            c.dispose();
+          });
+          await c.setQuickActions(QuickAction.values);
+          c.setZoomFactor(2);
+          c.busy = true;
+          c.status = 'Shutter correction…';
+          c.nightUi = locale.languageCode == 'zh';
+          await tester.pumpWidget(
+            MaterialApp(
+              locale: locale,
+              supportedLocales: const [Locale('en'), Locale('zh')],
+              // ignore: deprecated_member_use
+              localizationsDelegates: GlobalMaterialLocalizations.delegates,
+              theme: birdTheme(nightUi: c.nightUi),
+              home: ViewerPage(
+                controller: c,
+                capture: capture,
+                overlay: overlay,
+              ),
+            ),
+          );
+          await tester.pumpAndSettle();
+          final strings = AppStrings.forLocale(locale);
+          final image = find.byKey(const ValueKey('thermal-image'));
+          final quick = find.byKey(const ValueKey('quick-actions'));
+          final edit = find.byTooltip(strings.text('Arrange display'));
+          final reset = find.byTooltip(strings.text('Reset focus peak'));
+          final progress = find.byWidgetPredicate(
+            (w) =>
+                w is LinearProgressIndicator &&
+                w.semanticsLabel == strings.text('Focus assist'),
+          );
+          final primary = find.byKey(const ValueKey('primary-toolbar-action'));
+          final upright = tester.getRect(image);
+          for (final turns in [0, 1, 2, 3]) {
+            c.deviceUiTurns = turns;
+            c.setFocusAssistEnabled(false);
+            await tester.pumpAndSettle();
+            final scene = tester.getRect(image);
+            expect(scene.size, upright.size);
+            expect(scene.width, size.width);
+            expect(scene.height, closeTo(size.width * .75, .001));
+            expect(
+              scene.top,
+              closeTo(
+                turns == 2 ? size.height - upright.bottom : upright.top,
+                .001,
+              ),
+            );
+            expect(reset, findsNothing);
+
+            c.setFocusAssistEnabled(true);
+            c.focusRatio = .85;
+            c.focusPeak = 2;
+            await tester.pumpAndSettle();
+            expect(tester.getRect(image), scene);
+            final topItems = [
+              edit,
+              reset,
+              progress,
+              find.text('2x').first,
+              find.text(strings.text('LIVE')),
+              find.text(strings.text('Shutter…')),
+            ];
+            final rects = topItems.map(tester.getRect).toList();
+            for (var i = 0; i < rects.length; i++) {
+              final rect = rects[i];
+              expect(rect.overlaps(scene), isFalse);
+              expect(
+                Offset.zero & size,
+                (Offset.zero & size).expandToInclude(rect),
+              );
+              for (final other in rects.skip(i + 1)) {
+                expect(rect.overlaps(other), isFalse);
+              }
+            }
+            final quickRect = tester.getRect(quick);
+            expect(quickRect.height, 60);
+            expect(quickRect.overlaps(scene), isFalse);
+            expect(tester.getRect(primary).overlaps(scene), isFalse);
+            if (turns == 2) {
+              expect(quickRect.bottom, lessThanOrEqualTo(scene.top));
+              expect(tester.getRect(edit).top, greaterThan(scene.bottom));
+            } else {
+              expect(quickRect.top, greaterThanOrEqualTo(scene.bottom));
+            }
+            if (turns.isOdd) {
+              final bounds = tester.getRect(progress);
+              final resetX = tester.getCenter(reset).dx;
+              expect(
+                turns == 1 ? resetX < bounds.left : resetX > bounds.right,
+                isTrue,
+              );
+              expect(
+                Directionality.of(tester.element(progress)),
+                turns == 1 ? TextDirection.ltr : TextDirection.rtl,
+              );
+              final tick = find
+                  .ancestor(of: progress, matching: find.byType(Stack))
+                  .first;
+              final marker = find.descendant(
+                of: tick,
+                matching: find.byType(PositionedDirectional),
+              );
+              final fraction =
+                  (tester.getCenter(marker).dx - bounds.left) / bounds.width;
+              expect(fraction, closeTo(turns == 1 ? .85 : .15, .001));
+              await tester.tap(reset);
+              await tester.pump(const Duration(milliseconds: 60));
+              await tester.tap(reset);
+              await tester.pumpAndSettle();
+              expect(c.focusPeak, 0);
+              expect(c.focusRatio, 0);
+              expect(capture.pureView, isFalse);
+            }
+            expect(tester.takeException(), isNull);
+          }
+
+          final last = find.byKey(const ValueKey(QuickAction.shutter));
+          expect(last.hitTestable(), findsNothing);
+          await tester.drag(quick, const Offset(-650, 0));
+          await tester.pumpAndSettle();
+          expect(last.hitTestable(), findsOneWidget);
+          final shutterInk = find.descendant(
+            of: last,
+            matching: find.byType(InkWell),
+          );
+          expect(tester.widget<InkWell>(shutterInk).onTap, isNull);
+          c.busy = false;
+          c.setStreamState(connected: true);
+          await tester.pumpAndSettle();
+          await tester.tap(last);
+          expect(c.shutterCalls, 1);
+          final highlight = find.byKey(const ValueKey(QuickAction.highlight));
+          await tester.runAsync(() => c.setHighlightSpan(.25));
+          await tester.pumpAndSettle();
+          await tester.tap(highlight);
+          await tester.pumpAndSettle();
+          expect(c.highlightSpan, 0);
+          await tester.tap(highlight);
+          await tester.pumpAndSettle();
+          expect(c.highlightSpan, .25);
+
+          await tester.tap(image);
+          await tester.pump(const Duration(milliseconds: 60));
+          await tester.tap(image);
+          await tester.pumpAndSettle();
+          expect(capture.pureView, isTrue);
+          for (final control in [
+            edit,
+            reset,
+            progress,
+            quick,
+            primary,
+            find.text(strings.text('LIVE')),
+          ]) {
+            expect(control, findsNothing);
+          }
+          expect(tester.takeException(), isNull);
+          await tester.pumpWidget(const SizedBox.shrink());
+        },
+      );
+    }
+  }
+
+  testWidgets(
+    'toolbar choice follows settings and emergency shutter respects readiness',
+    (tester) async {
+      final messenger = tester.binding.defaultBinaryMessenger;
+      messenger.setMockMethodCallHandler(
+        SystemChannels.platform,
+        (_) async => null,
+      );
+      addTearDown(
+        () => messenger.setMockMethodCallHandler(SystemChannels.platform, null),
+      );
+      SharedPreferences.setMockInitialValues({'shadingHintShown': true});
+      final c = _StreamingController();
+      final csv = CsvLogger(c);
+      final camera = _InactiveVisibleCamera();
+      final capture = CaptureService(c, csv, camera);
+      final overlay = OverlayEngine(c, camera);
+      addTearDown(() {
+        overlay.dispose();
+        capture.dispose();
+        csv.dispose();
+        camera.dispose();
+        c.dispose();
+      });
+      await tester.pumpWidget(
+        MaterialApp(
+          home: ViewerPage(controller: c, capture: capture, overlay: overlay),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      final primary = find.byKey(const ValueKey('primary-toolbar-action'));
+      final primaryInk = find.descendant(
+        of: primary,
+        matching: find.byType(InkWell),
+      );
+      final primarySurface = find
+          .descendant(of: primary, matching: find.byType(Material))
+          .first;
+      final nextPalette = Palette
+          .all[(Palette.all.indexOf(c.palette) + 1) % Palette.all.length];
+      expect(
+        find.descendant(of: primary, matching: find.byType(PaletteSwatch)),
+        findsOneWidget,
+      );
+      await tester.tap(primary);
+      await tester.pumpAndSettle();
+      expect(c.palette, nextPalette);
+      expect(
+        find.descendant(of: primary, matching: find.text(nextPalette.name)),
+        findsOneWidget,
+      );
+
+      Future<void> choose(String name) async {
+        await tester.tap(find.text('Settings'));
+        await tester.pumpAndSettle();
+        expect(find.text('DISPLAY'), findsOneWidget);
+        final title = find.text('Toolbar shortcut button');
+        expect(title, findsOneWidget);
+        await tester.ensureVisible(title);
+        final dropdown = find.descendant(
+          of: find.widgetWithText(ListTile, 'Toolbar shortcut button'),
+          matching: find.byWidgetPredicate(
+            (w) => w is DropdownButton<QuickAction>,
+          ),
+        );
+        expect(dropdown, findsOneWidget);
+        await tester.tap(dropdown);
+        await tester.pumpAndSettle();
+        await tester.tap(find.text(name).last);
+        await tester.pumpAndSettle();
+        await tester.pageBack();
+        await tester.pumpAndSettle();
+      }
+
+      await choose('Highlight');
+      expect(c.primaryToolbarAction, QuickAction.highlight);
+      expect(
+        find.descendant(of: primary, matching: find.text('Highlight')),
+        findsOneWidget,
+      );
+      await tester.tap(primary);
+      await tester.pumpAndSettle();
+      expect(
+        find.descendant(of: primary, matching: find.text('Hi 20%')),
+        findsOneWidget,
+      );
+      expect(
+        tester.widget<Material>(primarySurface).color,
+        const Color(0xFFD4A84B),
+      );
+      await tester.tap(primary);
+      await tester.pumpAndSettle();
+      expect(c.highlightSpan, 0);
+
+      await choose('Shutter');
+      expect(c.primaryToolbarAction, QuickAction.shutter);
+      expect(
+        find.descendant(of: primary, matching: find.text('Shutter')),
+        findsOneWidget,
+      );
+      await tester.tap(primary);
+      expect(c.shutterCalls, 1);
+      final prefs = await SharedPreferences.getInstance();
+      expect(prefs.getString('primaryToolbarAction'), 'shutter');
+      final restored = ProbeController(camera: _TestUvcCamera());
+      addTearDown(restored.dispose);
+      await tester.runAsync(restored.loadPreferences);
+      expect(restored.primaryToolbarAction, QuickAction.shutter);
+
+      await tester.tap(find.byTooltip('Arrange display'));
+      await tester.pumpAndSettle();
+      final panel = find.byType(EditPanel);
+      final emergency = find.descendant(
+        of: panel,
+        matching: find.text('Shutter'),
+      );
+      final emergencyInk = find
+          .ancestor(of: emergency, matching: find.byType(InkWell))
+          .first;
+      await tester.ensureVisible(emergency);
+      await tester.tap(emergency);
+      expect(c.shutterCalls, 2);
+
+      for (final (busy, connected, calibrating, family) in [
+        (true, true, false, CameraFamily.xtherm),
+        (false, false, false, CameraFamily.xtherm),
+        (false, true, true, CameraFamily.xtherm),
+        (false, true, false, CameraFamily.tiny1c),
+      ]) {
+        c.busy = busy;
+        c.family = family;
+        c.setStreamState(connected: connected, calibrating: calibrating);
+        await tester.pump(const Duration(milliseconds: 200));
+        expect(tester.widget<InkWell>(primaryInk).onTap, isNull);
+        expect(tester.widget<InkWell>(emergencyInk).onTap, isNull);
+        await tester.tap(emergency);
+        expect(c.shutterCalls, 2);
+      }
+      expect(tester.takeException(), isNull);
+      await tester.pumpWidget(const SizedBox.shrink());
+    },
+  );
+
   for (final (Size size, bool landscape, Locale locale) in const [
     (Size(320, 640), false, Locale('en')),
     (Size(320, 740), true, Locale('zh')),
@@ -1124,119 +1440,6 @@ void main() {
             w is IconButton &&
             w.tooltip == (zh ? '重置对焦峰值' : 'Reset focus peak'),
       );
-      final progress = find.byWidgetPredicate(
-        (w) =>
-            w is LinearProgressIndicator &&
-            w.semanticsLabel == (zh ? '对焦辅助' : 'Focus assist'),
-      );
-      for (final turns in [0, 1, 2, 3]) {
-        controller.deviceUiTurns = turns;
-        controller.setStreamState(connected: true);
-        await tester.pumpAndSettle();
-        final sceneRect = tester.getRect(image);
-        final before = tester.getSize(painter);
-        controller.setFocusAssistEnabled(true);
-        await tester.pumpAndSettle();
-        expect(tester.getSize(painter), before);
-        expect(tester.getRect(image), sceneRect);
-        expect(sceneRect.size, rect.size);
-        final shortcuts = tester.getRect(quickBar);
-        final focusMaterial = find.ancestor(
-          of: reset,
-          matching: find.byWidgetPredicate(
-            (w) => w is Material && w.color == Colors.black54,
-          ),
-        );
-        final absoluteBar = tester.getRect(focusMaterial);
-        final bar = absoluteBar.shift(-sceneRect.topLeft);
-        expect(sceneRect.intersect(absoluteBar), absoluteBar);
-        expect(absoluteBar.overlaps(shortcuts), isFalse);
-        expect(reset.hitTestable(), findsOneWidget);
-        if (turns == 3) {
-          controller.focusRatio = 1;
-          controller.focusPeak = 2;
-          await tester.tap(reset);
-          await tester.pumpAndSettle(const Duration(milliseconds: 350));
-          expect(controller.focusRatio, 0);
-          expect(controller.focusPeak, 0);
-          expect(capture.pureView, isFalse);
-        }
-        expect(bar.overlaps(clockRect(rect.size, data())), isFalse);
-        expect(bar.overlaps(scaleRect(rect.size, data())), isFalse);
-        final progressSize = tester.getSize(progress);
-        expect(progressSize.width, closeTo(84, .001));
-        expect(progressSize.height, closeTo(7, .001));
-        final resetSize = tester.getSize(reset);
-        expect(resetSize.width, closeTo(28, .001));
-        expect(resetSize.height, closeTo(28, .001));
-        for (final widget in [reset, progress]) {
-          final bounds = tester.getRect(widget);
-          final paddedBar = absoluteBar.inflate(.001);
-          expect(paddedBar.intersect(bounds), bounds);
-        }
-        expect(tester.takeException(), isNull);
-        controller.setFocusAssistEnabled(false);
-        await tester.pumpAndSettle();
-        expect(reset, findsNothing);
-        expect(tester.getSize(painter), before);
-      }
-
-      controller.setZoomFactor(2);
-      controller.busy = true;
-      controller.status = 'Shutter correction…';
-      for (final turns in [1, 2, 3]) {
-        controller.deviceUiTurns = turns;
-        controller.setStreamState(connected: true);
-        await tester.pumpAndSettle();
-        final shortcuts = tester.getRect(quickBar);
-        final sceneRect = tester.getRect(image);
-        if (turns == 2) {
-          final gear = find.byTooltip(zh ? '编辑画面布局' : 'Arrange display');
-          final gearRect = tester.getRect(gear);
-          expect(gearRect.top, greaterThan(sceneRect.bottom));
-          expect(gearRect.left, lessThan(8));
-          final release = find.byWidgetPredicate(
-            (w) =>
-                w is Semantics &&
-                w.properties.label == (zh ? '拍照' : 'Take photo'),
-          );
-          expect(tester.getRect(release).bottom, lessThan(sceneRect.top));
-          expect(shortcuts.top, lessThan(sceneRect.top));
-        } else {
-          expect(shortcuts.height, greaterThan(220));
-        }
-        final clock = clockRect(
-          sceneRect.size,
-          data(),
-        ).shift(sceneRect.topLeft);
-        expect(
-          shortcuts.overlaps(clock),
-          isFalse,
-          reason: '$turns: $shortcuts vs $clock',
-        );
-        final scale = scaleRect(
-          sceneRect.size,
-          data(),
-        ).shift(sceneRect.topLeft);
-        expect(
-          shortcuts.overlaps(scale),
-          isFalse,
-          reason: '$turns: $shortcuts vs $scale',
-        );
-        final badge = find.text(zh ? '快门校准中…' : 'Shutter…');
-        expect(shortcuts.overlaps(tester.getRect(badge)), isFalse);
-        final zoomBadge = find.text('2x');
-        expect(
-          find.ancestor(of: zoomBadge, matching: find.byType(Wrap)),
-          findsOneWidget,
-        );
-        expect(shortcuts.overlaps(tester.getRect(zoomBadge)), isFalse);
-        final visibleShortcuts = QuickAction.defaults.where(
-          (action) =>
-              find.byKey(ValueKey(action)).hitTestable().evaluate().isNotEmpty,
-        );
-        expect(visibleShortcuts.length, greaterThanOrEqualTo(3));
-      }
       controller.setZoomFactor(1);
       controller.setFocusAssistEnabled(true);
       controller.busy = false;
@@ -1257,9 +1460,9 @@ void main() {
       await tester.tap(find.byTooltip(zh ? '编辑画面布局' : 'Arrange display'));
       await tester.pumpAndSettle();
       expect(find.byType(EditPanel), findsOneWidget);
-      expect(reset, findsNothing);
+      expect(reset.hitTestable(), findsNothing);
       expect(tester.getRect(image), rect);
-      expect(quickBar, findsNothing);
+      expect(quickBar.hitTestable(), findsNothing);
       expect(tester.takeException(), isNull);
 
       final highlightLabel = zh ? '高亮带' : 'Highlight';
@@ -1305,7 +1508,7 @@ void main() {
       expect(data().palette, same(controller.palette));
 
       final gesture = await tester.startGesture(
-        rect.center + const Offset(20, -10),
+        rect.center + Offset(20, landscape ? 12 : -10),
       );
       await gesture.moveBy(const Offset(-30, 24));
       await tester.pumpAndSettle();
@@ -1501,7 +1704,7 @@ void main() {
       expect(controller.measurePoints, hasLength(1));
       expect(find.byIcon(Icons.delete_outline), findsOneWidget);
       expect(reset, findsNothing);
-      expect(quickBar, findsNothing);
+      expect(quickBar, findsOneWidget);
       await pointDrag.moveBy(const Offset(0, 20));
       await pointDrag.up();
       await tester.pumpAndSettle();

@@ -155,6 +155,7 @@ class ProbeController extends ChangeNotifier {
 
   ScreenOrientationMode orientationMode = ScreenOrientationMode.auto;
   List<QuickAction> quickActions = QuickAction.defaults;
+  QuickAction primaryToolbarAction = QuickAction.defaultPrimaryAction;
   AppLanguage appLanguage = AppLanguage.system;
 
   static const _orientation = EventChannel('t2s_thermal/orientation');
@@ -243,6 +244,13 @@ class ProbeController extends ChangeNotifier {
     notifyListeners();
     final SharedPreferences prefs = await SharedPreferences.getInstance();
     await prefs.setStringList('quickActions', keys);
+  }
+
+  Future<void> setPrimaryToolbarAction(QuickAction value) async {
+    primaryToolbarAction = value;
+    notifyListeners();
+    final SharedPreferences prefs = await SharedPreferences.getInstance();
+    await prefs.setString('primaryToolbarAction', value.name);
   }
 
   Future<void> setAppLanguage(AppLanguage value) async {
@@ -559,6 +567,7 @@ class ProbeController extends ChangeNotifier {
     final SharedPreferences prefs = await SharedPreferences.getInstance();
     orientationMode = ScreenOrientationMode.parse(prefs.get('orientationMode'));
     appLanguage = AppLanguage.parse(prefs.get('appLanguage'));
+    primaryToolbarAction = QuickAction.parsePrimary(prefs.get('primaryToolbarAction'));
     final Object? savedQuickActions = prefs.get('quickActions');
     quickActions = QuickAction.decode(
       savedQuickActions is List
