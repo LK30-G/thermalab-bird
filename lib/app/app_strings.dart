@@ -188,6 +188,8 @@ class AppStrings {
     'Mirror': '镜像',
     'Enhance': '图像增强',
     'Anti-sky': '冷天空压制',
+    'Highlight': '高亮带',
+    'Highlight {0}%': '高亮带 {0}%',
     'Sharpness {0}%': '锐化 {0}%',
     'Detail {0}%': '细节 {0}%',
     'Label outline': '标签描边',

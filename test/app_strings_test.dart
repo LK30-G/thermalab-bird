@@ -67,6 +67,13 @@ void main() {
     expect(chinese.localizeStatus('New status'), 'New status');
   });
 
+  test('highlight toggle and percentage labels translate', () {
+    expect(english.text('Highlight'), 'Highlight');
+    expect(chinese.text('Highlight'), '高亮带');
+    expect(english.text('Highlight {0}%', [35]), 'Highlight 35%');
+    expect(chinese.text('Highlight {0}%', [35]), '高亮带 35%');
+  });
+
   test('diagnostics and crosshair labels translate', () {
     expect(english.text('Save locally'), 'Save locally');
     expect(chinese.text('Save locally'), '保存到本地');

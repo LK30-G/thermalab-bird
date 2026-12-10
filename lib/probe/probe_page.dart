@@ -285,8 +285,8 @@ class _ProbePageState extends State<ProbePage> {
               gradient: LinearGradient(
                 colors: <Color>[
                   for (int i = 0; i < 256; i += 32)
-                    Color(_abgrToArgb(c.palette.rgba[i])),
-                  Color(_abgrToArgb(c.palette.rgba[255])),
+                    Color(_abgrToArgb(c.activePalette.rgba[i])),
+                  Color(_abgrToArgb(c.activePalette.rgba[255])),
                 ],
               ),
             ),

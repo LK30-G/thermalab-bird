@@ -699,7 +699,7 @@ class _ViewerPageState extends State<ViewerPage> with WidgetsBindingObserver {
                   icon: icon,
                   label: label,
                   swatch: action == QuickAction.palette
-                      ? PaletteSwatch(c.palette)
+                      ? PaletteSwatch(c.activePalette)
                       : null,
                   active: active,
                   activeColor: _accent,

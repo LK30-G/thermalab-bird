@@ -262,7 +262,29 @@ class ProbeController extends ChangeNotifier {
     shutterSource: ShutterSource.fpa,
   );
   DisplaySource displaySource = DisplaySource.temperature;
-  Palette palette = Palette.iron;
+  Palette _palette = Palette.iron;
+  Palette get palette => _palette;
+
+  double _highlightSpan = 0.0;
+  double get highlightSpan => _highlightSpan;
+  double _lastHighlightSpan = 0.20;
+  final Map<(String, int), Palette> _highlightPalettes = {};
+  int _lutLoadGen = 0;
+  bool _disposed = false;
+
+  Palette get activePalette {
+    if (highlightSpan <= 0) return palette;
+    final key = (palette.name, (highlightSpan * 100).round());
+    return _highlightPalettes.putIfAbsent(
+      key,
+      () => palette.withHighlight(key.$2 / 100.0),
+    );
+  }
+
+  static double _normalizeHighlightSpan(double value) =>
+      !value.isFinite || value <= 0
+      ? 0.0
+      : (value.clamp(0.05, 0.40) * 100).round() / 100.0;
 
   /// Clockwise quarter turns applied to the displayed image.
   int quarterTurns = 1;
@@ -570,23 +592,29 @@ class ProbeController extends ChangeNotifier {
     ddeStrength = enhance.ddeStrength;
     plateauHe = enhance.plateauHe;
     final String? paletteName = prefs.getString('palette');
-    palette = Palette.all.firstWhere(
+    _palette = Palette.all.firstWhere(
       (Palette p) => p.name == paletteName,
       orElse: () => Palette.iron,
     );
-    unawaited(_initEnhancer());
+    _highlightSpan = _normalizeHighlightSpan(
+      prefs.getDouble('highlightSpan') ?? 0.0,
+    );
+    if (highlightSpan > 0) _lastHighlightSpan = highlightSpan;
+    final Future<void> lutReady = _syncActivePaletteLut();
+    unawaited(_initEnhancer(lutReady));
     notifyListeners();
   }
 
-  Future<void> _initEnhancer() async {
+  Future<void> _initEnhancer(Future<void> lutReady) async {
     if (_enhancerInitStarted) return;
     _enhancerInitStarted = true;
     try {
       final ui.FragmentProgram program = await ui.FragmentProgram.fromAsset(
         enhanceShaderAsset,
       );
+      await lutReady;
+      if (_disposed) return;
       enhanceProgram = program;
-      paletteLutImage = await palette.loadLutImage();
       log('Loaded GPU enhance shader');
       _reRenderCurrent();
       notifyListeners();
@@ -598,6 +626,7 @@ class ProbeController extends ChangeNotifier {
   /// Display settings shared with the web remote.
   Map<String, Object> viewSettings() => <String, Object>{
     'palette': palette.name,
+    'highlightSpan': highlightSpan,
     'quarterTurns': quarterTurns,
     'minSpan': minSpan,
     'fixedScale': fixedScale,
@@ -623,6 +652,10 @@ class ProbeController extends ChangeNotifier {
             .where((Palette p) => p.name == value)
             .firstOrNull;
         if (p != null) await setPalette(p);
+        return;
+      case 'highlightSpan':
+        final double? v = asDouble();
+        if (v != null) await setHighlightSpan(v);
         return;
       case 'quarterTurns':
         final int? v = asInt();
@@ -1340,15 +1373,17 @@ class ProbeController extends ChangeNotifier {
     notifyListeners();
   }
 
-  Future<void> setPalette(Palette p) async {
-    palette = p;
-    paletteLutImage = p.lutImage;
-    notifyListeners();
-    final SharedPreferences prefs = await SharedPreferences.getInstance();
-    await prefs.setString('palette', p.name);
+  Future<void> _syncActivePaletteLut() async {
+    final Palette target = activePalette;
+    final int gen = ++_lutLoadGen;
+    if (target.lutImage case final ui.Image ready) {
+      paletteLutImage = ready;
+      return;
+    }
+    // A pending paint may still hold the previous texture.
     try {
-      final ui.Image lut = await p.loadLutImage();
-      if (palette == p) {
+      final ui.Image lut = await target.loadLutImage();
+      if (gen == _lutLoadGen && activePalette == target) {
         paletteLutImage = lut;
         notifyListeners();
       }
@@ -1356,6 +1391,40 @@ class ProbeController extends ChangeNotifier {
       debugPrint('[probe] Palette LUT load failed: $e');
     }
   }
+
+  Future<void> setPalette(Palette p) async {
+    _palette = Palette.all.firstWhere(
+      (Palette base) => base.name == p.name,
+      orElse: () => palette,
+    );
+    final String name = palette.name;
+    final Future<void> lutReady = _syncActivePaletteLut();
+    _reRenderCurrent();
+    notifyListeners();
+    final SharedPreferences prefs = await SharedPreferences.getInstance();
+    await prefs.setString('palette', name);
+    await lutReady;
+  }
+
+  Future<void> setHighlightSpan(double value, {bool persist = true}) async {
+    final double span = _normalizeHighlightSpan(value);
+    Future<void>? lutReady;
+    if (highlightSpan != span) {
+      _highlightSpan = span;
+      if (span > 0) _lastHighlightSpan = span;
+      lutReady = _syncActivePaletteLut();
+      _reRenderCurrent();
+      notifyListeners();
+    }
+    if (persist) {
+      final SharedPreferences prefs = await SharedPreferences.getInstance();
+      await prefs.setDouble('highlightSpan', span);
+    }
+    await lutReady;
+  }
+
+  Future<void> toggleHighlight() =>
+      setHighlightSpan(highlightSpan > 0 ? 0.0 : _lastHighlightSpan);
 
   Future<void> rotate() async {
     quarterTurns = (quarterTurns + 1) % 4;
@@ -1874,7 +1943,8 @@ class ProbeController extends ChangeNotifier {
     Float32List? toneCurve,
   }) {
     if (_rendering) return;
-    final Uint32List colors = palette.rgba;
+    final Palette renderPalette = activePalette;
+    final Uint32List colors = renderPalette.rgba;
     final Uint32List pixels = Uint32List(w * h);
     final bool buildScalar = enhanceEnabled && enhanceProgram != null;
     final Uint32List? scalarPixels = buildScalar ? Uint32List(w * h) : null;
@@ -1962,12 +2032,18 @@ class ProbeController extends ChangeNotifier {
     void finishOne() {
       pending--;
       if (pending > 0) return;
+      _rendering = false;
+      if (_disposed || activePalette != renderPalette) {
+        nextRgba?.dispose();
+        nextScalar?.dispose();
+        if (!_disposed) _reRenderCurrent();
+        return;
+      }
       final bool firstImage = image == null;
       image?.dispose();
       image = nextRgba;
       scalarImage?.dispose();
       scalarImage = nextScalar;
-      _rendering = false;
       frameTick.value++;
       // Controls need the readiness transition. Frame consumers use frameTick.
       if (firstImage) notifyListeners();
@@ -2164,6 +2240,8 @@ class ProbeController extends ChangeNotifier {
 
   @override
   void dispose() {
+    _disposed = true;
+    _lutLoadGen++;
     if (_listeningForOrientation) unawaited(_cancelOrientation());
     frameTick.dispose();
     _pollTimer?.cancel();
