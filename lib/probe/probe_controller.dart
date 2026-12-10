@@ -1628,7 +1628,13 @@ class ProbeController extends ChangeNotifier {
     }
     processedCounts = counts;
     if (focusAssistEnabled) {
-      _focusMeter.update(counts, f.width, f.height, layout.crosshairPos);
+      _focusMeter.update(
+        counts,
+        f.width,
+        f.height,
+        layout.crosshairPos,
+        zoomFactor: zoomFactor,
+      );
     }
     final TemperatureTable alt = f.meta == null
         ? t

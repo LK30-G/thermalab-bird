@@ -26,6 +26,60 @@ import 'scene_builder.dart';
 import 'settings_page.dart';
 import 'app_strings.dart';
 
+const _focusBarSize = Size(120, 28);
+
+/// Places the focus bar along the viewer's bottom edge, or the opposite edge
+/// when the scene overlays leave no room there.
+Rect? focusBarPlacement(
+  Size sceneSize,
+  SceneData data,
+  Size barSize, {
+  Rect? shortcuts,
+}) {
+  const double inset = 6;
+  final bool sideways = data.uiTurns.isOdd;
+  final double along = sideways ? sceneSize.height : sceneSize.width;
+  final double across = sideways ? sceneSize.width : sceneSize.height;
+  final double last = along - inset - barSize.width;
+  final double far = across - inset - barSize.height;
+  if (last < inset || far < inset) return null;
+
+  final obstacles = [
+    if (data.layout.showScale) scaleRect(sceneSize, data),
+    if (data.layout.showClock) clockRect(sceneSize, data),
+    if (shortcuts != null) shortcuts,
+  ];
+  final offsets = [
+    (along - barSize.width) / 2,
+    inset,
+    last,
+    for (final rect in obstacles) ...[
+      (sideways ? rect.top : rect.left) - barSize.width,
+      sideways ? rect.bottom : rect.right,
+    ],
+  ];
+  final bool nearEdge = data.uiTurns == 1 || data.uiTurns == 2;
+  final edges = [
+    if (nearEdge) ...[inset, far] else ...[far, inset],
+    // On compact scenes, slide inwards if both outer edges are blocked.
+    for (final rect in obstacles) ...[
+      (sideways ? rect.left : rect.top) - barSize.height,
+      sideways ? rect.right : rect.bottom,
+    ],
+  ];
+  for (final edge in edges) {
+    if (edge < inset || edge > far) continue;
+    for (final offset in offsets) {
+      if (offset < inset || offset > last) continue;
+      final rect = sideways
+          ? Rect.fromLTWH(edge, offset, barSize.height, barSize.width)
+          : Rect.fromLTWH(offset, edge, barSize.width, barSize.height);
+      if (!obstacles.any(rect.overlaps)) return rect;
+    }
+  }
+  return null;
+}
+
 /// Main screen: the thermal image with its overlays, and four actions.
 class ViewerPage extends StatefulWidget {
   const ViewerPage({
@@ -52,7 +106,7 @@ class _ViewerPageState extends State<ViewerPage> with WidgetsBindingObserver {
   bool _secondaryPage = false;
   double _startZoom = 1;
   Rect _dragCrop = Rect.zero;
-  Offset _pointerStart = Offset.zero;
+  Offset? _pointerStart;
   final _scenePointers = <int>{};
 
   @override
@@ -93,6 +147,7 @@ class _ViewerPageState extends State<ViewerPage> with WidgetsBindingObserver {
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (!mounted) return;
     _foreground = state == AppLifecycleState.resumed;
     _setKeyCapture(_canCaptureVolumeKeys);
   }
@@ -307,7 +362,10 @@ class _ViewerPageState extends State<ViewerPage> with WidgetsBindingObserver {
         final bool sceneReady =
             c.streaming && c.image != null && !c.calibrationPending;
         final bool draggingLayout = _dragElement != null && sceneReady;
-        if (!sceneReady) _scenePointers.clear();
+        if (!sceneReady) {
+          _scenePointers.clear();
+          _pointerStart = null;
+        }
         if (!sceneReady && (_dragElement != null || _dragging != null)) {
           WidgetsBinding.instance.addPostFrameCallback((_) {
             if (!mounted) return;
@@ -320,10 +378,6 @@ class _ViewerPageState extends State<ViewerPage> with WidgetsBindingObserver {
             }
           });
         }
-        final Widget scene = ListenableBuilder(
-          listenable: c.frameTick,
-          builder: (context, _) => Center(child: _sceneArea()),
-        );
         final Widget controls = Visibility(
           visible: !_editing,
           maintainSize: true,
@@ -331,11 +385,15 @@ class _ViewerPageState extends State<ViewerPage> with WidgetsBindingObserver {
           maintainState: true,
           child: _toolbar(),
         );
-        final Widget viewportContent = LayoutBuilder(
+        final Widget viewport = LayoutBuilder(
           builder: (context, viewportBounds) => Stack(
             fit: StackFit.expand,
             children: [
-              scene,
+              ListenableBuilder(
+                listenable: c.frameTick,
+                builder: (context, _) =>
+                    Center(child: _sceneArea(viewportBounds.maxHeight)),
+              ),
               if (!_editing && !_pureView) ...[
                 Positioned(
                   top: 4,
@@ -369,25 +427,6 @@ class _ViewerPageState extends State<ViewerPage> with WidgetsBindingObserver {
             ],
           ),
         );
-        final Widget viewport = !_pureView && c.focusAssistEnabled && sceneReady
-            ? Flex(
-                direction: sideways ? Axis.horizontal : Axis.vertical,
-                textDirection: topOnRight
-                    ? TextDirection.rtl
-                    : TextDirection.ltr,
-                verticalDirection: uiTurns == 2
-                    ? VerticalDirection.up
-                    : VerticalDirection.down,
-                children: [
-                  Expanded(child: viewportContent),
-                  ListenableBuilder(
-                    listenable: c.frameTick,
-                    builder: (context, _) =>
-                        RotatedBox(quarterTurns: uiTurns, child: _focusBar()),
-                  ),
-                ],
-              )
-            : viewportContent;
         final Widget page = Scaffold(
           backgroundColor: Colors.black,
           body: SafeArea(
@@ -482,6 +521,11 @@ class _ViewerPageState extends State<ViewerPage> with WidgetsBindingObserver {
     spacing: 6,
     runSpacing: 4,
     children: [
+      if (c.zoomFactor != 1)
+        _Badge(
+          color: _night(Colors.black54, const Color(0xFF4A1010)),
+          text: _zoomLabel,
+        ),
       if (capture.streaming)
         _Badge(
           color: _night(
@@ -615,7 +659,7 @@ class _ViewerPageState extends State<ViewerPage> with WidgetsBindingObserver {
     );
   }
 
-  Widget _sceneArea() {
+  Widget _sceneArea(double viewportHeight) {
     if (_pureView &&
         (!c.streaming || c.image == null || c.calibrationPending)) {
       return GestureDetector(
@@ -714,13 +758,20 @@ class _ViewerPageState extends State<ViewerPage> with WidgetsBindingObserver {
             });
           }
 
+          void releasePointer(PointerEvent event) {
+            _scenePointers.remove(event.pointer);
+            _pointerStart = null;
+          }
+
           Widget trackPointerStart(Widget child) => Listener(
             onPointerDown: (event) {
-              if (_scenePointers.isEmpty) _pointerStart = event.localPosition;
+              _pointerStart = _scenePointers.isEmpty
+                  ? event.localPosition
+                  : null;
               _scenePointers.add(event.pointer);
             },
-            onPointerUp: (event) => _scenePointers.remove(event.pointer),
-            onPointerCancel: (event) => _scenePointers.remove(event.pointer),
+            onPointerUp: releasePointer,
+            onPointerCancel: releasePointer,
             child: child,
           );
 
@@ -729,8 +780,8 @@ class _ViewerPageState extends State<ViewerPage> with WidgetsBindingObserver {
               GestureDetector(
                 dragStartBehavior: DragStartBehavior.down,
                 onScaleStart: (d) {
-                  if (d.pointerCount != 1) return;
-                  final Offset at = _pointerStart;
+                  final Offset? at = _pointerStart;
+                  if (d.pointerCount != 1 || at == null) return;
                   _dragCrop = data.crop;
                   final Offset crosshair = crosshairOffset(size, data);
                   String? hit;
@@ -807,6 +858,36 @@ class _ViewerPageState extends State<ViewerPage> with WidgetsBindingObserver {
             );
           }
 
+          // The scene already rebuilds from frameTick, including this overlay.
+          Rect? focusBar;
+          if (!_pureView && _dragging == null && c.focusAssistEnabled) {
+            // On wide displays the horizontal shortcuts can reach into the
+            // bottom of the scene. Leave their row clear for the reset button.
+            final double shortcutHeight =
+                26 +
+                math.max(
+                  18.0,
+                  MediaQuery.textScalerOf(context).scale(13) * 1.5,
+                );
+            final double intrusion =
+                shortcutHeight - (viewportHeight - size.height) / 2;
+            focusBar = focusBarPlacement(
+              size,
+              data,
+              _focusBarSize,
+              shortcuts:
+                  !data.uiTurns.isOdd &&
+                      c.quickActions.isNotEmpty &&
+                      intrusion > 0
+                  ? Rect.fromLTRB(
+                      0,
+                      size.height - intrusion,
+                      size.width,
+                      size.height,
+                    )
+                  : null,
+            );
+          }
           return trackPointerStart(
             GestureDetector(
               behavior: HitTestBehavior.opaque,
@@ -836,12 +917,15 @@ class _ViewerPageState extends State<ViewerPage> with WidgetsBindingObserver {
               onLongPressEnd: (_) => endDrag(),
               onScaleStart: (d) {
                 _startZoom = c.zoomFactor;
-                if (d.pointerCount != 1 || _pureView) return;
-                final MeasurePoint? p = pointNear(_pointerStart);
+                if (d.pointerCount >= 2) _pointerStart = null;
+                final Offset? start = _pointerStart;
+                if (d.pointerCount != 1 || _pureView || start == null) return;
+                final MeasurePoint? p = pointNear(start);
                 if (p != null) setState(() => _dragging = p);
               },
               onScaleUpdate: (d) {
                 if (d.pointerCount >= 2) {
+                  _pointerStart = null;
                   c.setZoomFactor(_startZoom * d.scale);
                 } else if (d.pointerCount == 1) {
                   moveTo(d.localFocalPoint);
@@ -850,6 +934,7 @@ class _ViewerPageState extends State<ViewerPage> with WidgetsBindingObserver {
               onScaleEnd: (d) {
                 if (d.pointerCount == 0) {
                   _scenePointers.clear();
+                  _pointerStart = null;
                   if (_dragging != null) endDrag();
                 } else if (_dragging != null) {
                   // A second finger ended the one-finger point drag.
@@ -864,20 +949,12 @@ class _ViewerPageState extends State<ViewerPage> with WidgetsBindingObserver {
                   Positioned.fill(
                     child: CustomPaint(painter: ScenePainter(data)),
                   ),
-                  if (!_pureView && c.zoomFactor != 1)
-                    Positioned(
-                      top: data.uiTurns == 2 ? null : 6,
-                      bottom: data.uiTurns == 2 ? 6 : null,
-                      right: data.uiTurns >= 2 ? null : 6,
-                      left: data.uiTurns >= 2 ? 6 : null,
-                      child: IgnorePointer(
-                        child: RotatedBox(
-                          quarterTurns: data.uiTurns,
-                          child: _Badge(
-                            color: Colors.black54,
-                            text: _zoomLabel,
-                          ),
-                        ),
+                  if (focusBar != null)
+                    Positioned.fromRect(
+                      rect: focusBar,
+                      child: RotatedBox(
+                        quarterTurns: data.uiTurns,
+                        child: _focusBar(),
                       ),
                     ),
                   if (!_pureView)
@@ -931,8 +1008,10 @@ class _ViewerPageState extends State<ViewerPage> with WidgetsBindingObserver {
   Widget _focusBar() {
     final double ratio = c.focusRatio;
     final Color color = ratio >= .85
-        ? Colors.lightGreenAccent
-        : (ratio >= .70 ? Colors.amber : Colors.deepOrangeAccent);
+        ? _night(Colors.lightGreenAccent, const Color(0xFFEF5350))
+        : ratio >= .70
+        ? _night(Colors.amber, const Color(0xFFB71C1C))
+        : _night(Colors.deepOrangeAccent, const Color(0xFF7F1D1D));
     return Material(
       color: Colors.black54,
       borderRadius: BorderRadius.circular(6),
@@ -941,8 +1020,8 @@ class _ViewerPageState extends State<ViewerPage> with WidgetsBindingObserver {
         children: [
           const SizedBox(width: 8),
           SizedBox(
-            width: 100,
-            height: 8,
+            width: 84,
+            height: 7,
             child: Stack(
               fit: StackFit.expand,
               children: [
@@ -951,16 +1030,18 @@ class _ViewerPageState extends State<ViewerPage> with WidgetsBindingObserver {
                   color: color,
                   backgroundColor: _night(
                     Colors.white24,
-                    const Color(0xFF7F1D1D),
+                    const Color(0xFF4A1010),
                   ),
                   semanticsLabel: AppStrings.of(context).text('Focus assist'),
                 ),
-                const Positioned(
-                  left: 85,
+                Positioned(
+                  left: 84 * .85,
                   width: 1,
                   top: 0,
                   bottom: 0,
-                  child: ColoredBox(color: Colors.white),
+                  child: ColoredBox(
+                    color: _night(Colors.white, const Color(0xFFEF9A9A)),
+                  ),
                 ),
               ],
             ),
@@ -969,7 +1050,13 @@ class _ViewerPageState extends State<ViewerPage> with WidgetsBindingObserver {
             tooltip: AppStrings.of(context).text('Reset focus peak'),
             onPressed: c.resetFocusPeak,
             iconSize: 16,
-            visualDensity: VisualDensity.compact,
+            padding: EdgeInsets.zero,
+            constraints: const BoxConstraints.tightFor(width: 28, height: 28),
+            visualDensity: VisualDensity.standard,
+            style: const ButtonStyle(
+              tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+            ),
+            color: _night(Colors.white, const Color(0xFFEF9A9A)),
             icon: const Icon(Icons.restart_alt),
           ),
         ],

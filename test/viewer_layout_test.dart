@@ -166,6 +166,15 @@ class _StreamingController extends ProbeController {
   @override
   bool calibrationPending = false;
 
+  @override
+  double focusRatio = 0;
+
+  @override
+  void resetFocusPeak() {
+    focusRatio = 0;
+    super.resetFocusPeak();
+  }
+
   int shutterCalls = 0;
 
   @override
@@ -536,9 +545,35 @@ void main() {
     );
     expect(c.measurePoints.single.x, 96);
     expect(c.measurePoints.single.y, 96);
+    // Start a pinch over the existing point, then move the remaining finger.
+    final mark = Offset(rect.left + rect.width * .25, rect.center.dy);
+    final grab = await tester.startGesture(mark, pointer: 3);
+    final pinch = await tester.startGesture(
+      mark + const Offset(50, 0),
+      pointer: 4,
+    );
+    await pinch.moveBy(const Offset(35, 0));
+    await pinch.up();
+    await grab.moveBy(const Offset(0, 45));
+    await grab.up();
+    await tester.pumpAndSettle();
+    expect((c.measurePoints.single.x, c.measurePoints.single.y), (96, 96));
+
+    c.setZoomFactor(2);
     c.setFocusAssistEnabled(true);
     await tester.pumpAndSettle();
-    expect(find.byTooltip('Reset focus peak'), findsOneWidget);
+    final reset = find.byWidgetPredicate(
+      (w) => w is IconButton && w.tooltip == 'Reset focus peak',
+    );
+    expect(reset, findsOneWidget);
+    expect(reset.hitTestable(), findsOneWidget);
+    c.focusRatio = 1;
+    await tester.tap(reset);
+    await tester.pumpAndSettle(const Duration(milliseconds: 350));
+    expect(c.focusRatio, 0);
+    expect(capture.pureView, isFalse);
+    final zoomBadge = find.text('2x');
+    expect(zoomBadge, findsOneWidget);
     final layout = c.layout;
 
     Future<void> doubleTapImage() async {
@@ -553,7 +588,8 @@ void main() {
     expect(image, findsOneWidget);
     expect(quickBar, findsNothing);
     expect(find.byTooltip('Arrange display'), findsNothing);
-    expect(find.byTooltip('Reset focus peak'), findsNothing);
+    expect(reset, findsNothing);
+    expect(zoomBadge, findsNothing);
     expect(find.text('PHOTO'), findsNothing);
     expect(c.layout, same(layout));
     await doubleTapImage();
@@ -606,6 +642,51 @@ void main() {
     expect(toggles.last, isTrue);
     expect(Theme.of(tester.element(image)).colorScheme.surface, Colors.black);
 
+    c.setZoomFactor(2);
+    await tester.pumpAndSettle();
+    final progress = find.byWidgetPredicate(
+      (w) => w is LinearProgressIndicator && w.semanticsLabel == 'Focus assist',
+    );
+    for (final (ratio, color) in const [
+      (.69, Color(0xFF7F1D1D)),
+      (.70, Color(0xFFB71C1C)),
+      (.85, Color(0xFFEF5350)),
+    ]) {
+      c.focusRatio = ratio;
+      c.frameTick.value++;
+      await tester.pump();
+      final bar = tester.widget<LinearProgressIndicator>(progress);
+      expect(bar.value, ratio);
+      expect(bar.color, color);
+      expect(bar.backgroundColor, const Color(0xFF4A1010));
+    }
+    expect(tester.widget<IconButton>(reset).color, const Color(0xFFEF9A9A));
+    expect(
+      find.descendant(
+        of: image,
+        matching: find.byWidgetPredicate(
+          (w) => w is ColoredBox && w.color == const Color(0xFFEF9A9A),
+        ),
+      ),
+      findsOneWidget,
+    );
+    expect(
+      tester.widget<Text>(zoomBadge).style?.color,
+      const Color(0xFFD32F2F),
+    );
+    expect(
+      find.ancestor(
+        of: zoomBadge,
+        matching: find.byWidgetPredicate(
+          (w) =>
+              w is Container &&
+              w.decoration is BoxDecoration &&
+              (w.decoration as BoxDecoration).color == const Color(0xFF4A1010),
+        ),
+      ),
+      findsOneWidget,
+    );
+
     tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
     await tester.pump();
     expect(toggles.last, isFalse);
@@ -656,6 +737,17 @@ void main() {
       } finally {
         rendered.dispose();
       }
+    }
+
+    const barSize = Size(120, 28);
+    for (final (turns, expected) in [
+      (0, const Rect.fromLTWH(20, 86, 120, 28)),
+      (1, const Rect.fromLTWH(6, 6, 28, 120)),
+      (2, const Rect.fromLTWH(20, 6, 120, 28)),
+      (3, const Rect.fromLTWH(126, 6, 28, 120)),
+    ]) {
+      final bounds = turns.isOdd ? const Size(160, 132) : size;
+      expect(focusBarPlacement(bounds, scene(turns), barSize), expected);
     }
 
     final original = await pixels(scene(0));
@@ -843,6 +935,56 @@ void main() {
             .map((w) => w.turns),
         everyElement(landscape ? 0 : -.25),
       );
+      final reset = find.byWidgetPredicate(
+        (w) =>
+            w is IconButton &&
+            w.tooltip == (zh ? '重置对焦峰值' : 'Reset focus peak'),
+      );
+      final progress = find.byWidgetPredicate(
+        (w) =>
+            w is LinearProgressIndicator &&
+            w.semanticsLabel == (zh ? '对焦辅助' : 'Focus assist'),
+      );
+      for (final turns in [0, 1, 2, 3]) {
+        controller.deviceUiTurns = turns;
+        controller.setStreamState(connected: true);
+        await tester.pumpAndSettle();
+        final before = tester.getSize(painter);
+        controller.setFocusAssistEnabled(true);
+        await tester.pumpAndSettle();
+        expect(tester.getSize(painter), before);
+        expect(tester.getRect(image), rect);
+        final placement = focusBarPlacement(
+          rect.size,
+          data(),
+          const Size(120, 28),
+        );
+        expect(
+          placement,
+          isNotNull,
+          reason:
+              '$turns: $rect ${scaleRect(rect.size, data())} ${clockRect(rect.size, data())}',
+        );
+        final bar = placement!;
+        final absoluteBar = bar.shift(rect.topLeft);
+        expect(rect.intersect(absoluteBar), absoluteBar);
+        expect(bar.overlaps(clockRect(rect.size, data())), isFalse);
+        expect(bar.overlaps(scaleRect(rect.size, data())), isFalse);
+        expect(tester.getSize(progress), const Size(84, 7));
+        expect(tester.getSize(reset), const Size(28, 28));
+        for (final widget in [reset, progress]) {
+          final bounds = tester.getRect(widget);
+          final paddedBar = absoluteBar.inflate(.001);
+          expect(paddedBar.intersect(bounds), bounds);
+        }
+        expect(tester.takeException(), isNull);
+        controller.setFocusAssistEnabled(false);
+        await tester.pumpAndSettle();
+        expect(reset, findsNothing);
+        expect(tester.getSize(painter), before);
+      }
+
+      controller.setZoomFactor(2);
       controller.busy = true;
       controller.status = 'Shutter correction…';
       for (final turns in [1, 3]) {
@@ -859,12 +1001,20 @@ void main() {
         );
         final badge = find.text(zh ? '快门校准中…' : 'Shutter…');
         expect(shortcuts.overlaps(tester.getRect(badge)), isFalse);
+        final zoomBadge = find.text('2x');
+        expect(
+          find.ancestor(of: zoomBadge, matching: find.byType(Wrap)),
+          findsOneWidget,
+        );
+        expect(shortcuts.overlaps(tester.getRect(zoomBadge)), isFalse);
         final visibleShortcuts = QuickAction.defaults.where(
           (action) =>
               find.byKey(ValueKey(action)).hitTestable().evaluate().isNotEmpty,
         );
         expect(visibleShortcuts.length, greaterThanOrEqualTo(3));
       }
+      controller.setZoomFactor(1);
+      controller.setFocusAssistEnabled(true);
       controller.busy = false;
       controller.deviceUiTurns = initialTurns;
       controller.setStreamState(connected: true);
@@ -883,6 +1033,7 @@ void main() {
       await tester.tap(find.byTooltip(zh ? '编辑画面布局' : 'Arrange display'));
       await tester.pumpAndSettle();
       expect(find.byType(EditPanel), findsOneWidget);
+      expect(reset, findsNothing);
       expect(tester.getRect(image), rect);
       expect(quickBar, findsNothing);
       expect(tester.takeException(), isNull);
@@ -993,6 +1144,7 @@ void main() {
       await tester.pump();
       expect(controller.measurePoints, hasLength(1));
       expect(find.byIcon(Icons.delete_outline), findsOneWidget);
+      expect(reset, findsNothing);
       expect(quickBar, findsNothing);
       await pointDrag.moveBy(const Offset(0, 20));
       await pointDrag.up();
