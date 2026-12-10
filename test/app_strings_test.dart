@@ -91,6 +91,60 @@ void main() {
     },
   );
 
+  test('P8 settings labels, summaries and guidance are bilingual', () {
+    const translations = {
+      'Viewing & controls': '取景与操控',
+      'Image & temperature': '画面与测温',
+      'Hardware & sharing': '硬件与记录',
+      'General': '通用',
+      'Device & calibration': '设备与校准',
+      'Recording & sharing': '记录与分享',
+      'Camera status': '热像仪状态',
+      'Shutter & lens shading': '快门与镜头阴影',
+      'No camera connected': '未连接热像仪',
+      'Plug in the camera or open Device & calibration for diagnostics':
+          '插入热像仪，或点此查看校准与诊断',
+      'Plug in the camera to calibrate or run diagnostics': '请插入热像仪后进行校准或诊断',
+      '{0} selected': '已选 {0} 项',
+      'Reset defaults': '恢复默认',
+      'Temperature range': '温度范围',
+      'Paused while fixed temperature scale is active': '固定温标开启时暂不生效',
+      'Appearance & enhancement': '画面外观与画质增强',
+      'Adjust palette, highlight band, super-resolution, sharpening, DDE, anti-sky, label outline and layout via the top-right edit button on the main screen.':
+          '滤镜、高亮带、超分/锐化/DDE、冷天空压制、标签描边与画面布局，请在主界面右上角编辑按钮中实时调整。',
+      'Available after connecting the camera': '连接热像仪后可用',
+      'Measure lens shading first to enable': '尚未测量，请先完成一次镜头阴影测量',
+      'Wait for the current camera operation to finish': '请等待当前热像仪操作完成',
+      'Auto shutter {0} · Shading {1}': '自动快门{0} · 镜头阴影{1}',
+      'CSV {0} · Live {1}': 'CSV {0} · 直播{1}',
+      'calibrated': '已校准',
+      'not set': '未测量',
+      'recording': '记录中',
+      'paused': '已暂停',
+      'on ({0})': '开启（{0} 人）',
+      'Focus bar with peak reset in the margin': '在黑边栏显示合焦条与峰值重置',
+      'Advanced diagnostics': '高级诊断',
+      'Temperature log (CSV)': '测温日志（CSV）',
+      'Local browser live stream': '浏览器局域网直播',
+    };
+    for (final entry in translations.entries) {
+      expect(english.text(entry.key), entry.key);
+      expect(chinese.text(entry.key), entry.value);
+    }
+    expect(english.text('{0} selected', [4]), '4 selected');
+    expect(
+      chinese.text('Auto shutter {0} · Shading {1}', ['开启', '未测量']),
+      '自动快门开启 · 镜头阴影未测量',
+    );
+    expect(
+      chinese.text('CSV {0} · Live {1}', [
+        '记录中',
+        chinese.text('on ({0})', [2]),
+      ]),
+      'CSV 记录中 · 直播开启（2 人）',
+    );
+  });
+
   test('all nine connection phases translate and retain the device name', () {
     const Map<String, String> statuses = {
       'Not connected': '未连接',

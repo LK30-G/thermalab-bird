@@ -1,18 +1,20 @@
+// Settings use the same SDK Material widgets as the viewer.
+// ignore: deprecated_member_use
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:share_plus/share_plus.dart';
 
 import '../capture/capture_service.dart';
-import '../probe/probe_controller.dart';
-import '../probe/probe_page.dart';
 import '../overlay/overlay_engine.dart';
 import '../overlay/overlay_feature.dart';
 import '../overlay/visible_camera.dart';
-import '../render/thermal_enhance.dart';
+import '../probe/probe_controller.dart';
+import '../probe/probe_page.dart';
 import '../t2s/t2s_frame.dart' show CameraFamily;
+import 'app_strings.dart';
+import 'night_ui.dart';
 import 'overlay_calibration_page.dart';
 import 'quick_actions.dart';
-import 'app_strings.dart';
 
 class SettingsPage extends StatelessWidget {
   const SettingsPage({
@@ -28,568 +30,884 @@ class SettingsPage extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final ProbeController c = controller;
+    final c = controller;
     return ListenableBuilder(
-      listenable: Listenable.merge(<Listenable>[
-        c,
-        capture,
-        capture.csv,
-        overlay.camera,
-      ]),
-      builder: (BuildContext context, _) => Scaffold(
-        appBar: AppBar(title: Text(AppStrings.of(context).text('Settings'))),
-        body: ListView(
-          children: <Widget>[
-            if (c.streaming)
-              ListTile(
-                leading: const Icon(Icons.videocam_outlined),
-                title: Text(c.cameraName),
-                subtitle: Text(
-                  c.family == CameraFamily.tiny1c
-                      ? AppStrings.of(
-                          context,
-                        ).text('Tiny1-C protocol: the camera calibrates itself')
-                      : AppStrings.of(context).text(
-                          'Xtherm protocol, hardware revision {0}',
-                          [c.settings.revision.name.toUpperCase()],
-                        ),
-                ),
-              ),
-            _Section(AppStrings.of(context).text('Display')),
-            SwitchListTile(
-              title: Text(AppStrings.of(context).text('Volume key shortcuts')),
-              subtitle: Text(
-                AppStrings.of(
-                  context,
-                ).text('Volume up: zoom / Volume down: shutter correction'),
-              ),
-              value: c.volumeKeysEnabled,
-              onChanged: (value) => c.applySetting('volumeKeysEnabled', value),
-            ),
-            SwitchListTile(
-              title: Text(AppStrings.of(context).text('Night vision UI')),
-              value: c.nightUi,
-              onChanged: (value) => c.applySetting('nightUi', value),
-            ),
-            ListTile(
-              title: Text(AppStrings.of(context).text('Language')),
-              trailing: DropdownButton<AppLanguage>(
-                value: c.appLanguage,
-                items: [
-                  for (final value in AppLanguage.values)
-                    DropdownMenuItem(
-                      value: value,
-                      child: Text(AppStrings.of(context).languageName(value)),
-                    ),
-                ],
-                onChanged: (value) {
-                  if (value != null) c.setAppLanguage(value);
-                },
-              ),
-            ),
-            ListTile(
-              title: Text(AppStrings.of(context).text('Screen orientation')),
-              trailing: DropdownButton<ScreenOrientationMode>(
-                value: c.orientationMode,
-                items: [
-                  for (final value in ScreenOrientationMode.values)
-                    DropdownMenuItem(
-                      value: value,
-                      child: Text(
-                        AppStrings.of(context).orientationName(value.name),
-                      ),
-                    ),
-                ],
-                onChanged: (value) {
-                  if (value != null) {
-                    c.setOrientationMode(value, secondaryPage: true);
-                  }
-                },
-              ),
-            ),
-            ListTile(
-              title: Text(
-                AppStrings.of(context).text('Toolbar shortcut button'),
-              ),
-              trailing: DropdownButton<QuickAction>(
-                value: c.primaryToolbarAction,
-                items: [
-                  for (final action in QuickAction.values)
-                    DropdownMenuItem(
-                      value: action,
-                      child: Text(
-                        AppStrings.of(context).quickActionName(action),
-                      ),
-                    ),
-                ],
-                onChanged: (action) {
-                  if (action != null) c.setPrimaryToolbarAction(action);
-                },
-              ),
-            ),
-            ExpansionTile(
-              title: Text(AppStrings.of(context).text('Viewer shortcuts')),
+      listenable: Listenable.merge([c, capture, capture.csv]),
+      builder: (context, _) {
+        final l = AppStrings.of(context);
+        void openDevice() =>
+            _openSettings(context, _DeviceCalibrationPage(c, overlay));
+        final range =
+            '${c.fixedMin.toStringAsFixed(0)} … '
+            '${c.fixedMax.toStringAsFixed(0)} °C';
+        final csvStatus = l.text(switch ((
+          capture.csv.enabled,
+          capture.csv.recording,
+        )) {
+          (false, _) => 'off',
+          (true, true) => 'recording',
+          (true, false) => 'paused',
+        });
+        String recordingSummary(String live) =>
+            l.text('CSV {0} · Live {1}', [csvStatus, live]);
+        final minSpan = c.minSpan.toStringAsFixed(0);
+        return _SettingsScaffold(
+          title: l.text('Settings'),
+          children: [
+            _SettingsGroup(children: [_CameraStatus(c, onTap: openDevice)]),
+            _SettingsGroup(
+              title: l.text('Viewing & controls'),
+              icon: Icons.tune,
               children: [
-                for (final QuickAction action in QuickAction.values)
-                  CheckboxListTile(
-                    title: Text(AppStrings.of(context).quickActionName(action)),
-                    value: c.quickActions.contains(action),
-                    onChanged: (checked) => c.setQuickActions([
-                      ...c.quickActions.where((value) => value != action),
-                      if (checked == true) action,
-                    ]),
+                _ChoiceRow<ScreenOrientationMode>(
+                  title: l.text('Screen orientation'),
+                  value: c.orientationMode,
+                  options: ScreenOrientationMode.values,
+                  label: (value) => l.orientationName(value.name),
+                  onChanged: (value) =>
+                      c.setOrientationMode(value, secondaryPage: true),
+                ),
+                SwitchListTile(
+                  title: Text(l.text('Night vision UI')),
+                  value: c.nightUi,
+                  onChanged: (v) => c.applySetting('nightUi', v),
+                ),
+                SwitchListTile(
+                  title: Text(l.text('Focus assist')),
+                  subtitle: Text(
+                    l.text('Focus bar with peak reset in the margin'),
                   ),
-                Padding(
-                  padding: const EdgeInsets.all(12),
-                  child: Text(
-                    AppStrings.of(context).text(
-                      'Shown in the margin bar next to the shutter; scrolls when full.',
+                  value: c.focusAssistEnabled,
+                  onChanged: c.setFocusAssistEnabled,
+                ),
+                SwitchListTile(
+                  title: Text(l.text('Volume key shortcuts')),
+                  subtitle: Text(
+                    l.text('Volume up: zoom / Volume down: shutter correction'),
+                  ),
+                  value: c.volumeKeysEnabled,
+                  onChanged: (v) => c.applySetting('volumeKeysEnabled', v),
+                ),
+                _ChoiceRow<QuickAction>(
+                  title: l.text('Toolbar shortcut button'),
+                  value: c.primaryToolbarAction,
+                  options: QuickAction.values,
+                  label: l.quickActionName,
+                  onChanged: c.setPrimaryToolbarAction,
+                ),
+                ListTile(
+                  title: Text(l.text('Viewer shortcuts')),
+                  subtitle: Text(
+                    l.text('{0} selected', [c.quickActions.length]),
+                  ),
+                  trailing: const Icon(Icons.chevron_right),
+                  onTap: () => _openSettings(context, _ViewerShortcutsPage(c)),
+                ),
+              ],
+            ),
+            _SettingsGroup(
+              title: l.text('Image & temperature'),
+              icon: Icons.thermostat,
+              children: [
+                SwitchListTile(
+                  title: Text(l.text('Fixed temperature scale')),
+                  subtitle: Text(
+                    c.fixedScale
+                        ? range
+                        : l.text('Off: the scale follows the scene'),
+                  ),
+                  value: c.fixedScale,
+                  onChanged: (v) => c.applySetting('fixedScale', v),
+                ),
+                if (c.fixedScale)
+                  _SliderBlock(
+                    title: l.text('Temperature range'),
+                    value: range,
+                    slider: RangeSlider(
+                      values: RangeValues(
+                        c.fixedMin.clamp(-20, 200).toDouble(),
+                        c.fixedMax.clamp(-20, 200).toDouble(),
+                      ),
+                      min: -20,
+                      max: 200,
+                      divisions: 220,
+                      labels: RangeLabels(
+                        '${c.fixedMin.toStringAsFixed(0)} °C',
+                        '${c.fixedMax.toStringAsFixed(0)} °C',
+                      ),
+                      onChanged: (v) {
+                        if (v.end - v.start < 1) return;
+                        c.applySetting('fixedMin', v.start.roundToDouble());
+                        c.applySetting('fixedMax', v.end.roundToDouble());
+                      },
+                    ),
+                  ),
+                _SliderBlock(
+                  title: l.text('Minimum colour span'),
+                  value: '$minSpan °C',
+                  enabled: !c.fixedScale,
+                  subtitle: c.fixedScale
+                      ? l.text('Paused while fixed temperature scale is active')
+                      : l.text(
+                          'The scale never gets narrower than {0} °C, so evenly warm scenes stay calm instead of showing sensor noise.',
+                          [minSpan],
+                        ),
+                  slider: Slider(
+                    value: c.minSpan.clamp(0, 20).toDouble(),
+                    max: 20,
+                    divisions: 20,
+                    label: '$minSpan °C',
+                    onChanged: c.fixedScale ? null : c.setMinSpan,
+                  ),
+                ),
+                ListTile(
+                  leading: const Icon(Icons.edit_note),
+                  title: Text(l.text('Appearance & enhancement')),
+                  subtitle: Text(
+                    l.text(
+                      'Adjust palette, highlight band, super-resolution, sharpening, DDE, anti-sky, label outline and layout via the top-right edit button on the main screen.',
                     ),
                   ),
                 ),
               ],
             ),
-            ListTile(
-              leading: Icon(Icons.edit_note),
-              title: Text(
-                AppStrings.of(
-                  context,
-                ).text('Palette, rotation, mirroring, labels, layout'),
-              ),
-              subtitle: Text(
-                AppStrings.of(context).text(
-                  'Tap the edit button at the top right of the main screen: all changes show live in the image.',
+            _SettingsGroup(
+              title: l.text('Hardware & sharing'),
+              icon: Icons.devices_other,
+              children: [
+                ListTile(
+                  title: Text(l.text('Device & calibration')),
+                  subtitle: Text(
+                    l.text('Auto shutter {0} · Shading {1}', [
+                      l.text(c.autoShutter ? 'on' : 'off'),
+                      l.text(c.flatField != null ? 'calibrated' : 'not set'),
+                    ]),
+                  ),
+                  trailing: const Icon(Icons.chevron_right),
+                  onTap: openDevice,
                 ),
+                ListTile(
+                  title: Text(l.text('Recording & sharing')),
+                  subtitle: capture.streaming
+                      ? _ViewerCount(
+                          capture: capture,
+                          builder: (count) => Text(
+                            recordingSummary(l.text('on ({0})', [count])),
+                          ),
+                        )
+                      : Text(recordingSummary(l.text('off'))),
+                  trailing: const Icon(Icons.chevron_right),
+                  onTap: () =>
+                      _openSettings(context, _RecordingSharingPage(capture)),
+                ),
+              ],
+            ),
+            _SettingsGroup(
+              title: l.text('General'),
+              icon: Icons.settings_outlined,
+              children: [
+                _ChoiceRow<AppLanguage>(
+                  title: l.text('Language'),
+                  value: c.appLanguage,
+                  options: AppLanguage.values,
+                  label: l.languageName,
+                  onChanged: c.setAppLanguage,
+                ),
+                AboutListTile(
+                  applicationName: 'thermaLab Bird',
+                  applicationVersion: '1.9.0',
+                  applicationLegalese: 'GNU General Public License v3.0',
+                  child: Text(l.text('About')),
+                ),
+              ],
+            ),
+          ],
+        );
+      },
+    );
+  }
+}
+
+void _openSettings(BuildContext context, Widget page) {
+  Navigator.of(context).push(MaterialPageRoute<void>(builder: (_) => page));
+}
+
+class _ViewerShortcutsPage extends StatelessWidget {
+  const _ViewerShortcutsPage(this.c);
+
+  final ProbeController c;
+
+  @override
+  Widget build(BuildContext context) => ListenableBuilder(
+    listenable: c,
+    builder: (context, _) {
+      final l = AppStrings.of(context);
+      return _SettingsScaffold(
+        title: l.text('Viewer shortcuts'),
+        actions: [
+          TextButton(
+            onPressed: () => c.setQuickActions(QuickAction.defaults),
+            child: Text(l.text('Reset defaults')),
+          ),
+        ],
+        children: [
+          Padding(
+            padding: const EdgeInsets.fromLTRB(6, 4, 6, 14),
+            child: Text(
+              l.text(
+                'Shown in the margin bar next to the shutter; scrolls when full.',
               ),
             ),
-            SwitchListTile(
-              title: Text(
-                AppStrings.of(context).text('Fixed temperature scale'),
+          ),
+          _SettingsGroup(
+            children: [
+              for (final action in QuickAction.values)
+                CheckboxListTile(
+                  secondary: Icon(switch (action) {
+                    QuickAction.palette => Icons.palette_outlined,
+                    QuickAction.enhanceMode => Icons.auto_awesome,
+                    QuickAction.plateauHe => Icons.cloud_outlined,
+                    QuickAction.crosshair => Icons.my_location,
+                    QuickAction.orientation => Icons.screen_rotation,
+                    QuickAction.fixedScale => Icons.lock_outline,
+                    QuickAction.zoom => Icons.zoom_in,
+                    QuickAction.focusAssist => Icons.center_focus_strong,
+                    QuickAction.nightUi => Icons.dark_mode_outlined,
+                    QuickAction.highlight => Icons.thermostat,
+                    QuickAction.shutter => Icons.camera_alt_outlined,
+                  }),
+                  title: Text(l.quickActionName(action)),
+                  value: c.quickActions.contains(action),
+                  onChanged: (checked) => c.setQuickActions([
+                    ...c.quickActions.where((value) => value != action),
+                    if (checked == true) action,
+                  ]),
+                ),
+            ],
+          ),
+        ],
+      );
+    },
+  );
+}
+
+class _CameraStatus extends StatelessWidget {
+  const _CameraStatus(this.c, {this.onTap});
+
+  final ProbeController c;
+  final VoidCallback? onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final l = AppStrings.of(context);
+    final scheme = Theme.of(context).colorScheme;
+    final color = c.streaming ? scheme.primary : scheme.onSurfaceVariant;
+    return ListTile(
+      leading: CircleAvatar(
+        radius: 20,
+        backgroundColor: color.withValues(alpha: .12),
+        foregroundColor: color,
+        child: Icon(
+          c.streaming ? Icons.videocam_outlined : Icons.videocam_off_outlined,
+        ),
+      ),
+      title: Text(c.streaming ? c.cameraName : l.text('No camera connected')),
+      subtitle: Text(
+        c.streaming
+            ? c.family == CameraFamily.tiny1c
+                  ? l.text('Tiny1-C protocol: the camera calibrates itself')
+                  : l.text('Xtherm protocol, hardware revision {0}', [
+                      c.settings.revision.name.toUpperCase(),
+                    ])
+            : onTap == null
+            ? l.text('Plug in the camera to calibrate or run diagnostics')
+            : l.text(
+                'Plug in the camera or open Device & calibration for diagnostics',
               ),
-              subtitle: Text(
-                c.fixedScale
-                    ? '${c.fixedMin.toStringAsFixed(0)} … '
-                          '${c.fixedMax.toStringAsFixed(0)} °C'
-                    : AppStrings.of(
-                        context,
-                      ).text('Off: the scale follows the scene'),
+      ),
+      trailing: onTap == null ? null : const Icon(Icons.chevron_right),
+      onTap: onTap,
+    );
+  }
+}
+
+class _DeviceCalibrationPage extends StatelessWidget {
+  const _DeviceCalibrationPage(this.c, this.overlay);
+
+  final ProbeController c;
+  final OverlayEngine overlay;
+
+  @override
+  Widget build(BuildContext context) => ListenableBuilder(
+    listenable: Listenable.merge([c, overlay.camera]),
+    builder: (context, _) {
+      final l = AppStrings.of(context);
+      final camera = overlay.camera;
+      final canMeasure = c.streaming && !c.busy;
+      return _SettingsScaffold(
+        title: l.text('Device & calibration'),
+        children: [
+          _SettingsGroup(
+            title: l.text('Camera status'),
+            icon: Icons.videocam_outlined,
+            children: [_CameraStatus(c)],
+          ),
+          _SettingsGroup(
+            title: l.text('Shutter & lens shading'),
+            icon: Icons.camera_outlined,
+            children: [
+              SwitchListTile(
+                title: Text(l.text('Automatic shutter')),
+                subtitle: Text(
+                  l.text('Re-calibrates on its own as the camera warms up.'),
+                ),
+                value: c.autoShutter,
+                onChanged: c.setAutoShutter,
               ),
-              value: c.fixedScale,
-              onChanged: (bool v) => c.applySetting('fixedScale', v),
+              SwitchListTile(
+                title: Text(l.text('Lens shading correction')),
+                subtitle: Text(
+                  l.text(
+                    c.flatField == null
+                        ? 'Measure lens shading first to enable'
+                        : 'Evens out warmer edges and a cooler centre',
+                  ),
+                ),
+                value: c.flatFieldEnabled && c.flatField != null,
+                onChanged: c.flatField == null
+                    ? null
+                    : (v) => c.applySetting('flatField', v),
+              ),
+              ListTile(
+                enabled: canMeasure,
+                title: Text(l.text('Measure lens shading')),
+                subtitle: Text(
+                  l.text(
+                    !c.streaming
+                        ? 'Available after connecting the camera'
+                        : c.busy
+                        ? 'Wait for the current camera operation to finish'
+                        : 'Point the camera at an evenly warm surface first',
+                  ),
+                ),
+                trailing: const Icon(Icons.blur_circular),
+                onTap: canMeasure ? () => measureLensShading(context, c) : null,
+              ),
+              if (c.flatField != null)
+                ListTile(
+                  title: Text(l.text('Remove lens shading correction')),
+                  leading: const Icon(Icons.restart_alt),
+                  onTap: c.resetFlatField,
+                ),
+            ],
+          ),
+          if (kCameraOverlayEnabled)
+            _SettingsGroup(
+              title: l.text('Camera overlay'),
+              icon: Icons.layers_outlined,
+              children: [
+                ListTile(
+                  title: Text(l.text('Calibrate overlay')),
+                  subtitle: Text(
+                    camera.calibrated == null
+                        ? l.text('Not calibrated yet')
+                        : l.text('Calibrated (match {0} %)', [
+                            (camera.calibrated!.score * 100).round(),
+                          ]),
+                  ),
+                  trailing: const Icon(Icons.chevron_right),
+                  onTap: () => _openSettings(
+                    context,
+                    OverlayCalibrationPage(controller: c, overlay: overlay),
+                  ),
+                ),
+                _SegmentedBlock<OverlayMode>(
+                  title: l.text('Overlay style'),
+                  options: {
+                    OverlayMode.edges: l.text('Edges'),
+                    OverlayMode.blend: l.text('Blend'),
+                  },
+                  value: camera.mode,
+                  onChanged: camera.setMode,
+                ),
+                _SliderBlock(
+                  title: l.text(
+                    camera.mode == OverlayMode.edges
+                        ? 'Edge strength'
+                        : 'Camera share',
+                  ),
+                  value: '${(camera.strength * 100).round()}%',
+                  slider: Slider(
+                    value: camera.strength,
+                    onChanged: camera.setStrength,
+                  ),
+                ),
+                SwitchListTile(
+                  title: Text(l.text('Follow distance (parallax)')),
+                  subtitle: Text(
+                    l.text(
+                      'Keeps re-aligning while you move, since the two cameras are about 10 cm apart.',
+                    ),
+                  ),
+                  value: camera.liveAlign,
+                  onChanged: camera.setLiveAlign,
+                ),
+                if (camera.calibrated != null)
+                  ListTile(
+                    title: Text(l.text('Reset overlay calibration')),
+                    leading: const Icon(Icons.restart_alt),
+                    onTap: camera.resetCalibration,
+                  ),
+              ],
             ),
-            if (c.fixedScale)
-              RangeSlider(
-                values: RangeValues(
-                  c.fixedMin.clamp(-20, 200).toDouble(),
-                  c.fixedMax.clamp(-20, 200).toDouble(),
+          _SettingsGroup(
+            title: l.text('Advanced diagnostics'),
+            icon: Icons.monitor_heart_outlined,
+            children: [
+              ListTile(
+                title: Text(l.text('Diagnostics')),
+                subtitle: Text(
+                  l.text(
+                    'Raw data, model options, manual calibration, log export',
+                  ),
                 ),
-                min: -20,
-                max: 200,
-                divisions: 220,
-                labels: RangeLabels(
-                  '${c.fixedMin.toStringAsFixed(0)} °C',
-                  '${c.fixedMax.toStringAsFixed(0)} °C',
-                ),
-                onChanged: (RangeValues v) {
-                  if (v.end - v.start < 1) return;
-                  c.applySetting('fixedMin', v.start.roundToDouble());
-                  c.applySetting('fixedMax', v.end.roundToDouble());
+                trailing: const Icon(Icons.chevron_right),
+                onTap: () async {
+                  await c.applySecondaryPageOrientation();
+                  if (!context.mounted) return;
+                  _openSettings(context, ProbePage(controller: c));
                 },
               ),
-            ListTile(
-              enabled: !c.fixedScale,
-              title: Text(AppStrings.of(context).text('Minimum colour span')),
-              subtitle: Text(
-                AppStrings.of(context).text(
-                  'The scale never gets narrower than {0} °C, so evenly warm scenes stay calm instead of showing sensor noise.',
-                  [c.minSpan.toStringAsFixed(0)],
+            ],
+          ),
+        ],
+      );
+    },
+  );
+}
+
+class _RecordingSharingPage extends StatelessWidget {
+  const _RecordingSharingPage(this.capture);
+
+  final CaptureService capture;
+
+  @override
+  Widget build(BuildContext context) => ListenableBuilder(
+    listenable: Listenable.merge([capture, capture.csv]),
+    builder: (context, _) {
+      final l = AppStrings.of(context);
+      final csv = capture.csv;
+      final url = capture.streamUrl;
+      return _SettingsScaffold(
+        title: l.text('Recording & sharing'),
+        children: [
+          _SettingsGroup(
+            title: l.text('Temperature log (CSV)'),
+            icon: Icons.description_outlined,
+            children: [
+              SwitchListTile(
+                title: Text(l.text('CSV logging')),
+                subtitle: Text(
+                  l.text(
+                    'Adds a CSV record/pause button. Logs hottest, coldest, centre and measurement points over time.',
+                  ),
                 ),
+                value: csv.enabled,
+                onChanged: csv.setEnabled,
               ),
-            ),
-            Slider(
-              value: c.minSpan.clamp(0, 20).toDouble(),
-              min: 0,
-              max: 20,
-              divisions: 20,
-              label: '${c.minSpan.toStringAsFixed(0)} °C',
-              onChanged: c.fixedScale ? null : c.setMinSpan,
-            ),
-            ListTile(
-              title: Text(
-                AppStrings.of(context).text('Super-resolution & detail mode'),
+              if (csv.enabled)
+                _SegmentedBlock<double>(
+                  title: l.text('Log interval'),
+                  options: {0.5: '0.5 s', 1: '1 s', 5: '5 s', 10: '10 s'},
+                  value: csv.interval,
+                  customValue: '${csv.interval} s',
+                  onChanged: csv.setInterval,
+                ),
+            ],
+          ),
+          _SettingsGroup(
+            title: l.text('Local browser live stream'),
+            icon: Icons.live_tv_outlined,
+            children: [
+              SwitchListTile(
+                title: Text(l.text('Stream to browsers')),
+                subtitle: Text(
+                  l.text(
+                    'Anyone in the same Wi-Fi can open the address. No password.',
+                  ),
+                ),
+                value: capture.streaming,
+                onChanged: (on) async {
+                  final error = await capture.setStreaming(on);
+                  if (error != null && context.mounted) {
+                    ScaffoldMessenger.of(context).showSnackBar(
+                      SnackBar(
+                        content: Text(
+                          AppStrings.of(context).localizeResult(error),
+                        ),
+                      ),
+                    );
+                  }
+                },
               ),
-              subtitle: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: <Widget>[
-                  Text(switch (c.enhanceMode) {
-                    EnhanceMode.off => AppStrings.of(
-                      context,
-                    ).text('Off: native bilinear scaling'),
-                    EnhanceMode.v1 => AppStrings.of(
-                      context,
-                    ).text('V1: scalar Clamped Catmull-Rom + RCAS sharpening'),
-                    EnhanceMode.v2 => AppStrings.of(context).text(
-                      'V2 (recommended): SGSR edge-directed upscale + guided DDE + RCAS',
+              if (capture.streaming) ...[
+                SwitchListTile(
+                  title: Text(l.text('Allow remote control')),
+                  subtitle: Text(
+                    l.text(
+                      'Viewers can set measurement points, trigger the shutter, take photos, record videos and change display settings. Files are saved on this phone.',
                     ),
-                  }),
-                  const SizedBox(height: 8),
-                  SegmentedButton<EnhanceMode>(
-                    showSelectedIcon: false,
-                    segments: <ButtonSegment<EnhanceMode>>[
-                      ButtonSegment<EnhanceMode>(
-                        value: EnhanceMode.off,
-                        label: Text(AppStrings.of(context).text('Off')),
+                  ),
+                  value: capture.remoteControl,
+                  onChanged: capture.setRemoteControl,
+                ),
+                _SegmentedBlock<int>(
+                  title: l.text('Stream frame rate'),
+                  options: const {5: '5', 10: '10', 15: '15', 25: '25 fps'},
+                  value: capture.streamFps,
+                  customValue: '${capture.streamFps} fps',
+                  onChanged: capture.setStreamFps,
+                ),
+                ListTile(
+                  title: SelectableText(
+                    url ?? l.text('No Wi-Fi address found'),
+                    style: const TextStyle(fontFamily: 'monospace'),
+                  ),
+                  subtitle: _ViewerCount(
+                    capture: capture,
+                    builder: (count) =>
+                        Text(l.text('{0} viewer(s) connected', [count])),
+                  ),
+                  trailing: url == null
+                      ? null
+                      : Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            IconButton(
+                              tooltip: l.text('Copy'),
+                              icon: const Icon(Icons.copy),
+                              onPressed: () =>
+                                  Clipboard.setData(ClipboardData(text: url)),
+                            ),
+                            IconButton(
+                              tooltip: l.text('Share'),
+                              icon: const Icon(Icons.share),
+                              onPressed: () => SharePlus.instance.share(
+                                ShareParams(
+                                  uri: Uri.parse(url),
+                                  subject: l.text('Thermal camera live view'),
+                                ),
+                              ),
+                            ),
+                          ],
+                        ),
+                ),
+              ],
+            ],
+          ),
+        ],
+      );
+    },
+  );
+}
+
+class _ViewerCount extends StatefulWidget {
+  const _ViewerCount({required this.capture, required this.builder});
+
+  final CaptureService capture;
+  final Widget Function(int count) builder;
+
+  @override
+  State<_ViewerCount> createState() => _ViewerCountState();
+}
+
+class _ViewerCountState extends State<_ViewerCount> {
+  // The live server exposes a count but does not notify on viewer changes.
+  final _ticks = Stream<void>.periodic(const Duration(seconds: 1), (_) {});
+
+  @override
+  Widget build(BuildContext context) {
+    return StreamBuilder<void>(
+      stream: _ticks,
+      builder: (context, _) =>
+          widget.builder(widget.capture.liveServer.viewerCount),
+    );
+  }
+}
+
+const _settingsWidth = 560.0;
+
+class _SettingsScaffold extends StatelessWidget {
+  const _SettingsScaffold({
+    required this.title,
+    required this.children,
+    this.actions,
+  });
+
+  final String title;
+  final List<Widget> children;
+  final List<Widget>? actions;
+
+  @override
+  Widget build(BuildContext context) => Scaffold(
+    appBar: AppBar(
+      title: Text(title),
+      actions: actions,
+      scrolledUnderElevation: 0,
+    ),
+    body: SafeArea(
+      child: Align(
+        alignment: Alignment.topCenter,
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(maxWidth: _settingsWidth),
+          child: ListView(
+            padding: const EdgeInsets.fromLTRB(16, 12, 16, 28),
+            children: children,
+          ),
+        ),
+      ),
+    ),
+  );
+}
+
+class _SettingsGroup extends StatelessWidget {
+  const _SettingsGroup({this.title, this.icon, required this.children});
+
+  final String? title;
+  final IconData? icon;
+  final List<Widget> children;
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 14),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          if (title != null)
+            Padding(
+              padding: const EdgeInsets.fromLTRB(6, 16, 6, 8),
+              child: Row(
+                children: [
+                  Icon(icon, size: 18, color: scheme.primary),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: Text(
+                      title!,
+                      style: TextStyle(
+                        color: scheme.primary,
+                        fontSize: 14,
+                        fontWeight: FontWeight.w600,
                       ),
-                      ButtonSegment<EnhanceMode>(
-                        value: EnhanceMode.v1,
-                        label: Text('V1'),
-                      ),
-                      ButtonSegment<EnhanceMode>(
-                        value: EnhanceMode.v2,
-                        label: Text('V2'),
-                      ),
-                    ],
-                    selected: <EnhanceMode>{c.enhanceMode},
-                    onSelectionChanged: (Set<EnhanceMode> v) =>
-                        c.setEnhanceMode(v.first),
+                    ),
                   ),
                 ],
               ),
             ),
-            if (c.enhanceEnabled) ...<Widget>[
-              ListTile(
-                title: Text(AppStrings.of(context).text('Sharpening strength')),
-                subtitle: Text(
-                  AppStrings.of(context).text(
-                    'RCAS edge contrast boost: {0} %',
-                    [(c.enhanceStrength * 100).round()],
-                  ),
-                ),
-              ),
-              Slider(
-                value: c.enhanceStrength.clamp(0.0, 1.0),
-                min: 0.0,
-                max: 1.0,
-                divisions: 20,
-                label: '${(c.enhanceStrength * 100).round()} %',
-                onChanged: (double v) =>
-                    c.setEnhanceStrength(v, persist: false),
-                onChangeEnd: (double v) => c.setEnhanceStrength(v),
-              ),
-            ],
-            if (c.enhanceMode == EnhanceMode.v2) ...<Widget>[
-              ListTile(
-                title: Text(
-                  AppStrings.of(context).text('Detail enhancement (DDE)'),
-                ),
-                subtitle: Text(
-                  AppStrings.of(context).text(
-                    'Noise-gated temperature-domain detail boost: {0} %',
-                    [(c.ddeStrength * 100).round()],
-                  ),
-                ),
-              ),
-              Slider(
-                value: c.ddeStrength.clamp(0.0, 1.0),
-                min: 0.0,
-                max: 1.0,
-                divisions: 20,
-                label: '${(c.ddeStrength * 100).round()} %',
-                onChanged: (double v) => c.setDdeStrength(v, persist: false),
-                onChangeEnd: (double v) => c.setDdeStrength(v),
-              ),
-            ],
-            SwitchListTile(
-              title: Text(
-                AppStrings.of(
+          Material(
+            color: nightColor(
+              context,
+              scheme.surfaceContainerLow,
+              scheme.surfaceContainer,
+            ),
+            shape: RoundedRectangleBorder(
+              borderRadius: BorderRadius.circular(16),
+              side: BorderSide(
+                color: nightColor(
                   context,
-                ).text('Anti-cold-sky contrast (Plateau HE)'),
-              ),
-              subtitle: Text(
-                c.fixedScale
-                    ? AppStrings.of(
-                        context,
-                      ).text('Paused while fixed temperature scale is active')
-                    : (c.plateauHe
-                          ? AppStrings.of(context).text(
-                              'Compresses cold sky to highlight canopy and wildlife',
-                            )
-                          : AppStrings.of(
-                              context,
-                            ).text('Off: standard linear percentile scale')),
-              ),
-              value: c.plateauHe,
-              onChanged: c.setPlateauHe,
-            ),
-            _Section(AppStrings.of(context).text('Shutter')),
-            SwitchListTile(
-              title: Text(AppStrings.of(context).text('Automatic shutter')),
-              subtitle: Text(
-                AppStrings.of(
-                  context,
-                ).text('Re-calibrates on its own as the camera warms up.'),
-              ),
-              value: c.autoShutter,
-              onChanged: c.setAutoShutter,
-            ),
-            SwitchListTile(
-              title: Text(
-                AppStrings.of(context).text('Lens shading correction'),
-              ),
-              subtitle: Text(
-                c.flatField == null
-                    ? AppStrings.of(context).text('Not measured yet')
-                    : AppStrings.of(
-                        context,
-                      ).text('Evens out warmer edges and a cooler centre'),
-              ),
-              value: c.flatFieldEnabled && c.flatField != null,
-              onChanged: c.flatField == null
-                  ? null
-                  : (bool v) => c.applySetting('flatField', v),
-            ),
-            ListTile(
-              title: Text(AppStrings.of(context).text('Measure lens shading')),
-              subtitle: Text(
-                AppStrings.of(
-                  context,
-                ).text('Point the camera at an evenly warm surface first'),
-              ),
-              trailing: const Icon(Icons.blur_circular),
-              onTap: c.streaming && !c.busy
-                  ? () => measureLensShading(context, c)
-                  : null,
-            ),
-            if (c.flatField != null)
-              ListTile(
-                title: Text(
-                  AppStrings.of(context).text('Remove lens shading correction'),
+                  scheme.outlineVariant.withValues(alpha: .30),
+                  scheme.outlineVariant,
                 ),
-                leading: const Icon(Icons.restart_alt),
-                onTap: c.resetFlatField,
               ),
-            if (kCameraOverlayEnabled) ...<Widget>[
-              _Section(AppStrings.of(context).text('Camera overlay')),
-              ListTile(
-                title: Text(AppStrings.of(context).text('Calibrate overlay')),
-                subtitle: Text(
-                  overlay.camera.calibrated == null
-                      ? AppStrings.of(context).text('Not calibrated yet')
-                      : AppStrings.of(context).text(
-                          'Calibrated (match {0} %)',
-                          [(overlay.camera.calibrated!.score * 100).round()],
+            ),
+            clipBehavior: Clip.antiAlias,
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: children.indexed
+                  .expand(
+                    (entry) => [
+                      if (entry.$1 > 0)
+                        Divider(
+                          height: 1,
+                          thickness: .6,
+                          indent: 16,
+                          endIndent: 16,
+                          color: scheme.outlineVariant.withValues(alpha: .55),
                         ),
-                ),
-                trailing: const Icon(Icons.chevron_right),
-                onTap: () => Navigator.of(context).push(
-                  MaterialPageRoute<void>(
-                    builder: (_) =>
-                        OverlayCalibrationPage(controller: c, overlay: overlay),
-                  ),
-                ),
-              ),
-              ListTile(
-                title: Text(AppStrings.of(context).text('Overlay style')),
-                subtitle: Padding(
-                  padding: const EdgeInsets.only(top: 8),
-                  child: SegmentedButton<OverlayMode>(
-                    showSelectedIcon: false,
-                    segments: <ButtonSegment<OverlayMode>>[
-                      ButtonSegment<OverlayMode>(
-                        value: OverlayMode.edges,
-                        label: Text(AppStrings.of(context).text('Edges')),
-                      ),
-                      ButtonSegment<OverlayMode>(
-                        value: OverlayMode.blend,
-                        label: Text(AppStrings.of(context).text('Blend')),
-                      ),
+                      entry.$2,
                     ],
-                    selected: <OverlayMode>{overlay.camera.mode},
-                    onSelectionChanged: (Set<OverlayMode> v) =>
-                        overlay.camera.setMode(v.first),
-                  ),
-                ),
-              ),
-              ListTile(
-                title: Text(
-                  overlay.camera.mode == OverlayMode.edges
-                      ? AppStrings.of(context).text('Edge strength')
-                      : AppStrings.of(context).text('Camera share'),
-                ),
-                subtitle: Slider(
-                  value: overlay.camera.strength,
-                  onChanged: overlay.camera.setStrength,
-                ),
-              ),
-              SwitchListTile(
-                title: Text(
-                  AppStrings.of(context).text('Follow distance (parallax)'),
-                ),
-                subtitle: Text(
-                  AppStrings.of(context).text(
-                    'Keeps re-aligning while you move, since the two cameras are about 10 cm apart.',
-                  ),
-                ),
-                value: overlay.camera.liveAlign,
-                onChanged: overlay.camera.setLiveAlign,
-              ),
-              if (overlay.camera.calibrated != null)
-                ListTile(
-                  title: Text(
-                    AppStrings.of(context).text('Reset overlay calibration'),
-                  ),
-                  leading: const Icon(Icons.restart_alt),
-                  onTap: overlay.camera.resetCalibration,
-                ),
-            ],
-            _Section(AppStrings.of(context).text('Temperature log')),
-            SwitchListTile(
-              title: Text(AppStrings.of(context).text('CSV logging')),
-              subtitle: Text(
-                AppStrings.of(context).text(
-                  'Adds a CSV record/pause button. Logs hottest, coldest, centre and measurement points over time.',
-                ),
-              ),
-              value: capture.csv.enabled,
-              onChanged: capture.csv.setEnabled,
+                  )
+                  .toList(),
             ),
-            if (capture.csv.enabled)
-              ListTile(
-                title: Text(AppStrings.of(context).text('Log interval')),
-                subtitle: Padding(
-                  padding: const EdgeInsets.only(top: 8),
-                  child: SegmentedButton<double>(
-                    showSelectedIcon: false,
-                    segments: <ButtonSegment<double>>[
-                      ButtonSegment<double>(value: 0.5, label: Text('0.5 s')),
-                      ButtonSegment<double>(value: 1, label: Text('1 s')),
-                      ButtonSegment<double>(value: 5, label: Text('5 s')),
-                      ButtonSegment<double>(value: 10, label: Text('10 s')),
-                    ],
-                    selected: <double>{capture.csv.interval},
-                    onSelectionChanged: (Set<double> v) =>
-                        capture.csv.setInterval(v.first),
-                  ),
-                ),
-              ),
-            _Section(AppStrings.of(context).text('Live stream')),
-            SwitchListTile(
-              title: Text(AppStrings.of(context).text('Stream to browsers')),
-              subtitle: Text(
-                AppStrings.of(context).text(
-                  'Anyone in the same Wi-Fi can open the address. No password.',
-                ),
-              ),
-              value: capture.streaming,
-              onChanged: (bool on) async {
-                final String? error = await capture.setStreaming(on);
-                if (error != null && context.mounted) {
-                  ScaffoldMessenger.of(context).showSnackBar(
-                    SnackBar(
-                      content: Text(
-                        AppStrings.of(context).localizeResult(error),
-                      ),
-                    ),
-                  );
-                }
-              },
-            ),
-            if (capture.streaming) ...<Widget>[
-              SwitchListTile(
-                title: Text(
-                  AppStrings.of(context).text('Allow remote control'),
-                ),
-                subtitle: Text(
-                  AppStrings.of(context).text(
-                    'Viewers can set measurement points, trigger the shutter, take photos, record videos and change display settings. Files are saved on this phone.',
-                  ),
-                ),
-                value: capture.remoteControl,
-                onChanged: capture.setRemoteControl,
-              ),
-              ListTile(
-                title: Text(AppStrings.of(context).text('Stream frame rate')),
-                subtitle: Padding(
-                  padding: const EdgeInsets.only(top: 8),
-                  child: SegmentedButton<int>(
-                    showSelectedIcon: false,
-                    segments: <ButtonSegment<int>>[
-                      ButtonSegment<int>(value: 5, label: Text('5')),
-                      ButtonSegment<int>(value: 10, label: Text('10')),
-                      ButtonSegment<int>(value: 15, label: Text('15')),
-                      ButtonSegment<int>(value: 25, label: Text('25 fps')),
-                    ],
-                    selected: <int>{capture.streamFps},
-                    onSelectionChanged: (Set<int> v) =>
-                        capture.setStreamFps(v.first),
-                  ),
-                ),
-              ),
-              ListTile(
-                title: SelectableText(
-                  capture.streamUrl ??
-                      AppStrings.of(context).text('No Wi-Fi address found'),
-                  style: const TextStyle(fontFamily: 'monospace'),
-                ),
-                subtitle: Text(
-                  AppStrings.of(context).text('{0} viewer(s) connected', [
-                    capture.liveServer.viewerCount,
-                  ]),
-                ),
-                trailing: capture.streamUrl == null
-                    ? null
-                    : Row(
-                        mainAxisSize: MainAxisSize.min,
-                        children: <Widget>[
-                          IconButton(
-                            tooltip: AppStrings.of(context).text('Copy'),
-                            icon: const Icon(Icons.copy),
-                            onPressed: () => Clipboard.setData(
-                              ClipboardData(text: capture.streamUrl!),
-                            ),
-                          ),
-                          IconButton(
-                            tooltip: AppStrings.of(context).text('Share'),
-                            icon: const Icon(Icons.share),
-                            onPressed: () => SharePlus.instance.share(
-                              ShareParams(
-                                uri: Uri.parse(capture.streamUrl!),
-                                subject: AppStrings.of(
-                                  context,
-                                ).text('Thermal camera live view'),
-                              ),
-                            ),
-                          ),
-                        ],
-                      ),
-              ),
-            ],
-            _Section(AppStrings.of(context).text('Advanced')),
-            ListTile(
-              title: Text(AppStrings.of(context).text('Diagnostics')),
-              subtitle: Text(
-                AppStrings.of(context).text(
-                  'Raw data, model options, manual calibration, log export',
-                ),
-              ),
-              trailing: const Icon(Icons.chevron_right),
-              onTap: () async {
-                await c.applySecondaryPageOrientation();
-                if (!context.mounted) return;
-                await Navigator.of(context).push(
-                  MaterialPageRoute<void>(
-                    builder: (_) => ProbePage(controller: c),
-                  ),
-                );
-              },
-            ),
-            AboutListTile(
-              applicationName: 'thermaLab Bird',
-              applicationLegalese: 'GNU General Public License v3.0',
-              child: Text(AppStrings.of(context).text('About')),
-            ),
-          ],
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _ChoiceRow<T> extends StatelessWidget {
+  const _ChoiceRow({
+    required this.title,
+    required this.value,
+    required this.options,
+    required this.label,
+    required this.onChanged,
+  });
+
+  final String title;
+  final T value;
+  final List<T> options;
+  final String Function(T) label;
+  final ValueChanged<T> onChanged;
+
+  @override
+  Widget build(BuildContext context) => ListTile(
+    title: Text(title),
+    subtitle: Text(label(value)),
+    trailing: const Icon(Icons.chevron_right),
+    onTap: () async {
+      final choice = await showModalBottomSheet<T>(
+        context: context,
+        constraints: const BoxConstraints(maxWidth: _settingsWidth),
+        shape: const RoundedRectangleBorder(
+          borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
         ),
+        isScrollControlled: true,
+        useSafeArea: true,
+        showDragHandle: true,
+        builder: (context) => SafeArea(
+          top: false,
+          child: ListView(
+            shrinkWrap: true,
+            padding: const EdgeInsets.only(bottom: 12),
+            children: [
+              Padding(
+                padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
+                child: Text(
+                  title,
+                  style: Theme.of(context).textTheme.titleLarge,
+                ),
+              ),
+              for (final option in options)
+                ListTile(
+                  title: Text(label(option)),
+                  selected: option == value,
+                  trailing: option == value ? const Icon(Icons.check) : null,
+                  onTap: () => Navigator.pop(context, option),
+                ),
+            ],
+          ),
+        ),
+      );
+      if (choice != null && context.mounted) onChanged(choice);
+    },
+  );
+}
+
+class _SliderBlock extends StatelessWidget {
+  const _SliderBlock({
+    required this.title,
+    required this.value,
+    required this.slider,
+    this.subtitle,
+    this.enabled = true,
+  });
+
+  final String title;
+  final String value;
+  final Widget slider;
+  final String? subtitle;
+  final bool enabled;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final scheme = theme.colorScheme;
+    final titleStyle = theme.textTheme.bodyLarge?.copyWith(
+      color: enabled ? scheme.onSurface : theme.disabledColor,
+    );
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(16, 12, 16, 0),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Row(
+            children: [
+              Expanded(child: Text(title, style: titleStyle)),
+              const SizedBox(width: 8),
+              Text(
+                value,
+                style: titleStyle?.copyWith(
+                  fontFeatures: [FontFeature.tabularFigures()],
+                ),
+              ),
+            ],
+          ),
+          if (subtitle != null)
+            Text(
+              subtitle!,
+              style: theme.textTheme.bodyMedium?.copyWith(
+                color: enabled ? scheme.onSurfaceVariant : theme.disabledColor,
+              ),
+            ),
+          slider,
+        ],
+      ),
+    );
+  }
+}
+
+class _SegmentedBlock<T> extends StatelessWidget {
+  const _SegmentedBlock({
+    required this.title,
+    required this.options,
+    required this.value,
+    required this.onChanged,
+    this.customValue,
+  });
+
+  final String title;
+  final Map<T, String> options;
+  final T value;
+  final ValueChanged<T> onChanged;
+  final String? customValue;
+
+  @override
+  Widget build(BuildContext context) {
+    final preset = options.containsKey(value);
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(16, 12, 16, 8),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Text(
+            preset || customValue == null ? title : '$title · $customValue',
+            style: Theme.of(context).textTheme.bodyLarge,
+          ),
+          const SizedBox(height: 4),
+          SegmentedButton<T>(
+            style: const ButtonStyle(
+              padding: WidgetStatePropertyAll(
+                EdgeInsets.symmetric(horizontal: 4),
+              ),
+            ),
+            showSelectedIcon: false,
+            segments: [
+              for (final option in options.entries)
+                ButtonSegment<T>(
+                  value: option.key,
+                  label: Text(option.value, textAlign: TextAlign.center),
+                ),
+            ],
+            selected: {if (preset) value},
+            emptySelectionAllowed: !preset,
+            onSelectionChanged: (values) {
+              if (values.isNotEmpty) onChanged(values.single);
+            },
+          ),
+        ],
       ),
     );
   }
@@ -623,28 +941,6 @@ Future<void> measureLensShading(BuildContext context, ProbeController c) async {
   if (context.mounted) {
     ScaffoldMessenger.of(context).showSnackBar(
       SnackBar(content: Text(AppStrings.of(context).localizeResult(message))),
-    );
-  }
-}
-
-class _Section extends StatelessWidget {
-  const _Section(this.title);
-
-  final String title;
-
-  @override
-  Widget build(BuildContext context) {
-    return Padding(
-      padding: const EdgeInsets.fromLTRB(16, 20, 16, 4),
-      child: Text(
-        title.toUpperCase(),
-        style: TextStyle(
-          color: Theme.of(context).colorScheme.primary,
-          fontSize: 12,
-          fontWeight: FontWeight.w600,
-          letterSpacing: 0.8,
-        ),
-      ),
     );
   }
 }

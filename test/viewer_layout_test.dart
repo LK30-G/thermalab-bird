@@ -1488,20 +1488,24 @@ void main() {
       Future<void> choose(String name) async {
         await tester.tap(find.text('Settings'));
         await tester.pumpAndSettle();
-        expect(find.text('DISPLAY'), findsOneWidget);
         final title = find.text('Toolbar shortcut button');
-        expect(title, findsOneWidget);
         await tester.ensureVisible(title);
-        final dropdown = find.descendant(
-          of: find.widgetWithText(ListTile, 'Toolbar shortcut button'),
-          matching: find.byWidgetPredicate(
-            (w) => w is DropdownButton<QuickAction>,
+        await tester.tap(title);
+        await tester.pumpAndSettle();
+        final option = find.descendant(
+          of: find.byType(BottomSheet),
+          matching: find.text(name),
+        );
+        await tester.scrollUntilVisible(
+          option,
+          160,
+          scrollable: find.descendant(
+            of: find.byType(BottomSheet),
+            matching: find.byType(Scrollable),
           ),
         );
-        expect(dropdown, findsOneWidget);
-        await tester.tap(dropdown);
         await tester.pumpAndSettle();
-        await tester.tap(find.text(name).last);
+        await tester.tap(option);
         await tester.pumpAndSettle();
         await tester.pageBack();
         await tester.pumpAndSettle();
