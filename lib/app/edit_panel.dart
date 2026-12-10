@@ -131,7 +131,9 @@ class _EditPanelState extends State<EditPanel> {
                         Align(alignment: Alignment.centerLeft, child: resetBtn),
                       Text(
                         AppStrings.of(context).text(
-                          'Drag the clock, colour bar or crosshair to move it.',
+                          side
+                              ? 'Drag the clock or crosshair to move it. Colour bar sits in the margin in landscape.'
+                              : 'Drag the clock, colour bar or crosshair to move it.',
                         ),
                         style: TextStyle(
                           fontSize: 12,
@@ -618,9 +620,18 @@ class _Toggle extends StatelessWidget {
 }
 
 class PaletteSwatch extends StatelessWidget {
-  const PaletteSwatch(this.palette, {super.key});
+  const PaletteSwatch(
+    this.palette, {
+    super.key,
+    this.width = 22,
+    this.height = 10,
+    this.borderColor,
+  });
 
   final Palette palette;
+  final double width;
+  final double height;
+  final Color? borderColor;
 
   @override
   Widget build(BuildContext context) {
@@ -630,10 +641,11 @@ class PaletteSwatch extends StatelessWidget {
     }
 
     return Container(
-      width: 22,
-      height: 10,
+      width: width,
+      height: height,
       decoration: BoxDecoration(
         borderRadius: const BorderRadius.all(Radius.circular(2)),
+        border: borderColor == null ? null : Border.all(color: borderColor!),
         gradient: LinearGradient(
           colors: <Color>[for (int i = 0; i < 256; i += 51) at(i), at(255)],
         ),

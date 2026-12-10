@@ -75,6 +75,10 @@ void main() {
       for (final (en, zh) in [
         ('Toolbar shortcut button', '拍照键旁快捷按钮'),
         (
+          'Drag the clock or crosshair to move it. Colour bar sits in the margin in landscape.',
+          '拖动时钟或准星可调整位置。横屏下温标条位于黑边栏，拍照与录像仍保留在画面内。',
+        ),
+        (
           'Shown in the margin bar next to the shutter; scrolls when full.',
           '显示在拍照区旁的黑边栏中，超出时可滑动。',
         ),

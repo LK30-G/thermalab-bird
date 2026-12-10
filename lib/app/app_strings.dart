@@ -180,6 +180,8 @@ class AppStrings {
     'Done': '完成',
     'Drag the clock, colour bar or crosshair to move it.':
         '拖动画面上的时钟、色条或准星可调整位置。',
+    'Drag the clock or crosshair to move it. Colour bar sits in the margin in landscape.':
+        '拖动时钟或准星可调整位置。横屏下温标条位于黑边栏，拍照与录像仍保留在画面内。',
     'Show': '显示元素',
     'Clock': '时钟',
     'Colour bar': '色条',

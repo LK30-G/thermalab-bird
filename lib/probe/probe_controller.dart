@@ -317,7 +317,7 @@ class ProbeController extends ChangeNotifier {
   double _zoomFactor = 1;
   double get zoomFactor => _zoomFactor;
 
-  bool focusAssistEnabled = false;
+  bool focusAssistEnabled = true;
   final FocusAssistMeter _focusMeter = FocusAssistMeter();
   double get focusScore => _focusMeter.score;
   double get focusPeak => _focusMeter.peakScore;
@@ -337,11 +337,15 @@ class ProbeController extends ChangeNotifier {
   void cycleZoom() =>
       setZoomFactor(zoomFactor >= 3.8 ? 1 : (zoomFactor < 2 ? 2 : 4));
 
-  void setFocusAssistEnabled(bool enabled) {
+  Future<void> setFocusAssistEnabled(bool enabled) async {
     if (focusAssistEnabled == enabled) return;
     focusAssistEnabled = enabled;
     _focusMeter.reset();
+    final saved = SharedPreferences.getInstance().then(
+      (prefs) => prefs.setBool('focusAssistEnabled', enabled),
+    );
     notifyListeners();
+    await saved;
   }
 
   void resetFocusPeak() {
@@ -566,6 +570,7 @@ class ProbeController extends ChangeNotifier {
   Future<void> loadPreferences() async {
     final SharedPreferences prefs = await SharedPreferences.getInstance();
     orientationMode = ScreenOrientationMode.parse(prefs.get('orientationMode'));
+    focusAssistEnabled = prefs.getBool('focusAssistEnabled') ?? true;
     appLanguage = AppLanguage.parse(prefs.get('appLanguage'));
     primaryToolbarAction = QuickAction.parsePrimary(prefs.get('primaryToolbarAction'));
     final Object? savedQuickActions = prefs.get('quickActions');
@@ -638,6 +643,7 @@ class ProbeController extends ChangeNotifier {
     'highlightSpan': highlightSpan,
     'quarterTurns': quarterTurns,
     'minSpan': minSpan,
+    'focusAssistEnabled': focusAssistEnabled,
     'fixedScale': fixedScale,
     'fixedMin': fixedMin,
     'fixedMax': fixedMax,
@@ -680,6 +686,9 @@ class ProbeController extends ChangeNotifier {
         if (value is! bool) return;
         volumeKeysEnabled = value;
         await prefs.setBool(key, value);
+      case 'focusAssistEnabled':
+        if (value is bool) await setFocusAssistEnabled(value);
+        return;
       case 'nightUi':
         if (value is! bool) return;
         nightUi = value;

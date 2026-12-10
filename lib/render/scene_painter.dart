@@ -77,6 +77,7 @@ class SceneData {
     this.uiTurns = 0,
     this.zoomFactor = 1.0,
     this.pureView = false,
+    this.suppressScale = false,
     this.nightUi = false,
     this.crosshairTemp,
     this.highlightedMarker,
@@ -100,6 +101,7 @@ class SceneData {
   final int uiTurns;
   final double zoomFactor;
   final bool pureView;
+  final bool suppressScale;
   final bool nightUi;
 
   Rect get crop => zoomCropRect(layout.crosshairPos, zoomFactor);
@@ -171,6 +173,7 @@ class SceneData {
     uiTurns: uiTurns,
     zoomFactor: zoomFactor,
     pureView: pureView,
+    suppressScale: suppressScale,
     nightUi: nightUi,
     crosshairTemp: crosshairTemp,
     palette: palette,
@@ -227,7 +230,9 @@ void paintScene(Canvas canvas, Size size, SceneData data) {
       highlighted: i == data.highlightedMarker,
     );
   }
-  if (data.layout.showScale) _paintScale(canvas, size, data, unit);
+  if (data.layout.showScale && !data.suppressScale) {
+    _paintScale(canvas, size, data, unit);
+  }
   if (data.layout.showClock) _paintTimestamp(canvas, size, data, unit);
   if (data.layout.showCrosshair) _paintCrosshair(canvas, size, data, unit);
   if (data.editing) {
@@ -237,7 +242,7 @@ void paintScene(Canvas canvas, Size size, SceneData data) {
       ..color = data.nightUi
           ? const Color(0xFFB71C1C)
           : const Color(0xFFD4A84B);
-    if (data.layout.showScale) {
+    if (data.layout.showScale && !data.suppressScale) {
       _dashedRect(canvas, scaleRect(size, data).inflate(2 * unit), frame, unit);
     }
     if (data.layout.showClock) {
@@ -690,15 +695,26 @@ _ScaleGeometry _scaleGeometry(Size size, SceneData data) {
   final double unit = _unit(size);
   final double barW = 9 * unit;
   final double barH = math.min(size.height * 0.42, 170 * unit);
+  return _colourScaleGeometry(unit, barW, barH, data.scaleLow, data.scaleHigh);
+}
+
+_ScaleGeometry _colourScaleGeometry(
+  double unit,
+  double barW,
+  double barH,
+  double low,
+  double high, {
+  Size? margin,
+  Color ink = Colors.white70,
+}) {
   // Labels: top, 3 intermediate, bottom.
   const int ticks = 5;
   final List<TextPainter> labels = <TextPainter>[
     for (int i = 0; i < ticks; i++)
       _text(
-        (data.scaleHigh - (data.scaleHigh - data.scaleLow) * i / (ticks - 1))
-            .toStringAsFixed(1),
+        (high - (high - low) * i / (ticks - 1)).toStringAsFixed(1),
         10.5 * unit,
-        Colors.white,
+        margin == null ? Colors.white : ink,
         weight: FontWeight.w500,
       ),
   ];
@@ -706,18 +722,18 @@ _ScaleGeometry _scaleGeometry(Size size, SceneData data) {
   final TextPainter unitLabel = _text(
     '°C',
     10 * unit,
-    Colors.white70,
+    ink,
     weight: FontWeight.w500,
   );
-  final double plateW = labelW + 10 * unit + barW + 4 * unit;
+  final double plateW = margin?.width ?? labelW + 10 * unit + barW + 4 * unit;
   final double top = 6 * unit + unitLabel.height + 2 * unit;
-  final double plateH = top + barH + 8 * unit;
+  final double plateH = margin?.height ?? top + barH + 8 * unit;
   final Rect plate = Rect.fromLTWH(0, 0, plateW, plateH);
   final Rect bar = Rect.fromLTWH(
     plate.right - 4 * unit - barW,
     plate.top + top,
     barW,
-    barH,
+    margin == null ? barH : plateH - top - 10 * unit,
   );
   return _ScaleGeometry(plate, bar, labels, unitLabel);
 }
@@ -740,15 +756,93 @@ void _paintScale(Canvas canvas, Size size, SceneData data, double unit) {
   final _ScaleGeometry g = _scaleGeometry(size, data);
   canvas.save();
   _placeTurnedCanvas(canvas, _scaleBounds(size, data, g), data.uiTurns);
+  _paintColourScale(canvas, g, data.palette, unit);
+  canvas.restore();
+}
+
+const instrumentPlateColor = Color(0xFF181818);
+const instrumentRadius = 5.0;
+const instrumentStroke = .8;
+const instrumentTrackWidth = 9.0;
+const instrumentNightInk = Color(0xFFEF9A9A);
+const instrumentNightBorder = Color(0xFFB71C1C);
+
+class MarginColourScalePainter extends CustomPainter {
+  const MarginColourScalePainter({
+    required this.palette,
+    required this.low,
+    required this.high,
+    required this.nightUi,
+  });
+
+  final Palette palette;
+  final double low;
+  final double high;
+  final bool nightUi;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final ink = nightUi ? instrumentNightInk : Colors.white70;
+    final geometry = _colourScaleGeometry(
+      1,
+      instrumentTrackWidth,
+      0,
+      low,
+      high,
+      margin: size,
+      ink: ink,
+    );
+    _paintColourScale(
+      canvas,
+      geometry,
+      palette,
+      1,
+      ink: ink,
+      plateBorder: nightUi ? instrumentNightBorder : Colors.white38,
+    );
+  }
+
+  @override
+  bool shouldRepaint(MarginColourScalePainter oldDelegate) =>
+      palette != oldDelegate.palette ||
+      low != oldDelegate.low ||
+      high != oldDelegate.high ||
+      nightUi != oldDelegate.nightUi;
+}
+
+void _paintColourScale(
+  Canvas canvas,
+  _ScaleGeometry g,
+  Palette palette,
+  double unit, {
+  Color ink = Colors.white70,
+  Color? plateBorder,
+}) {
   final Rect bar = g.bar;
-  canvas.drawRRect(
-    RRect.fromRectAndRadius(g.plate, Radius.circular(5 * unit)),
-    Paint()..color = const Color(0x66000000),
+  final plate = RRect.fromRectAndRadius(
+    g.plate,
+    Radius.circular(instrumentRadius * unit),
   );
+  canvas.drawRRect(
+    plate,
+    Paint()
+      ..color = plateBorder == null
+          ? const Color(0x66000000)
+          : instrumentPlateColor,
+  );
+  if (plateBorder != null) {
+    canvas.drawRRect(
+      plate.deflate(instrumentStroke / 2),
+      Paint()
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = instrumentStroke
+        ..color = plateBorder,
+    );
+  }
 
   final List<Color> colors = <Color>[
-    for (int i = 255; i >= 0; i -= 17) Color(_rgbaToArgb(data.palette.rgba[i])),
-    Color(_rgbaToArgb(data.palette.rgba[0])),
+    for (int i = 255; i >= 0; i -= 17) Color(_rgbaToArgb(palette.rgba[i])),
+    Color(_rgbaToArgb(palette.rgba[0])),
   ];
   canvas.drawRect(
     bar,
@@ -766,8 +860,8 @@ void _paintScale(Canvas canvas, Size size, SceneData data, double unit) {
     bar,
     Paint()
       ..style = PaintingStyle.stroke
-      ..strokeWidth = 0.8 * unit
-      ..color = Colors.white70,
+      ..strokeWidth = instrumentStroke * unit
+      ..color = ink,
   );
   final int ticks = g.labels.length;
   for (int i = 0; i < ticks; i++) {
@@ -778,8 +872,8 @@ void _paintScale(Canvas canvas, Size size, SceneData data, double unit) {
       Offset(bar.left - 3 * unit, y),
       Offset(bar.left, y),
       Paint()
-        ..color = Colors.white70
-        ..strokeWidth = 0.8 * unit,
+        ..color = ink
+        ..strokeWidth = instrumentStroke * unit,
     );
   }
   g.unitLabel.paint(
@@ -789,7 +883,6 @@ void _paintScale(Canvas canvas, Size size, SceneData data, double unit) {
       bar.top - 2 * unit - g.unitLabel.height,
     ),
   );
-  canvas.restore();
 }
 
 int _rgbaToArgb(int v) =>
