@@ -73,6 +73,7 @@ class MainActivity : FlutterActivity() {
                             val turns = when (angle) {
                                 in 330..359, in 0..30 -> 0
                                 in 60..120 -> 3
+                                in 150..210 -> 2
                                 in 240..300 -> 1
                                 else -> currentTurns
                             }

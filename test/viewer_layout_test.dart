@@ -222,11 +222,12 @@ void main() {
   test(
     'gravity mapping covers every angle, including dead bands and inversion',
     () {
-      for (final current in [0, 1, 3]) {
+      for (final current in [0, 1, 2, 3]) {
         for (int angle = -1; angle <= 360; angle++) {
           final expected = switch (angle) {
             >= 0 && <= 30 || >= 330 && <= 359 => 0,
             >= 60 && <= 120 => 3,
+            >= 150 && <= 210 => 2,
             >= 240 && <= 300 => 1,
             _ => current,
           };
@@ -254,6 +255,7 @@ void main() {
       }
       expect(ScreenOrientationMode.auto.orientations, [
         DeviceOrientation.portraitUp,
+        DeviceOrientation.portraitDown,
         DeviceOrientation.landscapeLeft,
         DeviceOrientation.landscapeRight,
       ]);
@@ -263,9 +265,29 @@ void main() {
       ]);
       expect(ScreenOrientationMode.portrait.orientations, [
         DeviceOrientation.portraitUp,
+        DeviceOrientation.portraitDown,
       ]);
     },
   );
+
+  test('orientation locks remember the last turn on each axis', () {
+    final controller = _StreamingController();
+    addTearDown(controller.dispose);
+    controller.orientationMode = ScreenOrientationMode.portrait;
+    for (final (turns, expected) in [(1, 0), (2, 2), (3, 2), (1, 2), (0, 0)]) {
+      controller.deviceUiTurns = turns;
+      expect(controller.effectiveUiTurns, expected);
+    }
+    controller.orientationMode = ScreenOrientationMode.landscape;
+    expect(controller.effectiveUiTurns, 1);
+    controller.deviceUiTurns = 3;
+    controller.deviceUiTurns = 2;
+    expect(controller.effectiveUiTurns, 3);
+    controller.orientationMode = ScreenOrientationMode.portrait;
+    expect(controller.effectiveUiTurns, 2);
+    controller.orientationMode = ScreenOrientationMode.auto;
+    expect(controller.effectiveUiTurns, 2);
+  });
 
   test('1.1.0+2 preferences load without overwriting saved values', () async {
     final Map<String, Object> legacy = {
@@ -1010,11 +1032,13 @@ void main() {
         controller.deviceUiTurns = turns;
         controller.setStreamState(connected: true);
         await tester.pumpAndSettle();
+        final sceneRect = tester.getRect(image);
         final before = tester.getSize(painter);
         controller.setFocusAssistEnabled(true);
         await tester.pumpAndSettle();
         expect(tester.getSize(painter), before);
-        expect(tester.getRect(image), rect);
+        expect(tester.getRect(image), sceneRect);
+        expect(sceneRect.size, rect.size);
         final shortcuts = tester.getRect(quickBar);
         final focusMaterial = find.ancestor(
           of: reset,
@@ -1023,8 +1047,8 @@ void main() {
           ),
         );
         final absoluteBar = tester.getRect(focusMaterial);
-        final bar = absoluteBar.shift(-rect.topLeft);
-        expect(rect.intersect(absoluteBar), absoluteBar);
+        final bar = absoluteBar.shift(-sceneRect.topLeft);
+        expect(sceneRect.intersect(absoluteBar), absoluteBar);
         expect(absoluteBar.overlaps(shortcuts), isFalse);
         expect(reset.hitTestable(), findsOneWidget);
         if (turns == 3) {
@@ -1059,19 +1083,40 @@ void main() {
       controller.setZoomFactor(2);
       controller.busy = true;
       controller.status = 'Shutter correction…';
-      for (final turns in [1, 3]) {
+      for (final turns in [1, 2, 3]) {
         controller.deviceUiTurns = turns;
         controller.setStreamState(connected: true);
         await tester.pumpAndSettle();
         final shortcuts = tester.getRect(quickBar);
-        expect(shortcuts.height, greaterThan(220));
-        final clock = clockRect(rect.size, data()).shift(rect.topLeft);
+        final sceneRect = tester.getRect(image);
+        if (turns == 2) {
+          final gear = find.byTooltip(zh ? '编辑画面布局' : 'Arrange display');
+          final gearRect = tester.getRect(gear);
+          expect(gearRect.top, greaterThan(sceneRect.bottom));
+          expect(gearRect.left, lessThan(8));
+          final release = find.byWidgetPredicate(
+            (w) =>
+                w is Semantics &&
+                w.properties.label == (zh ? '拍照' : 'Take photo'),
+          );
+          expect(tester.getRect(release).bottom, lessThan(sceneRect.top));
+          expect(shortcuts.top, lessThan(sceneRect.top));
+        } else {
+          expect(shortcuts.height, greaterThan(220));
+        }
+        final clock = clockRect(
+          sceneRect.size,
+          data(),
+        ).shift(sceneRect.topLeft);
         expect(
           shortcuts.overlaps(clock),
           isFalse,
           reason: '$turns: $shortcuts vs $clock',
         );
-        final scale = scaleRect(rect.size, data()).shift(rect.topLeft);
+        final scale = scaleRect(
+          sceneRect.size,
+          data(),
+        ).shift(sceneRect.topLeft);
         expect(
           shortcuts.overlaps(scale),
           isFalse,
@@ -1138,7 +1183,7 @@ void main() {
 
       if (!landscape) {
         // A visual up step is one pixel on the sensor axis selected by both rotations.
-        for (final uiTurns in [0, 1, 3]) {
+        for (final uiTurns in [0, 1, 2, 3]) {
           for (final imageTurns in [0, 1, 2, 3]) {
             for (final mirror in [false, true]) {
               controller.deviceUiTurns = uiTurns;
@@ -1152,6 +1197,24 @@ void main() {
                     Offset(1, 0),
                     Offset(0, 1),
                     Offset(-1, 0),
+                  ],
+                ),
+                (
+                  '↓',
+                  const [
+                    Offset(0, 1),
+                    Offset(-1, 0),
+                    Offset(0, -1),
+                    Offset(1, 0),
+                  ],
+                ),
+                (
+                  '←',
+                  const [
+                    Offset(-1, 0),
+                    Offset(0, -1),
+                    Offset(1, 0),
+                    Offset(0, 1),
                   ],
                 ),
                 (
@@ -1198,7 +1261,7 @@ void main() {
         final expand = find.byTooltip(zh ? '展开编辑' : 'Expand editing');
         await tester.tap(collapse);
         await tester.pumpAndSettle();
-        for (final turns in [1, 3]) {
+        for (final turns in [1, 2, 3]) {
           controller.deviceUiTurns = turns;
           controller.setStreamState(connected: true);
           for (final dragClock in [false, true]) {
@@ -1212,20 +1275,25 @@ void main() {
             );
             await tester.pumpAndSettle();
             expect(data().uiTurns, turns);
+            final sceneRect = tester.getRect(image);
             final bounds = dragClock ? clockRect : scaleRect;
             Offset position() => dragClock
                 ? controller.layout.clockPos
                 : controller.layout.scalePos;
-            final plate = bounds(rect.size, data());
-            final margin = dragClock ? 0 : 6 * rect.size.shortestSide / 360;
-            final freeW = rect.width - plate.width - 2 * margin;
-            final freeH = rect.height - plate.height - 2 * margin;
+            final plate = bounds(sceneRect.size, data());
+            final margin = dragClock
+                ? 0
+                : 6 * sceneRect.size.shortestSide / 360;
+            final freeW = sceneRect.width - plate.width - 2 * margin;
+            final freeH = sceneRect.height - plate.height - 2 * margin;
             final direction = turns == 1 ? 1.0 : -1.0;
-            final delta = Offset(.15 * freeW, -.2 * freeH) * direction;
-            await tester.dragFrom(rect.topLeft + plate.center, delta);
+            final delta = turns == 2
+                ? Offset(.2 * freeW, .15 * freeH)
+                : Offset(.15 * freeW, -.2 * freeH) * direction;
+            await tester.dragFrom(sceneRect.topLeft + plate.center, delta);
             await tester.pumpAndSettle();
             expect(
-              (bounds(rect.size, data()).center - plate.center - delta)
+              (bounds(sceneRect.size, data()).center - plate.center - delta)
                   .distance,
               lessThanOrEqualTo(.001),
               reason: '${dragClock ? 'clock' : 'scale'}, turn $turns',
@@ -1236,10 +1304,14 @@ void main() {
             );
 
             final drag = await tester.startGesture(
-              rect.topLeft + bounds(rect.size, data()).center,
+              sceneRect.topLeft + bounds(sceneRect.size, data()).center,
             );
             // Move to (.52, .52) in the UI frame, inside the centre snap zone.
-            await drag.moveBy(Offset(.13 * freeW, -.08 * freeH) * direction);
+            await drag.moveBy(
+              turns == 2
+                  ? Offset(.08 * freeW, .13 * freeH)
+                  : Offset(.13 * freeW, -.08 * freeH) * direction,
+            );
             await tester.pumpAndSettle();
             expect(position(), const Offset(.5, .5));
 
@@ -1290,26 +1362,121 @@ void main() {
       await tester.pumpAndSettle();
       expect(quickBar, findsOneWidget);
 
-      // Hold the pointer down while the thermal gesture widget is removed.
-      // Exercise a lost USB stream in portrait and calibration in landscape.
-      await tester.tap(find.byTooltip(zh ? '编辑画面布局' : 'Arrange display'));
-      await tester.pumpAndSettle();
-      final interruptedDrag = await tester.startGesture(rect.center);
-      await interruptedDrag.moveBy(const Offset(-25, -15));
-      await tester.pump(const Duration(milliseconds: 150));
-      expect(tester.widget<AnimatedOpacity>(panelOpacity).opacity, .12);
-      controller.setStreamState(connected: landscape, calibrating: landscape);
-      await tester.pump();
-      await tester.pump(const Duration(milliseconds: 150));
-      expect(image, findsNothing);
-      expect(tester.widget<AnimatedOpacity>(panelOpacity).opacity, 1);
-      final done = find.text(zh ? '完成' : 'Done');
-      expect(done.hitTestable(), findsOneWidget);
-      await tester.tap(done);
-      await interruptedDrag.up();
-      controller.setStreamState(connected: true);
-      await tester.pumpAndSettle();
-      expect(find.byType(EditPanel), findsNothing);
+      final panel = find.byType(EditPanel);
+      final panelSurface = find
+          .descendant(of: panel, matching: find.byType(Container))
+          .first;
+      final arrange = find.byTooltip(zh ? '编辑画面布局' : 'Arrange display');
+      final collapse = find.byTooltip(zh ? '收起编辑' : 'Collapse editing');
+      final expand = find.byTooltip(zh ? '展开编辑' : 'Expand editing');
+      final done = find.widgetWithText(FilledButton, zh ? '完成' : 'Done');
+      for (final (turns, dock, closeIcon, openIcon) in [
+        (0, EditPanelDock.top, Icons.expand_less, Icons.expand_more),
+        (1, EditPanelDock.left, Icons.chevron_left, Icons.chevron_right),
+        (2, EditPanelDock.top, Icons.expand_less, Icons.expand_more),
+        (3, EditPanelDock.right, Icons.chevron_right, Icons.chevron_left),
+      ]) {
+        controller.deviceUiTurns = turns;
+        await controller.setLayout(
+          controller.layout.copyWith(crosshairPos: const Offset(.5, .5)),
+        );
+        await tester.pumpAndSettle();
+        final sceneRect = tester.getRect(image);
+        await tester.tap(arrange);
+        await tester.pumpAndSettle();
+        final surface = tester.getRect(panelSurface);
+        expect(tester.widget<EditPanel>(panel).dock, dock);
+        if (turns == 2) {
+          expect(surface.bottom, greaterThan(sceneRect.bottom));
+          expect(surface.bottom, closeTo(size.height - 4, .001));
+        } else {
+          expect(surface.top, lessThan(sceneRect.top));
+          expect(surface.top, closeTo(4, .001));
+        }
+        if (turns.isOdd) {
+          expect(
+            tester.getSize(panelSurface).height,
+            greaterThan(size.width * .85),
+          );
+          expect(surface.width, closeTo(size.width - 8, .001));
+          expect(surface.height, closeTo(size.height * .36, .001));
+        }
+        expect(surface.contains(sceneRect.center), isFalse);
+        expect(tester.getRect(image), sceneRect);
+        expect(
+          find.descendant(of: collapse, matching: find.byIcon(closeIcon)),
+          findsOneWidget,
+        );
+        final collapseCenter = tester.getCenter(collapse);
+        final doneCenter = tester.getCenter(done);
+        await tester.tap(collapse);
+        await tester.pumpAndSettle();
+        final capsule = tester.getRect(panelSurface);
+        expect(
+          find.descendant(of: expand, matching: find.byIcon(openIcon)),
+          findsOneWidget,
+        );
+        expect(capsule.contains(sceneRect.center), isFalse);
+        if (turns.isOdd) {
+          expect(capsule.width, lessThan(surface.width / 2));
+          final buttons = find.descendant(
+            of: panel,
+            matching: find.byType(Row),
+          );
+          expect(
+            capsule.height,
+            closeTo(tester.getSize(buttons).width + 18, .001),
+          );
+          expect(capsule.height, lessThan(surface.height));
+          expect(
+            (tester.getCenter(expand) - collapseCenter).distance,
+            lessThan(.001),
+          );
+          expect(
+            (tester.getCenter(done) - doneCenter).distance,
+            lessThan(.001),
+          );
+        }
+        expect(tester.getRect(image), sceneRect);
+
+        // This physical drag must pass through the folded panel's empty area.
+        final drag = await tester.startGesture(sceneRect.center);
+        const delta = Offset(-25, -15);
+        await drag.moveBy(delta);
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 150));
+        expect(tester.widget<AnimatedOpacity>(panelOpacity).opacity, .12);
+        expect(
+          controller.layout.crosshairPos.dx,
+          closeTo(.5 + delta.dx / sceneRect.width, 1e-9),
+        );
+        expect(
+          controller.layout.crosshairPos.dy,
+          closeTo(.5 + delta.dy / sceneRect.height, 1e-9),
+        );
+        expect(tester.getRect(image), sceneRect);
+
+        // Disconnect or calibrate while the pointer is still down.
+        final calibrating = turns.isOdd != landscape;
+        controller.setStreamState(
+          connected: calibrating,
+          calibrating: calibrating,
+        );
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 150));
+        expect(image, findsNothing);
+        expect(tester.widget<AnimatedOpacity>(panelOpacity).opacity, 1);
+        expect(done.hitTestable(), findsOneWidget);
+        await drag.up();
+        controller.setStreamState(connected: true);
+        await tester.pumpAndSettle();
+        expect(tester.getRect(image), sceneRect);
+        await tester.tap(done);
+        await tester.pumpAndSettle();
+        expect(panel, findsNothing);
+        expect(tester.getRect(image), sceneRect);
+        expect(tester.takeException(), isNull);
+      }
 
       await controller.setQuickActions([]);
       await tester.pumpAndSettle();
