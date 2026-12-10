@@ -40,13 +40,52 @@ void main() {
     }
     expect(chinese.paletteName('Custom'), 'Custom');
     expect(chinese.paletteName('Settings'), 'Settings');
-    for (final QuickAction action in QuickAction.values) {
-      expect(
-        chinese.quickActionName(action),
-        isNot(english.quickActionName(action)),
-      );
-    }
   });
+
+  test(
+    'all eleven shortcut names, short labels and settings copy translate',
+    () {
+      const names = [
+        ('Palette', '调色板'),
+        ('Enhance', '图像增强'),
+        ('Anti-sky', '冷天空压制'),
+        ('Crosshair', '电子准星'),
+        ('Screen orientation', '屏幕方向'),
+        ('AE lock', '锁温标'),
+        ('Zoom', '变焦'),
+        ('Focus assist', '对焦辅助'),
+        ('Night vision UI', '夜观暗红界面'),
+        ('Highlight', '高亮带'),
+        ('Shutter', '快门校准'),
+      ];
+      const short = {
+        QuickAction.orientation: ('Orientation', '方向'),
+        QuickAction.focusAssist: ('Focus', '对焦'),
+        QuickAction.nightUi: ('Night UI', '夜观'),
+      };
+      expect(QuickAction.values, hasLength(names.length));
+      for (final action in QuickAction.values) {
+        final (en, zh) = names[action.index];
+        final (shortEn, shortZh) = short[action] ?? (en, zh);
+        expect(english.quickActionName(action), en);
+        expect(chinese.quickActionName(action), zh);
+        expect(english.quickActionShortName(action), shortEn);
+        expect(chinese.quickActionShortName(action), shortZh);
+      }
+      for (final (en, zh) in [
+        ('Toolbar shortcut button', '拍照键旁快捷按钮'),
+        (
+          'Shown in the margin bar next to the shutter; scrolls when full.',
+          '显示在拍照区旁的黑边栏中，超出时可滑动。',
+        ),
+      ]) {
+        expect(english.text(en), en);
+        expect(chinese.text(en), zh);
+      }
+      expect(english.text('Hi {0}%', [15]), 'Hi 15%');
+      expect(chinese.text('Hi {0}%', [15]), '高亮 15%');
+    },
+  );
 
   test('all nine connection phases translate and retain the device name', () {
     const Map<String, String> statuses = {

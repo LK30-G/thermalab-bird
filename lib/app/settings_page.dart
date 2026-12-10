@@ -107,6 +107,26 @@ class SettingsPage extends StatelessWidget {
                 },
               ),
             ),
+            ListTile(
+              title: Text(
+                AppStrings.of(context).text('Toolbar shortcut button'),
+              ),
+              trailing: DropdownButton<QuickAction>(
+                value: c.primaryToolbarAction,
+                items: [
+                  for (final action in QuickAction.values)
+                    DropdownMenuItem(
+                      value: action,
+                      child: Text(
+                        AppStrings.of(context).quickActionName(action),
+                      ),
+                    ),
+                ],
+                onChanged: (action) {
+                  if (action != null) c.setPrimaryToolbarAction(action);
+                },
+              ),
+            ),
             ExpansionTile(
               title: Text(AppStrings.of(context).text('Viewer shortcuts')),
               children: [
@@ -122,9 +142,9 @@ class SettingsPage extends StatelessWidget {
                 Padding(
                   padding: const EdgeInsets.all(12),
                   child: Text(
-                    AppStrings.of(
-                      context,
-                    ).text('Use 3–5 shortcuts to keep the image clear.'),
+                    AppStrings.of(context).text(
+                      'Shown in the margin bar next to the shutter; scrolls when full.',
+                    ),
                   ),
                 ),
               ],

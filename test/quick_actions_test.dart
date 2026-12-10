@@ -16,6 +16,22 @@ void main() {
     expect(QuickAction.decode(QuickAction.encode(entries)), entries);
   });
 
+  test('primary action accepts every saved enum name and defaults safely', () {
+    expect(QuickAction.values, hasLength(11));
+    for (final action in QuickAction.values) {
+      expect(QuickAction.parsePrimary(action.name), action);
+    }
+    for (final invalid in [
+      null,
+      'unknown',
+      1,
+      true,
+      ['shutter'],
+    ]) {
+      expect(QuickAction.parsePrimary(invalid), QuickAction.palette);
+    }
+  });
+
   test('unknown, duplicate and empty preferences are safe', () {
     expect(
       QuickAction.decode(['unknown', 'fixedScale', 'fixedScale', 'palette']),

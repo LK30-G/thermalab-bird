@@ -53,7 +53,16 @@ class AppStrings {
     QuickAction.zoom => 'Zoom',
     QuickAction.focusAssist => 'Focus assist',
     QuickAction.nightUi => 'Night vision UI',
+    QuickAction.highlight => 'Highlight',
+    QuickAction.shutter => 'Shutter',
   });
+
+  String quickActionShortName(QuickAction action) => switch (action) {
+    QuickAction.orientation => text('Orientation'),
+    QuickAction.focusAssist => text('Focus'),
+    QuickAction.nightUi => text('Night UI'),
+    _ => quickActionName(action),
+  };
 
   String orientationName(String mode, {bool short = false}) =>
       text(switch (mode) {
@@ -208,7 +217,13 @@ class AppStrings {
     'Language': '语言',
     'Screen orientation': '屏幕方向',
     'Viewer shortcuts': '主界面快捷栏',
-    'Use 3–5 shortcuts to keep the image clear.': '建议启用 3–5 项以减少画面遮挡。',
+    'Toolbar shortcut button': '拍照键旁快捷按钮',
+    'Shown in the margin bar next to the shutter; scrolls when full.':
+        '显示在拍照区旁的黑边栏中，超出时可滑动。',
+    'Orientation': '方向',
+    'Focus': '对焦',
+    'Night UI': '夜观',
+    'Hi {0}%': '高亮 {0}%',
     'Palette, rotation, mirroring, labels, layout': '调色板、旋转、镜像、标签和布局',
     'Tap the edit button at the top right of the main screen: all changes show live in the image.':
         '点按主界面右上方的编辑按钮，调整会实时显示在热像画面上。',
