@@ -413,17 +413,10 @@ class _ViewerPageState extends State<ViewerPage> with WidgetsBindingObserver {
                   );
               shortcuts = sideways
                   ? Rect.fromLTWH(
-                      topOnRight ? viewportSize.width - 8 - thickness : 20,
+                      topOnRight ? viewportSize.width - 8 - thickness : 8,
                       12,
                       thickness,
-                      math.max(
-                        0,
-                        viewportSize.height -
-                            12 -
-                            (topOnRight
-                                ? 12
-                                : math.min(viewportSize.height * .35, 130)),
-                      ),
+                      math.max(0, viewportSize.height - 24),
                     )
                   : Rect.fromLTWH(
                       8,
@@ -876,15 +869,19 @@ class _ViewerPageState extends State<ViewerPage> with WidgetsBindingObserver {
                       : 6 * size.shortestSide / 360;
                   final double freeW = size.width - 2 * margin - r.width;
                   final double freeH = size.height - 2 * margin - r.height;
+                  final (double startX, double startY) = sensorToDisplay(
+                    _dragStartFraction.dx,
+                    _dragStartFraction.dy,
+                    data.uiTurns,
+                  );
+                  final (double uiX, double uiY) = displayToSensor(
+                    startX + (freeW > 0 ? delta.dx / freeW : 0),
+                    startY + (freeH > 0 ? delta.dy / freeH : 0),
+                    data.uiTurns,
+                  );
                   final Offset pos = Offset(
-                    snapFraction(
-                      _dragStartFraction.dx +
-                          (freeW > 0 ? delta.dx / freeW : 0),
-                    ),
-                    snapFraction(
-                      _dragStartFraction.dy +
-                          (freeH > 0 ? delta.dy / freeH : 0),
-                    ),
+                    snapFraction(uiX),
+                    snapFraction(uiY),
                   );
                   c.setLayout(
                     el == 'clock'

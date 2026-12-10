@@ -353,6 +353,25 @@ Rect _place(Size size, Offset pos, double w, double h, double margin) {
   return Rect.fromLTWH(margin + pos.dx * freeW, margin + pos.dy * freeH, w, h);
 }
 
+/// Places an element from its normalized UI position on the physical canvas.
+Rect _placeTurned(
+  Size size,
+  Offset uiPos,
+  Size unrotated,
+  int uiTurns,
+  double margin,
+) {
+  final (double x, double y) = sensorToDisplay(uiPos.dx, uiPos.dy, uiTurns);
+  final Size dimensions = _turnedSize(unrotated, uiTurns);
+  return _place(
+    size,
+    Offset(x, y),
+    dimensions.width,
+    dimensions.height,
+    margin,
+  );
+}
+
 /// Draws the part of the camera picture that matches the thermal view.
 void _paintOverlay(
   Canvas canvas,
@@ -708,12 +727,11 @@ Rect scaleRect(Size size, SceneData data) =>
     _scaleBounds(size, data, _scaleGeometry(size, data));
 
 Rect _scaleBounds(Size size, SceneData data, _ScaleGeometry geometry) {
-  final dimensions = _turnedSize(geometry.plate.size, data.uiTurns);
-  return _place(
+  return _placeTurned(
     size,
     data.layout.scalePos,
-    dimensions.width,
-    dimensions.height,
+    geometry.plate.size,
+    data.uiTurns,
     6 * _unit(size),
   );
 }
@@ -798,15 +816,11 @@ Rect clockRect(Size size, SceneData data) {
 }
 
 Rect _clockBounds(Size size, SceneData data, TextPainter text, double unit) {
-  final dimensions = _turnedSize(
-    Size(text.width + 10 * unit, text.height + 5 * unit),
-    data.uiTurns,
-  );
-  return _place(
+  return _placeTurned(
     size,
     data.layout.clockPos,
-    dimensions.width,
-    dimensions.height,
+    Size(text.width + 10 * unit, text.height + 5 * unit),
+    data.uiTurns,
     0,
   );
 }

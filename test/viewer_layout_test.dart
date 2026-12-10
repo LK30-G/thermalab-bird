@@ -761,17 +761,69 @@ void main() {
 
     final original = await pixels(scene(0));
     final uprightLabels = await pixels(scene(0, labels: true));
-    for (final turns in [1, 3]) {
+    final uprightClock = clockRect(size, scene(0));
+    final uprightScale = scaleRect(size, scene(0));
+    final canvasBounds = Offset.zero & size;
+    final scaleMargin = 6 * size.shortestSide / 360;
+    for (final turns in [0, 1, 2, 3]) {
       expect(await pixels(scene(turns)), original);
       final rotated = scene(turns, labels: true);
-      expect(await pixels(rotated), isNot(uprightLabels));
+      if (turns != 0) expect(await pixels(rotated), isNot(uprightLabels));
       final clock = clockRect(size, rotated);
       final scale = scaleRect(size, rotated);
-      expect(clock.width, closeTo(clockRect(size, scene(0)).height, .001));
-      expect(scale.width, closeTo(scaleRect(size, scene(0)).height, .001));
-      expect(scale.height, closeTo(scaleRect(size, scene(0)).width, .001));
-      expect(clock.bottom, lessThanOrEqualTo(size.height));
-      expect(scale.right, lessThanOrEqualTo(size.width));
+      for (final (plate, upright) in [
+        (clock, uprightClock),
+        (scale, uprightScale),
+      ]) {
+        expect(
+          plate.width,
+          closeTo(turns.isOdd ? upright.height : upright.width, .001),
+        );
+        expect(
+          plate.height,
+          closeTo(turns.isOdd ? upright.width : upright.height, .001),
+        );
+        expect(plate.intersect(canvasBounds), plate);
+      }
+      final (
+        scaleEdge,
+        expectedEdge,
+        scaleMidpoint,
+        expectedMidpoint,
+      ) = switch (turns) {
+        0 => (
+          scale.right,
+          size.width - scaleMargin,
+          scale.center.dy,
+          size.height / 2,
+        ),
+        1 => (
+          scale.bottom,
+          size.height - scaleMargin,
+          scale.center.dx,
+          size.width / 2,
+        ),
+        2 => (scale.left, scaleMargin, scale.center.dy, size.height / 2),
+        _ => (scale.top, scaleMargin, scale.center.dx, size.width / 2),
+      };
+      expect(
+        scaleEdge,
+        closeTo(expectedEdge, .001),
+        reason: 'scale turn $turns',
+      );
+      expect(scaleMidpoint, closeTo(expectedMidpoint, .001));
+
+      final (corner, expectedCorner) = switch (turns) {
+        0 => (clock.bottomLeft, canvasBounds.bottomLeft),
+        1 => (clock.topLeft, canvasBounds.topLeft),
+        2 => (clock.topRight, canvasBounds.topRight),
+        _ => (clock.bottomRight, canvasBounds.bottomRight),
+      };
+      expect(
+        (corner - expectedCorner).distance,
+        lessThanOrEqualTo(.001),
+        reason: 'clock turn $turns',
+      );
     }
   });
 
@@ -1019,6 +1071,12 @@ void main() {
           isFalse,
           reason: '$turns: $shortcuts vs $clock',
         );
+        final scale = scaleRect(rect.size, data()).shift(rect.topLeft);
+        expect(
+          shortcuts.overlaps(scale),
+          isFalse,
+          reason: '$turns: $shortcuts vs $scale',
+        );
         final badge = find.text(zh ? '快门校准中…' : 'Shutter…');
         expect(shortcuts.overlaps(tester.getRect(badge)), isFalse);
         final zoomBadge = find.text('2x');
@@ -1133,6 +1191,67 @@ void main() {
             }
           }
         }
+      }
+      if (landscape) {
+        final layoutBeforeOverlayDrags = controller.layout;
+        final collapse = find.byTooltip(zh ? '收起编辑' : 'Collapse editing');
+        final expand = find.byTooltip(zh ? '展开编辑' : 'Expand editing');
+        await tester.tap(collapse);
+        await tester.pumpAndSettle();
+        for (final turns in [1, 3]) {
+          controller.deviceUiTurns = turns;
+          controller.setStreamState(connected: true);
+          for (final dragClock in [false, true]) {
+            const start = Offset(.8, .8);
+            await controller.setLayout(
+              layoutBeforeOverlayDrags.copyWith(
+                showCrosshair: false,
+                clockPos: dragClock ? start : null,
+                scalePos: dragClock ? null : start,
+              ),
+            );
+            await tester.pumpAndSettle();
+            expect(data().uiTurns, turns);
+            final bounds = dragClock ? clockRect : scaleRect;
+            Offset position() => dragClock
+                ? controller.layout.clockPos
+                : controller.layout.scalePos;
+            final plate = bounds(rect.size, data());
+            final margin = dragClock ? 0 : 6 * rect.size.shortestSide / 360;
+            final freeW = rect.width - plate.width - 2 * margin;
+            final freeH = rect.height - plate.height - 2 * margin;
+            final direction = turns == 1 ? 1.0 : -1.0;
+            final delta = Offset(.15 * freeW, -.2 * freeH) * direction;
+            await tester.dragFrom(rect.topLeft + plate.center, delta);
+            await tester.pumpAndSettle();
+            expect(
+              (bounds(rect.size, data()).center - plate.center - delta)
+                  .distance,
+              lessThanOrEqualTo(.001),
+              reason: '${dragClock ? 'clock' : 'scale'}, turn $turns',
+            );
+            expect(
+              (position() - const Offset(.6, .65)).distance,
+              lessThanOrEqualTo(1e-9),
+            );
+
+            final drag = await tester.startGesture(
+              rect.topLeft + bounds(rect.size, data()).center,
+            );
+            // Move to (.52, .52) in the UI frame, inside the centre snap zone.
+            await drag.moveBy(Offset(.13 * freeW, -.08 * freeH) * direction);
+            await tester.pumpAndSettle();
+            expect(position(), const Offset(.5, .5));
+
+            await drag.moveBy(delta * 6);
+            await drag.up();
+            await tester.pumpAndSettle();
+            expect(position(), Offset.zero);
+          }
+        }
+        await tester.tap(expand);
+        await controller.setLayout(layoutBeforeOverlayDrags);
+        await tester.pumpAndSettle();
       }
       final prefs = await SharedPreferences.getInstance();
       final savedLayout =
