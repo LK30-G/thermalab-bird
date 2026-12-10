@@ -170,7 +170,11 @@ class _StreamingController extends ProbeController {
   double focusRatio = 0;
 
   @override
+  double focusPeak = 0;
+
+  @override
   void resetFocusPeak() {
+    focusPeak = 0;
     focusRatio = 0;
     super.resetFocusPeak();
   }
@@ -571,7 +575,12 @@ void main() {
     await tester.tap(reset);
     await tester.pumpAndSettle(const Duration(milliseconds: 350));
     expect(c.focusRatio, 0);
+    await tester.tap(reset);
+    await tester.pump(const Duration(milliseconds: 60));
+    await tester.tap(reset);
+    await tester.pumpAndSettle(const Duration(milliseconds: 350));
     expect(capture.pureView, isFalse);
+    expect(reset.hitTestable(), findsOneWidget);
     final zoomBadge = find.text('2x');
     expect(zoomBadge, findsOneWidget);
     final layout = c.layout;
@@ -954,24 +963,35 @@ void main() {
         await tester.pumpAndSettle();
         expect(tester.getSize(painter), before);
         expect(tester.getRect(image), rect);
-        final placement = focusBarPlacement(
-          rect.size,
-          data(),
-          const Size(120, 28),
+        final shortcuts = tester.getRect(quickBar);
+        final focusMaterial = find.ancestor(
+          of: reset,
+          matching: find.byWidgetPredicate(
+            (w) => w is Material && w.color == Colors.black54,
+          ),
         );
-        expect(
-          placement,
-          isNotNull,
-          reason:
-              '$turns: $rect ${scaleRect(rect.size, data())} ${clockRect(rect.size, data())}',
-        );
-        final bar = placement!;
-        final absoluteBar = bar.shift(rect.topLeft);
+        final absoluteBar = tester.getRect(focusMaterial);
+        final bar = absoluteBar.shift(-rect.topLeft);
         expect(rect.intersect(absoluteBar), absoluteBar);
+        expect(absoluteBar.overlaps(shortcuts), isFalse);
+        expect(reset.hitTestable(), findsOneWidget);
+        if (turns == 3) {
+          controller.focusRatio = 1;
+          controller.focusPeak = 2;
+          await tester.tap(reset);
+          await tester.pumpAndSettle(const Duration(milliseconds: 350));
+          expect(controller.focusRatio, 0);
+          expect(controller.focusPeak, 0);
+          expect(capture.pureView, isFalse);
+        }
         expect(bar.overlaps(clockRect(rect.size, data())), isFalse);
         expect(bar.overlaps(scaleRect(rect.size, data())), isFalse);
-        expect(tester.getSize(progress), const Size(84, 7));
-        expect(tester.getSize(reset), const Size(28, 28));
+        final progressSize = tester.getSize(progress);
+        expect(progressSize.width, closeTo(84, .001));
+        expect(progressSize.height, closeTo(7, .001));
+        final resetSize = tester.getSize(reset);
+        expect(resetSize.width, closeTo(28, .001));
+        expect(resetSize.height, closeTo(28, .001));
         for (final widget in [reset, progress]) {
           final bounds = tester.getRect(widget);
           final paddedBar = absoluteBar.inflate(.001);

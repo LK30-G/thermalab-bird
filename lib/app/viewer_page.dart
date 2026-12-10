@@ -59,13 +59,24 @@ Rect? focusBarPlacement(
     ],
   ];
   final bool nearEdge = data.uiTurns == 1 || data.uiTurns == 2;
+  // If both outer edges are blocked, try the closest obstacle boundaries.
+  final innerEdges =
+      [
+        for (final rect in obstacles) ...[
+          (sideways ? rect.left : rect.top) - barSize.height,
+          sideways ? rect.right : rect.bottom,
+        ],
+      ]..sort((a, b) {
+        final double aInset = math.min(a - inset, far - a);
+        final double bInset = math.min(b - inset, far - b);
+        final int byInset = aInset.compareTo(bInset);
+        return byInset != 0
+            ? byInset
+            : (nearEdge ? a.compareTo(b) : b.compareTo(a));
+      });
   final edges = [
     if (nearEdge) ...[inset, far] else ...[far, inset],
-    // On compact scenes, slide inwards if both outer edges are blocked.
-    for (final rect in obstacles) ...[
-      (sideways ? rect.left : rect.top) - barSize.height,
-      sideways ? rect.right : rect.bottom,
-    ],
+    ...innerEdges,
   ];
   for (final edge in edges) {
     if (edge < inset || edge > far) continue;
@@ -386,46 +397,76 @@ class _ViewerPageState extends State<ViewerPage> with WidgetsBindingObserver {
           child: _toolbar(),
         );
         final Widget viewport = LayoutBuilder(
-          builder: (context, viewportBounds) => Stack(
-            fit: StackFit.expand,
-            children: [
-              ListenableBuilder(
-                listenable: c.frameTick,
-                builder: (context, _) =>
-                    Center(child: _sceneArea(viewportBounds.maxHeight)),
-              ),
-              if (!_editing && !_pureView) ...[
-                Positioned(
-                  top: 4,
-                  left: 8,
-                  right: 8,
-                  child: Align(
-                    alignment: !sideways || topOnRight
-                        ? Alignment.topLeft
-                        : Alignment.topRight,
-                    child: RotatedBox(quarterTurns: uiTurns, child: _badges()),
-                  ),
+          builder: (context, viewportBounds) {
+            final Size viewportSize = viewportBounds.biggest;
+            Rect? shortcuts;
+            if (!_editing &&
+                !_pureView &&
+                _dragging == null &&
+                c.quickActions.isNotEmpty) {
+              // Reserve the same text-scaled thickness for layout and avoidance.
+              final double thickness =
+                  14 +
+                  math.max(
+                    18.0,
+                    MediaQuery.textScalerOf(context).scale(13) * 1.5,
+                  );
+              shortcuts = sideways
+                  ? Rect.fromLTWH(
+                      topOnRight ? viewportSize.width - 8 - thickness : 20,
+                      12,
+                      thickness,
+                      math.max(
+                        0,
+                        viewportSize.height -
+                            12 -
+                            (topOnRight
+                                ? 12
+                                : math.min(viewportSize.height * .35, 130)),
+                      ),
+                    )
+                  : Rect.fromLTWH(
+                      8,
+                      viewportSize.height - 6 - thickness,
+                      math.max(0, viewportSize.width - 16),
+                      thickness,
+                    );
+            }
+            return Stack(
+              fit: StackFit.expand,
+              children: [
+                ListenableBuilder(
+                  listenable: c.frameTick,
+                  builder: (context, _) =>
+                      Center(child: _sceneArea(viewportSize, shortcuts)),
                 ),
-                if (c.quickActions.isNotEmpty && _dragging == null)
+                if (!_editing && !_pureView) ...[
                   Positioned(
-                    // A sideways clock is drawn flush with the scene's left edge.
-                    left: sideways ? (topOnRight ? null : 20) : 8,
-                    right: !sideways || topOnRight ? 8 : null,
-                    top: sideways ? 12 : null,
-                    // Leave room along the edge for the rotated clock.
-                    bottom: sideways
-                        ? (topOnRight
-                              ? 12
-                              : math.min(viewportBounds.maxHeight * .35, 130))
-                        : 6,
-                    child: RotatedBox(
-                      quarterTurns: uiTurns,
-                      child: _quickBar(),
+                    top: 4,
+                    left: 8,
+                    right: 8,
+                    child: Align(
+                      alignment: !sideways || topOnRight
+                          ? Alignment.topLeft
+                          : Alignment.topRight,
+                      child: RotatedBox(
+                        quarterTurns: uiTurns,
+                        child: _badges(),
+                      ),
                     ),
                   ),
+                  if (shortcuts != null)
+                    Positioned.fromRect(
+                      rect: shortcuts,
+                      child: RotatedBox(
+                        quarterTurns: uiTurns,
+                        child: _quickBar(),
+                      ),
+                    ),
+                ],
               ],
-            ],
-          ),
+            );
+          },
         );
         final Widget page = Scaffold(
           backgroundColor: Colors.black,
@@ -659,7 +700,7 @@ class _ViewerPageState extends State<ViewerPage> with WidgetsBindingObserver {
     );
   }
 
-  Widget _sceneArea(double viewportHeight) {
+  Widget _sceneArea(Size viewportSize, Rect? shortcuts) {
     if (_pureView &&
         (!c.streaming || c.image == null || c.calibrationPending)) {
       return GestureDetector(
@@ -861,31 +902,15 @@ class _ViewerPageState extends State<ViewerPage> with WidgetsBindingObserver {
           // The scene already rebuilds from frameTick, including this overlay.
           Rect? focusBar;
           if (!_pureView && _dragging == null && c.focusAssistEnabled) {
-            // On wide displays the horizontal shortcuts can reach into the
-            // bottom of the scene. Leave their row clear for the reset button.
-            final double shortcutHeight =
-                26 +
-                math.max(
-                  18.0,
-                  MediaQuery.textScalerOf(context).scale(13) * 1.5,
-                );
-            final double intrusion =
-                shortcutHeight - (viewportHeight - size.height) / 2;
+            final Offset sceneOrigin = Offset(
+              (viewportSize.width - size.width) / 2,
+              (viewportSize.height - size.height) / 2,
+            );
             focusBar = focusBarPlacement(
               size,
               data,
               _focusBarSize,
-              shortcuts:
-                  !data.uiTurns.isOdd &&
-                      c.quickActions.isNotEmpty &&
-                      intrusion > 0
-                  ? Rect.fromLTRB(
-                      0,
-                      size.height - intrusion,
-                      size.width,
-                      size.height,
-                    )
-                  : null,
+              shortcuts: shortcuts?.shift(-sceneOrigin),
             );
           }
           return trackPointerStart(
@@ -954,7 +979,11 @@ class _ViewerPageState extends State<ViewerPage> with WidgetsBindingObserver {
                       rect: focusBar,
                       child: RotatedBox(
                         quarterTurns: data.uiTurns,
-                        child: _focusBar(),
+                        child: GestureDetector(
+                          behavior: HitTestBehavior.opaque,
+                          onDoubleTap: () {},
+                          child: _focusBar(),
+                        ),
                       ),
                     ),
                   if (!_pureView)
