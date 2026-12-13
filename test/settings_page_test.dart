@@ -317,6 +317,24 @@ void main() {
     );
   }
 
+  testWidgets('center ring defaults on and persists independently', (
+    tester,
+  ) async {
+    final (:c, :prefs, capture: _) = await _mount(tester);
+    expect(c.dualCenterGuide, isTrue);
+    expect(prefs.containsKey('dualCenterGuide'), isFalse);
+    await _tap(tester, 'Center alignment ring');
+    expect(prefs.getBool('dualCenterGuide'), isFalse);
+    expect(c.viewSettings()['dualCenterGuide'], isFalse);
+    final restored = _Controller();
+    addTearDown(restored.dispose);
+    await restored.loadPreferences();
+    expect(restored.dualCenterGuide, isFalse);
+    await c.applySetting('dualCenterGuide', true);
+    expect(prefs.getBool('dualCenterGuide'), isTrue);
+    expect(c.viewSettings()['dualCenterGuide'], isTrue);
+  });
+
   testWidgets('shortcut page persists selection, updates summary and resets', (
     tester,
   ) async {

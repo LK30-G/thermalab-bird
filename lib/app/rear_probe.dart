@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:math' as math;
 import 'dart:ui' show FrameTiming, FramePhase;
 
 import 'package:flutter/material.dart';
@@ -6,13 +7,16 @@ import 'package:flutter/services.dart';
 
 import '../probe/probe_controller.dart';
 import 'app_strings.dart';
+import 'night_ui.dart';
 
 typedef RearProbeData = Map<Object?, Object?>;
 
-List<int> probeZoomSteps(num maximum) => [
-  for (final z in [1, 3, 10])
-    if (z <= maximum) z,
-];
+List<int> probeZoomSteps(num maximum) => maximum >= 10
+    ? [1, 3, 6, 10]
+    : [
+        for (final z in [1, 3, 6, 8])
+          if (z <= maximum) z,
+      ];
 
 /// One session shared by both shortcuts and the preview, owned by ViewerPage.
 class RearProbeController extends ChangeNotifier {
@@ -25,6 +29,21 @@ class RearProbeController extends ChangeNotifier {
   RearProbeData? get info => _info;
   RearProbeData? get lens => _lens;
   int get zoom => _zoom;
+  int get evMin => _info?['evMin'] as int? ?? 0;
+  int get evMax => _info?['evMax'] as int? ?? 0;
+  double get evStep => (_info?['evStep'] as num?)?.toDouble() ?? 0;
+  bool get supportsEv => evMin < evMax && evStep > 0;
+  int get evIndex => _evIndex;
+  int? get actualEv => _actualEv;
+  int _evIndex = 0, _evSerial = 0;
+  int? _actualEv;
+  int? _afState;
+  Timer? _firstDeadline;
+  String get exposureLabel {
+    final value = _evIndex * evStep;
+    return '${value > 0 ? "+" : ""}${value.toStringAsFixed(1)}';
+  }
+
   bool get mainRear => _mainRear;
   bool get busy => _busy;
   bool get low => _low;
@@ -71,6 +90,7 @@ class RearProbeController extends ChangeNotifier {
       if (_info == null) return;
       final id = _info!['texture'];
       if (call.method == 'first' && call.arguments == id && _first == null) {
+        _firstDeadline?.cancel();
         _first = _clock.elapsedMilliseconds - _started;
         notifyListeners();
         _log('first texture use ${_first}ms');
@@ -90,6 +110,10 @@ class RearProbeController extends ChangeNotifier {
   void _release() {
     _generation++;
     if (_timer != null) WidgetsBinding.instance.removeTimingsCallback(_timings);
+    _firstDeadline?.cancel();
+    _evIndex = 0;
+    _actualEv = null;
+    _afState = null;
     _timer?.cancel();
     _timer = null;
     _swaps.clear();
@@ -141,7 +165,7 @@ class RearProbeController extends ChangeNotifier {
   Future<void> start({RearProbeData? selected, bool reduced = false}) async {
     _release();
     final token = _generation;
-    _started = _clock.elapsedMilliseconds;
+    final tapAt = _clock.elapsedMilliseconds;
 
     _busy = true;
     _error = null;
@@ -158,6 +182,14 @@ class RearProbeController extends ChangeNotifier {
       if (!granted) {
         return stop('Camera permission denied');
       }
+      _started = _clock.elapsedMilliseconds;
+      _log('permission ${_started - tapAt}ms');
+      _firstDeadline = Timer(const Duration(seconds: 8), () {
+        if (token == _generation && _first == null) {
+          _log('首帧超时 $evidence');
+          stop('First frame timeout');
+        }
+      });
       final devices = await _channel.invokeListMethod<RearProbeData>('list');
       if (token != _generation) return;
       _inventory = List.unmodifiable(
@@ -233,20 +265,20 @@ class RearProbeController extends ChangeNotifier {
         _summary =
             'T2 ${fps(t - ticks)} skip ${c.skippedLiveRenders - skipped}  RGB ${fps(n - frames)}/${fps(u - used)}  ${parallel ? "并行" : "—"}';
         _firstUv ??= data['uv'] as String?;
+        _actualEv = data['ev'] as int?;
+        _afState = data['afState'] as int?;
         _evidence =
             'open=${data["opened"]} session=${data["configured"]} '
             'active=${data["active"] ?? "?"} mm=${data["mm"]} physical=${data["physicalResults"]} '
+            'ev=$_actualEv requested=$_evIndex afState=$_afState '
             'ratio=${data["ratio"]} crop=${data["crop"]} fail=${data["failures"]} lost=${data["lost"]}';
         _log(
           '$label ${_zoom}x $_summary rx=${c.framesReceived - received} gap=${c.sequenceGaps - gaps} $evidence',
         );
         if (_first == null && u > 0) {
+          _firstDeadline?.cancel();
           _first = now - _started;
           _log('first texture upper bound ${_first}ms');
-        }
-        if (_first == null && now - _started > 8000) {
-          _log('首帧超时 $evidence');
-          return stop('First frame timeout');
         }
         frames = n;
         used = u;
@@ -262,6 +294,47 @@ class RearProbeController extends ChangeNotifier {
         polling = false;
       }
     });
+  }
+
+  Future<bool> focusAt(double x, double y) async {
+    if (!rearMain) return false;
+    final token = _generation;
+    try {
+      final ok = await _channel.invokeMethod<bool>('focus', {
+        'x': x.clamp(0.0, 1.0),
+        'y': y.clamp(0.0, 1.0),
+      });
+      if (token != _generation) return false;
+      _log('focus $x,$y accepted=$ok');
+      return ok == true;
+    } catch (e) {
+      if (token == _generation) _log('focus $e');
+      return false;
+    }
+  }
+
+  Future<void> resetEv() => setEv(0);
+
+  Future<void> setEv(int value) async {
+    if (!supportsEv) return;
+    final target = value.clamp(evMin, evMax);
+    if (target == _evIndex) return;
+    final token = _generation, serial = ++_evSerial;
+    final previous = _evIndex;
+    _evIndex = target;
+    notifyListeners();
+    try {
+      final accepted = await _channel.invokeMethod<int>('ev', target);
+      if (token != _generation || serial != _evSerial) return;
+      _evIndex = accepted ?? target;
+      _error = null;
+    } catch (e) {
+      if (token != _generation || serial != _evSerial) return;
+      _evIndex = _actualEv ?? previous;
+      _error = e.toString();
+      _log('ev $e');
+    }
+    notifyListeners();
   }
 
   Future<void> setZoom(int z) async {
@@ -302,6 +375,8 @@ class RearProbeController extends ChangeNotifier {
 
   String buildReport({required int uiTurns}) => [
     'P9 $label $_info uiTurns=$uiTurns firstUV=$firstUv',
+    '$summary  first=${firstMs ?? "—"}ms swap=${swapMs ?? "—"}ms zoom=${zoom}x',
+    'EV $exposureLabel index=$evIndex actual=$actualEv afState=$_afState',
     'T2 render fps / busy skips / queue gaps (interval); RGB capture / texture fps',
     'fail / lost = Camera2 totals; first = texture use; swap = submit + raster estimate',
     'AF 0 off, 1 auto, 2 macro, 3 continuous video, 4 continuous picture, 5 EDOF',
@@ -317,12 +392,14 @@ class RearProbeView extends StatefulWidget {
     required this.probe,
     required this.turns,
     required this.controls,
+    required this.showCenterGuide,
     required this.thermal,
     this.onTogglePureView,
   });
   final RearProbeController probe;
   final int turns;
   final bool controls;
+  final bool showCenterGuide;
   final Widget thermal;
   final VoidCallback? onTogglePureView;
 
@@ -338,6 +415,7 @@ class _RearProbeViewState extends State<RearProbeView>
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
+    probe.addListener(_onSession);
   }
 
   @override
@@ -346,12 +424,14 @@ class _RearProbeViewState extends State<RearProbeView>
 
   @override
   void dispose() {
+    probe.removeListener(_onSession);
+    _fade?.cancel();
     WidgetsBinding.instance.removeObserver(this);
     super.dispose();
   }
 
   Future<void> _details() async {
-    final report = probe.buildReport(uiTurns: widget.turns);
+    String report() => probe.buildReport(uiTurns: widget.turns);
     final inventory = probe.inventory;
     final lens = probe.lens;
     final low = probe.low;
@@ -373,12 +453,16 @@ class _RearProbeViewState extends State<RearProbeView>
               child: Text(low ? '尝试 720p / 30' : '尝试 480p / 15'),
             ),
           TextButton(
-            onPressed: () => Clipboard.setData(ClipboardData(text: report)),
+            onPressed: () => Clipboard.setData(ClipboardData(text: report())),
             child: const Text('复制诊断记录'),
           ),
           Padding(
             padding: const EdgeInsets.all(12),
-            child: Text(report, style: const TextStyle(fontSize: 11)),
+            child: ListenableBuilder(
+              listenable: probe,
+              builder: (_, _) =>
+                  Text(report(), style: const TextStyle(fontSize: 11)),
+            ),
           ),
         ],
       ),
@@ -395,142 +479,273 @@ class _RearProbeViewState extends State<RearProbeView>
     child: IgnorePointer(child: child),
   );
 
-  Widget _preview(RearProbeData data) {
-    final texture = Center(
-      // SurfaceTexture UVs already orient the Camera2 pixels in
-      // the locked portrait display. Only transpose the layout
-      // dimensions for sideways sensors. UI turns affect controls.
+  Timer? _fade;
+  Offset? _point;
+  bool _visible = false;
+
+  @override
+  void didUpdateWidget(RearProbeView oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.probe != probe) {
+      oldWidget.probe.removeListener(_onSession);
+      probe.addListener(_onSession);
+      _clearFocus();
+    }
+  }
+
+  void _onSession() {
+    if (!probe.rearMain) _clearFocus();
+  }
+
+  void _clearFocus() {
+    _point = null;
+    _visible = false;
+    _fade?.cancel();
+  }
+
+  void _keepVisible() {
+    _fade?.cancel();
+    _fade = Timer(const Duration(milliseconds: 2800), () {
+      if (mounted) setState(() => _visible = false);
+    });
+  }
+
+  void _focus(Offset local, Size size) {
+    final point = Offset(
+      (local.dx / size.width).clamp(0, 1),
+      (local.dy / size.height).clamp(0, 1),
+    );
+    setState(() {
+      _point = point;
+      _visible = true;
+    });
+    _keepVisible();
+    unawaited(probe.focusAt(point.dx, point.dy));
+  }
+
+  bool get _inverted => widget.turns == 2;
+  Color get _ink => nightColor(context, Colors.white, const Color(0xFFEF9A9A));
+  Color get _accent =>
+      nightColor(context, Colors.amber, const Color(0xFFD32F2F));
+  BoxDecoration get _pill => BoxDecoration(
+    color: nightColor(
+      context,
+      const Color(0x99000000),
+      const Color(0xCC1A0404),
+    ),
+    borderRadius: BorderRadius.circular(24),
+    border: Border.all(width: .8, color: _ink.withValues(alpha: .55)),
+  );
+
+  Widget _small(Widget child) => Align(
+    alignment: _inverted ? Alignment.bottomLeft : Alignment.topRight,
+    child: FractionallySizedBox(
+      widthFactor: .32,
+      heightFactor: .32,
+      child: child,
+    ),
+  );
+
+  Widget _texture(RearProbeData data) {
+    // SurfaceTexture already orients the pixels in the portrait display.
+    final texture = Texture(textureId: data['texture'] as int);
+    return Center(
       child: AspectRatio(
-        aspectRatio: (data['turns'] as int).isOdd
-            ? (data['height'] as int) / (data['width'] as int)
-            : (data['width'] as int) / (data['height'] as int),
-        child: Texture(textureId: data['texture'] as int),
-      ),
-    );
-    return Align(
-      alignment: Alignment.topRight,
-      child: FractionallySizedBox(
-        widthFactor: probe.rearMain ? 1 : .32,
-        heightFactor: probe.rearMain ? 1 : .32,
-        child: probe.firstMs == null
-            ? IgnorePointer(child: texture)
-            : probe.rearMain
-            ? GestureDetector(
-                behavior: HitTestBehavior.opaque,
-                onDoubleTap: widget.onTogglePureView,
-                child: texture,
+        aspectRatio: _aspect(data),
+        child: probe.rearMain
+            ? LayoutBuilder(
+                builder: (context, bounds) => GestureDetector(
+                  behavior: HitTestBehavior.opaque,
+                  onDoubleTap: widget.onTogglePureView,
+                  onTapUp: (d) => _focus(d.localPosition, bounds.biggest),
+                  child: texture,
+                ),
               )
-            : _pip(texture),
+            : texture,
       ),
     );
+  }
+
+  double _aspect(RearProbeData data) {
+    final w = data['width'] as int, h = data['height'] as int;
+    return (data['turns'] as int).isOdd ? h / w : w / h;
   }
 
   @override
   Widget build(BuildContext context) => ListenableBuilder(
     listenable: probe,
-    builder: (context, _) => Stack(
-      fit: StackFit.expand,
-      children: [
-        if (!probe.rearMain) widget.thermal,
-        if (probe.info case final data?) _preview(data),
-        if (probe.rearMain)
-          Align(
-            alignment: Alignment.topRight,
-            child: FractionallySizedBox(
-              widthFactor: .32,
-              heightFactor: .32,
-              child: _pip(widget.thermal),
+    builder: (context, _) {
+      final data = probe.info;
+      final rear = probe.rearMain;
+      final l = AppStrings.of(context);
+      return Stack(
+        fit: StackFit.expand,
+        children: [
+          if (rear) _texture(data!) else widget.thermal,
+          if (data != null && widget.showCenterGuide)
+            IgnorePointer(
+              key: const ValueKey('dual-center-guide'),
+              child: CustomPaint(
+                painter: _CenterGuidePainter(
+                  nightColor(
+                    context,
+                    Colors.white.withValues(alpha: .88),
+                    const Color(0xFFD32F2F),
+                  ),
+                ),
+              ),
             ),
-          ),
-        // Never depend on ordinary controls: they can disappear in pure view
-        // or when the user removes both shortcuts during a session.
-        if (probe.running || probe.error != null) _bar(AppStrings.of(context)),
-      ],
-    ),
+          if (rear && _point != null) _focusLayer(data!, _point!, l),
+          if (rear)
+            _small(_pip(widget.thermal))
+          else if (data != null)
+            _small(
+              probe.firstMs == null
+                  ? IgnorePointer(child: _texture(data))
+                  : _pip(_texture(data)),
+            ),
+          if (data != null && probe.firstMs != null && widget.controls)
+            _zoomPill(data, l),
+          if (probe.evIndex != 0 && !_visible) _badge(l),
+          if (probe.running || probe.error != null) _exitPill(l),
+        ],
+      );
+    },
   );
 
-  Widget _bar(AppStrings l) {
-    final data = probe.info;
-    final error = probe.error;
+  Widget _zoomPill(RearProbeData data, AppStrings l) {
+    final mode = l.text(data['mode'] == '系统' ? 'System' : 'Digital');
     return Align(
-      alignment: Alignment.bottomLeft,
-      child: RotatedBox(
-        quarterTurns: widget.turns,
-        child: ColoredBox(
-          color: Colors.black87,
-          child: FittedBox(
-            fit: BoxFit.scaleDown,
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                if (error != null)
-                  ConstrainedBox(
-                    constraints: const BoxConstraints(maxWidth: 320),
-                    child: Text(
-                      l.text(
-                        error == RearProbeController.releasedMessage
-                            ? 'Rear camera released. Tap Dual to retry.'
-                            : error,
+      alignment: _inverted ? Alignment.topCenter : Alignment.bottomCenter,
+      child: Padding(
+        padding: const EdgeInsets.symmetric(vertical: 8),
+        child: Container(
+          key: const ValueKey('dual-zoom-pill'),
+          decoration: _pill,
+          height: 29,
+          padding: const EdgeInsets.symmetric(horizontal: 3),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            textDirection: _inverted ? TextDirection.rtl : TextDirection.ltr,
+            children: [
+              for (final z in probeZoomSteps(data['max'] as num))
+                Semantics(
+                  button: true,
+                  selected: probe.zoom == z,
+                  child: GestureDetector(
+                    behavior: HitTestBehavior.opaque,
+                    onTap: () => probe.setZoom(z),
+                    child: Container(
+                      width: 36,
+                      alignment: Alignment.center,
+                      decoration: BoxDecoration(
+                        borderRadius: BorderRadius.circular(18),
+                        color: probe.zoom == z ? _accent : null,
                       ),
-                      maxLines: 2,
-                      overflow: TextOverflow.ellipsis,
-                      style: const TextStyle(color: Colors.white),
-                    ),
-                  ),
-                if (data != null)
-                  Text(
-                    '${probe.summary}\n${probe.label}  ${l.text("First")} ${probe.firstMs ?? "—"} / ${l.text("Swap")} ${probe.swapMs ?? "—"} ms · ${l.text("Thermal recording only")}',
-                    style: const TextStyle(color: Colors.white, fontSize: 11),
-                  ),
-                Row(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    if (probe.busy)
-                      TextButton(
-                        key: const ValueKey('dual-camera-close'),
-                        onPressed: () => probe.stop(),
-                        child: Text(l.text('Cancel')),
-                      )
-                    else if (probe.active)
-                      IconButton(
-                        key: const ValueKey('dual-camera-close'),
-                        tooltip: l.text('Close dual camera'),
-                        onPressed: () => probe.stop(),
-                        icon: const Icon(Icons.close),
-                      ),
-                    if (error != null && !probe.running)
-                      IconButton(
-                        tooltip: l.text('Dismiss'),
-                        onPressed: probe.clearError,
-                        icon: const Icon(Icons.close),
-                      ),
-                    if (data != null) ...[
-                      IconButton(
-                        tooltip: l.text('Swap views'),
-                        onPressed: probe.firstMs == null ? null : probe.swap,
-                        icon: const Icon(Icons.swap_horiz),
-                      ),
-                      for (final z in probeZoomSteps(data['max'] as num))
-                        TextButton(
-                          onPressed: z == probe.zoom
-                              ? null
-                              : () => probe.setZoom(z),
-                          child: Text(
-                            '$z×${z == 1 ? "" : data["mode"]}',
-                            style: TextStyle(
-                              color: z == probe.zoom ? Colors.amber : null,
-                            ),
+                      child: RotatedBox(
+                        quarterTurns: widget.turns,
+                        child: Text(
+                          '$z×',
+                          style: TextStyle(
+                            fontFamily: 'monospace',
+                            fontSize: 10.5,
+                            color: probe.zoom == z ? Colors.black : _ink,
                           ),
                         ),
-                    ],
-                    if (probe.running || probe.inventory.isNotEmpty)
-                      IconButton(
-                        onPressed: _details,
-                        icon: const Icon(Icons.info_outline),
                       ),
-                  ],
+                    ),
+                  ),
                 ),
+              if (probe.zoom > 1)
+                Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: 4),
+                  child: RotatedBox(
+                    quarterTurns: widget.turns,
+                    child: Text(
+                      mode,
+                      style: TextStyle(
+                        fontSize: widget.turns.isOdd && !l.isZh ? 7.4 : 9.5,
+                        color: _ink,
+                      ),
+                      textScaler: TextScaler.noScaling,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                    ),
+                  ),
+                ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _exitPill(AppStrings l) {
+    final error = probe.error;
+    return Align(
+      alignment: _inverted ? Alignment.bottomRight : Alignment.topLeft,
+      child: Padding(
+        padding: const EdgeInsets.all(8),
+        child: DecoratedBox(
+          decoration: _pill,
+          child: RotatedBox(
+            quarterTurns: widget.turns,
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                if (probe.busy)
+                  TextButton(
+                    key: const ValueKey('dual-camera-close'),
+                    onPressed: () => probe.stop(),
+                    child: Text(
+                      l.text('Cancel'),
+                      style: TextStyle(color: _ink),
+                    ),
+                  )
+                else
+                  IconButton(
+                    key: probe.active
+                        ? const ValueKey('dual-camera-close')
+                        : null,
+                    tooltip: l.text(
+                      probe.active ? 'Close dual camera' : 'Dismiss',
+                    ),
+                    constraints: const BoxConstraints.tightFor(
+                      width: 42,
+                      height: 42,
+                    ),
+                    onPressed: probe.active
+                        ? () => probe.stop()
+                        : probe.clearError,
+                    icon: Icon(Icons.close, color: _ink, size: 22),
+                  ),
+                if (probe.running || probe.inventory.isNotEmpty)
+                  IconButton(
+                    key: const ValueKey('dual-camera-info'),
+                    constraints: const BoxConstraints.tightFor(
+                      width: 42,
+                      height: 42,
+                    ),
+                    onPressed: _details,
+                    icon: Icon(Icons.info_outline, color: _ink, size: 19),
+                  ),
+                if (error != null)
+                  Flexible(
+                    child: Container(
+                      constraints: const BoxConstraints(maxWidth: 260),
+                      padding: const EdgeInsets.only(right: 12),
+                      child: Text(
+                        l.text(
+                          error == RearProbeController.releasedMessage
+                              ? 'Rear camera released. Tap Dual to retry.'
+                              : error,
+                        ),
+                        maxLines: 2,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(color: _ink, fontSize: 12),
+                      ),
+                    ),
+                  ),
               ],
             ),
           ),
@@ -538,4 +753,214 @@ class _RearProbeViewState extends State<RearProbeView>
       ),
     );
   }
+
+  Widget _badge(AppStrings l) => Align(
+    alignment: _inverted ? Alignment.centerRight : Alignment.centerLeft,
+    child: Padding(
+      padding: const EdgeInsets.all(8),
+      child: RotatedBox(
+        quarterTurns: widget.turns,
+        child: Tooltip(
+          message: l.text('Reset exposure'),
+          child: GestureDetector(
+            key: const ValueKey('dual-ev-badge'),
+            onTap: probe.resetEv,
+            child: Container(
+              decoration: _pill,
+              padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 5),
+              child: Text(
+                '☀ ${probe.exposureLabel}',
+                style: TextStyle(fontSize: 11, color: _ink),
+              ),
+            ),
+          ),
+        ),
+      ),
+    ),
+  );
+
+  // Rotate only the controls. Convert the point from the letterboxed preview
+  // to the rotated overlay's local coordinates, never to the camera's UI axes.
+  Widget _focusLayer(RearProbeData data, Offset p, AppStrings l) =>
+      LayoutBuilder(
+        builder: (context, bounds) {
+          final viewport = bounds.biggest;
+          final preview = applyBoxFit(
+            BoxFit.contain,
+            Size(_aspect(data), 1),
+            viewport,
+          ).destination;
+          final x = (viewport.width - preview.width) / 2 + p.dx * preview.width;
+          final y =
+              (viewport.height - preview.height) / 2 + p.dy * preview.height;
+          final point = switch (widget.turns) {
+            1 => Offset(y, viewport.width - x),
+            2 => Offset(viewport.width - x, viewport.height - y),
+            3 => Offset(viewport.height - y, x),
+            _ => Offset(x, y),
+          };
+          final size = widget.turns.isOdd ? viewport.flipped : viewport;
+          // In visual coordinates keep the EV track out of the shutter strip,
+          // exit controls and PiP. Try both sides before moving along the edge.
+          final sideways = widget.turns.isOdd;
+          final left = widget.turns == 3 ? 44.0 : 4.0;
+          final right = size.width - (widget.turns == 1 ? 44 : 4);
+          final top = sideways ? 4.0 : 56.0;
+          final bottom = size.height - (sideways ? 4 : 44);
+          final h = math.min(154.0, math.max(0.0, bottom - top));
+          final pip = switch (widget.turns) {
+            1 => Alignment.topLeft,
+            3 => Alignment.bottomRight,
+            _ => Alignment.topRight,
+          }.inscribe(size * .32, Offset.zero & size);
+          final exit = switch (widget.turns) {
+            1 => Alignment.bottomLeft,
+            3 => Alignment.topRight,
+            _ => Alignment.topLeft,
+          }.inscribe(const Size(96, 56), Offset.zero & size);
+          Rect track(double x) => Rect.fromLTWH(
+            x.clamp(left, math.max(left, right - 48)),
+            (point.dy - h / 2).clamp(top, math.max(top, bottom - h)),
+            48,
+            h,
+          );
+          final candidates = [
+            track(point.dx + 34),
+            track(point.dx - 82),
+            track(size.width / 2 - 24),
+          ];
+          final frame = Rect.fromCenter(center: point, width: 56, height: 56);
+          final slider = candidates.firstWhere(
+            (rect) =>
+                !rect.overlaps(pip) &&
+                !rect.overlaps(exit) &&
+                !rect.overlaps(frame),
+            orElse: () => candidates.firstWhere(
+              (rect) => !rect.overlaps(pip) && !rect.overlaps(exit),
+              orElse: () => candidates.last,
+            ),
+          );
+          return IgnorePointer(
+            ignoring: !_visible,
+            child: AnimatedOpacity(
+              key: const ValueKey('dual-focus-ev-overlay'),
+              duration: const Duration(milliseconds: 160),
+              opacity: _visible ? 1 : 0,
+              onEnd: () {
+                if (!_visible && mounted) setState(() => _point = null);
+              },
+              child: RotatedBox(
+                quarterTurns: widget.turns,
+                child: Stack(
+                  children: [
+                    Positioned(
+                      left: (point.dx - 28).clamp(
+                        0,
+                        math.max(0.0, size.width - 56),
+                      ),
+                      top: (point.dy - 28).clamp(
+                        0,
+                        math.max(0.0, size.height - 56),
+                      ),
+                      child: IgnorePointer(
+                        child: Container(
+                          width: 56,
+                          height: 56,
+                          decoration: BoxDecoration(
+                            border: Border.all(color: _accent, width: 1.4),
+                          ),
+                        ),
+                      ),
+                    ),
+                    if (probe.supportsEv && h >= 64)
+                      Positioned.fromRect(rect: slider, child: _evControl(l)),
+                  ],
+                ),
+              ),
+            ),
+          );
+        },
+      );
+
+  Widget _evControl(AppStrings l) => DecoratedBox(
+    decoration: _pill,
+    child: Column(
+      children: [
+        Tooltip(
+          message: l.text('Reset exposure'),
+          child: GestureDetector(
+            key: const ValueKey('dual-ev-reset'),
+            behavior: HitTestBehavior.opaque,
+            onTap: () {
+              _keepVisible();
+              probe.resetEv();
+            },
+            child: Padding(
+              padding: const EdgeInsets.only(top: 4),
+              child: Column(
+                children: [
+                  Icon(Icons.wb_sunny_outlined, color: _accent, size: 16),
+                  Text(
+                    probe.exposureLabel,
+                    style: TextStyle(color: _ink, fontSize: 11),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ),
+        Expanded(
+          child: RotatedBox(
+            quarterTurns: 3,
+            child: Slider(
+              min: probe.evMin.toDouble(),
+              max: probe.evMax.toDouble(),
+              divisions: probe.evMax - probe.evMin,
+              value: probe.evIndex.toDouble(),
+              activeColor: _accent,
+              inactiveColor: _ink.withValues(alpha: .6),
+              onChangeStart: (_) => _fade?.cancel(),
+              onChanged: (value) {
+                _keepVisible();
+                probe.setEv(value.round());
+              },
+              onChangeEnd: (_) => _keepVisible(),
+            ),
+          ),
+        ),
+      ],
+    ),
+  );
+}
+
+class _CenterGuidePainter extends CustomPainter {
+  const _CenterGuidePainter(this.color);
+  final Color color;
+  @override
+  void paint(Canvas canvas, Size size) {
+    final rect = Rect.fromCenter(
+      center: size.center(Offset.zero),
+      width: (size.shortestSide * .18).clamp(48, 104),
+      height: (size.shortestSide * .18).clamp(48, 104),
+    );
+    final paint = Paint()..style = PaintingStyle.stroke;
+    for (final stroke in [(Colors.black54, 2.4), (color, 1.2)]) {
+      paint
+        ..color = stroke.$1
+        ..strokeWidth = stroke.$2;
+      for (int i = 0; i < 4; i++) {
+        canvas.drawArc(
+          rect,
+          (10 + 90 * i) * math.pi / 180,
+          70 * math.pi / 180,
+          false,
+          paint,
+        );
+      }
+    }
+  }
+
+  @override
+  bool shouldRepaint(_CenterGuidePainter oldDelegate) =>
+      oldDelegate.color != color;
 }

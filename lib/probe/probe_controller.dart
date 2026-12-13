@@ -318,6 +318,7 @@ class ProbeController extends ChangeNotifier {
   double get zoomFactor => _zoomFactor;
 
   bool focusAssistEnabled = true;
+  bool dualCenterGuide = true;
   final FocusAssistMeter _focusMeter = FocusAssistMeter();
   double get focusScore => _focusMeter.score;
   double get focusPeak => _focusMeter.peakScore;
@@ -336,6 +337,14 @@ class ProbeController extends ChangeNotifier {
 
   void cycleZoom() =>
       setZoomFactor(zoomFactor >= 3.8 ? 1 : (zoomFactor < 2 ? 2 : 4));
+
+  Future<void> setDualCenterGuide(bool enabled) async {
+    if (dualCenterGuide == enabled) return;
+    dualCenterGuide = enabled;
+    notifyListeners();
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setBool('dualCenterGuide', enabled);
+  }
 
   Future<void> setFocusAssistEnabled(bool enabled) async {
     if (focusAssistEnabled == enabled) return;
@@ -574,6 +583,7 @@ class ProbeController extends ChangeNotifier {
   Future<void> loadPreferences() async {
     final SharedPreferences prefs = await SharedPreferences.getInstance();
     orientationMode = ScreenOrientationMode.parse(prefs.get('orientationMode'));
+    dualCenterGuide = prefs.getBool('dualCenterGuide') ?? true;
     focusAssistEnabled = prefs.getBool('focusAssistEnabled') ?? true;
     appLanguage = AppLanguage.parse(prefs.get('appLanguage'));
     primaryToolbarAction = QuickAction.parsePrimary(prefs.get('primaryToolbarAction'));
@@ -647,6 +657,7 @@ class ProbeController extends ChangeNotifier {
     'highlightSpan': highlightSpan,
     'quarterTurns': quarterTurns,
     'minSpan': minSpan,
+    'dualCenterGuide': dualCenterGuide,
     'focusAssistEnabled': focusAssistEnabled,
     'fixedScale': fixedScale,
     'fixedMin': fixedMin,
@@ -690,6 +701,9 @@ class ProbeController extends ChangeNotifier {
         if (value is! bool) return;
         volumeKeysEnabled = value;
         await prefs.setBool(key, value);
+      case 'dualCenterGuide':
+        if (value is bool) await setDualCenterGuide(value);
+        return;
       case 'focusAssistEnabled':
         if (value is bool) await setFocusAssistEnabled(value);
         return;

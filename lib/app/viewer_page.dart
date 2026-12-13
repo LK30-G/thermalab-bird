@@ -359,6 +359,7 @@ class _ViewerPageState extends State<ViewerPage> with WidgetsBindingObserver {
                       Expanded(
                         child: RearProbeView(
                           probe: _rearProbe,
+                          showCenterGuide: c.dualCenterGuide,
                           onTogglePureView: _editing ? null : _togglePureView,
                           turns: uiTurns,
                           controls: !_editing && !_pureView,

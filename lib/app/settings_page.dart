@@ -81,6 +81,16 @@ class SettingsPage extends StatelessWidget {
                   onChanged: c.setFocusAssistEnabled,
                 ),
                 SwitchListTile(
+                  title: Text(l.text('Center alignment ring')),
+                  subtitle: Text(
+                    l.text(
+                      'Fixed center ring in dual camera; never saved to photos or video',
+                    ),
+                  ),
+                  value: c.dualCenterGuide,
+                  onChanged: c.setDualCenterGuide,
+                ),
+                SwitchListTile(
                   title: Text(l.text('Volume key shortcuts')),
                   subtitle: Text(
                     l.text('Volume up: zoom / Volume down: shutter correction'),

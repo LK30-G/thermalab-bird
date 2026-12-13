@@ -75,6 +75,14 @@ void main() {
         expect(chinese.quickActionShortName(action), shortZh);
       }
       for (final (en, zh) in [
+        ('Center alignment ring', '双摄中心定位圈'),
+        (
+          'Fixed center ring in dual camera; never saved to photos or video',
+          '双摄开启时在画面中心叠加固定定位圈，不写入照片与录像',
+        ),
+        ('Reset exposure', '曝光归零'),
+        ('Digital', '数字'),
+        ('System', '系统'),
         ('Starting…', '启动中…'),
         ('Close dual camera', '关闭双摄'),
         ('Swap views', '交换画面'),

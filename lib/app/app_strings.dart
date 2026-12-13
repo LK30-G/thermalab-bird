@@ -328,6 +328,12 @@ class AppStrings {
     'About': '关于',
     'Point the camera at a surface that has the same temperature everywhere: a plain wall, a closed door, or a sheet of paper held a few centimetres in front of the lens (blurry is fine). Keep it filling the whole picture and hold still for about three seconds.':
         '将热像仪对准温度均匀的平墙、关闭的门，或放在镜头前几厘米的纸张。让表面填满整个画面（模糊也可以），保持静止约三秒。',
+    'Center alignment ring': '双摄中心定位圈',
+    'Fixed center ring in dual camera; never saved to photos or video':
+        '双摄开启时在画面中心叠加固定定位圈，不写入照片与录像',
+    'Reset exposure': '曝光归零',
+    'Digital': '数字',
+    'System': '系统',
     'Dual camera': '双摄寻鸟',
     'Dual': '双摄',
     'Starting…': '启动中…',

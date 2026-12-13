@@ -1487,6 +1487,7 @@ void main() {
         await tester.pumpAndSettle();
         final title = find.text('Toolbar shortcut button');
         await tester.ensureVisible(title);
+        await tester.pumpAndSettle();
         await tester.tap(title);
         await tester.pumpAndSettle();
         final option = find.descendant(
@@ -1506,6 +1507,7 @@ void main() {
         await tester.pumpAndSettle();
         final row = find.text('Viewer shortcuts');
         await tester.ensureVisible(row);
+        await tester.pumpAndSettle();
         await tester.tap(row);
         await tester.pumpAndSettle();
         final check = find.widgetWithText(CheckboxListTile, 'Dual camera');
@@ -1519,6 +1521,11 @@ void main() {
         await tester.pumpAndSettle();
       }
 
+      final guide=find.byKey(const ValueKey('dual-center-guide'));
+      final pill=find.byKey(const ValueKey('dual-zoom-pill'));
+      expect(c.dualCenterGuide,isTrue);
+      expect(guide,findsNothing);
+      final original=buildScene(c)!;
       await configure('Dual camera');
       expect(find.text('Dual camera'), findsOneWidget);
       expect(find.text('Dual'), findsOneWidget);
@@ -1536,15 +1543,31 @@ void main() {
       await tester.tap(quick);
       await tester.pumpAndSettle();
       expect(color(primary), active);
+      expect(guide,findsOneWidget);
+      final exported=buildScene(c)!;
+      expect(exported.image,same(original.image));
+      expect(exported.layout,same(original.layout));
+      expect(exported.crop,original.crop);
+      expect(exported.overlay,isNull);
+      expect(exported.markers.length,original.markers.length);
+      await c.setDualCenterGuide(false);
+      await tester.pump();
+      expect(guide,findsNothing);
+      await c.setDualCenterGuide(true);
       await tester.pump(const Duration(seconds: 1));
       await tester.pump();
       expect(find.byKey(const ValueKey('dual-camera-pip')), findsOneWidget);
+      expect(pill,findsOneWidget);
+      expect(guide,findsOneWidget);
       await tester.tap(find.byType(Texture));
       await tester.pump(const Duration(milliseconds: 60));
       await tester.tap(find.byType(Texture));
       await tester.pumpAndSettle();
       expect(capture.pureView, isTrue);
       expect(primary, findsNothing);
+      expect(guide,findsOneWidget);
+      expect(pill,findsNothing);
+      expect(calls, isNot(contains('focus')));
       expect(close.hitTestable(), findsOneWidget);
       await tester.tap(find.byKey(const ValueKey('dual-camera-pip')));
       await tester.pumpAndSettle();
@@ -1633,6 +1656,7 @@ void main() {
         await tester.pumpAndSettle();
         final title = find.text('Toolbar shortcut button');
         await tester.ensureVisible(title);
+        await tester.pumpAndSettle();
         await tester.tap(title);
         await tester.pumpAndSettle();
         final option = find.descendant(

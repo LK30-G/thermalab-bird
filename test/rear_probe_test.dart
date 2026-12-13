@@ -4,12 +4,17 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:t2s_thermal/app/rear_probe.dart';
+import 'package:t2s_thermal/app/night_ui.dart';
+// ignore: deprecated_member_use
+import 'package:flutter_localizations/flutter_localizations.dart';
 import 'package:t2s_thermal/probe/probe_controller.dart';
 
 class _Probe implements ProbeController {
+  Completer<bool>? permission;
   bool granted = true;
   @override
-  Future<bool> ensureCameraPermission() async => granted;
+  Future<bool> ensureCameraPermission() async =>
+      permission?.future ?? Future.value(granted);
   @override
   final frameTick = ValueNotifier<int>(10);
   @override
@@ -29,8 +34,9 @@ class _Probe implements ProbeController {
 void main() {
   test('only offer supported fixed ratios', () {
     expect(probeZoomSteps(1), [1]);
-    expect(probeZoomSteps(9.99), [1, 3]);
-    expect(probeZoomSteps(30), [1, 3, 10]);
+    expect(probeZoomSteps(5), [1, 3]);
+    expect(probeZoomSteps(8), [1, 3, 6, 8]);
+    expect(probeZoomSteps(10), [1, 3, 6, 10]);
   });
 
   testWidgets(
@@ -74,6 +80,7 @@ void main() {
           home: Scaffold(
             body: RearProbeView(
               probe: probe,
+              showCenterGuide: true,
               turns: 0,
               controls: false,
               thermal: const Text('T2'),
@@ -119,6 +126,7 @@ void main() {
     },
   );
 
+  _interactionTests();
   for (final sensor in [0, 1, 2, 3]) {
     _testSensor(sensor);
   }
@@ -159,6 +167,7 @@ void _testSensor(int sensor) {
           home: Scaffold(
             body: RearProbeView(
               probe: probe,
+              showCenterGuide: true,
               controls: false,
               turns: turns,
               thermal: GestureDetector(
@@ -188,14 +197,22 @@ void _testSensor(int sensor) {
         tester.getSize(find.text('T2')),
       );
       expect(find.text('10×系统'), findsNothing);
-      await tester.tap(find.text('3×系统'));
+      expect(find.byKey(const ValueKey('dual-zoom-pill')), findsNothing);
+      await probe.setZoom(3);
       await tester.pump();
       expect(calls, contains('zoom'));
       c.framesReceived++;
       c.frameTick.value++;
       await tester.pump(const Duration(seconds: 1));
       await tester.pump();
-      expect(find.textContaining('并行'), findsOneWidget);
+      expect(probe.summary, contains('并行'));
+      expect(find.textContaining('并行'), findsNothing);
+      expect(find.byIcon(Icons.swap_horiz), findsNothing);
+      expect(find.byKey(const ValueKey('dual-zoom-pill')), findsNothing);
+      expect(
+        find.byKey(const ValueKey('dual-camera-info')).hitTestable(),
+        findsOneWidget,
+      );
       Future<void> verifyTexture(double fraction) async {
         for (final turns in [0, 1, 2, 3]) {
           await layout(turns);
@@ -235,7 +252,7 @@ void _testSensor(int sensor) {
       await tester.pump();
       expect(probe.rearMain, isTrue);
       expect(taps, 0);
-      await tester.tap(find.byIcon(Icons.swap_horiz));
+      await tester.tap(pip);
       await tester.pump();
       expect(probe.rearMain, isFalse);
       expect(calls.where((s) => s == 'start'), hasLength(1));
@@ -255,4 +272,259 @@ void _testSensor(int sensor) {
       expect(find.byType(Texture), findsNothing);
     },
   );
+}
+
+void _interactionTests() {
+  for (final ev in [false, true]) {
+    testWidgets(
+      'delayed permission, texture focus, swap and EV supported=$ev',
+      (tester) async {
+        final permission = Completer<bool>();
+        final c = _Probe()..permission = permission;
+        final probe = RearProbeController(controller: c);
+        final messenger = tester.binding.defaultBinaryMessenger;
+        const channel = MethodChannel('bird/rear');
+        final focus = <Map>[];
+        final exposure = <int>[];
+        int doubles = 0;
+        messenger.setMockMethodCallHandler(channel, (call) async {
+          switch (call.method) {
+            case 'list':
+              return [
+                {'id': '0', 'logical': false},
+              ];
+            case 'start':
+              return {
+                'texture': 9,
+                'width': 1280,
+                'height': 720,
+                'turns': 1,
+                'mode': '数字',
+                'max': 8.0,
+                'evMin': ev ? -6 : 0,
+                'evMax': ev ? 6 : 0,
+                'evStep': 1 / 3,
+              };
+            case 'stats':
+              return {
+                'frames': 30,
+                'consumed': 30,
+                'ev': exposure.lastOrNull ?? 0,
+                'afState': 4,
+              };
+            case 'ev':
+              exposure.add(call.arguments as int);
+              return call.arguments;
+            case 'focus':
+              focus.add(call.arguments as Map);
+              return true;
+            default:
+              return null;
+          }
+        });
+        addTearDown(() {
+          probe.dispose();
+          messenger.setMockMethodCallHandler(channel, null);
+          tester.view.resetPhysicalSize();
+          tester.view.resetDevicePixelRatio();
+        });
+        tester.view.devicePixelRatio = 1;
+        tester.view.physicalSize = const Size(360, 520);
+        final texture = find.byType(Texture);
+        Finder key(String name) => find.byKey(ValueKey('dual-$name'));
+        final pip = key('camera-pip'),
+            guide = key('center-guide'),
+            pill = key('zoom-pill');
+        final close = key('camera-close'), info = key('camera-info');
+        Future<void> layout({
+          int turns = 0,
+          bool night = false,
+          String language = 'en',
+          bool ring = true,
+          bool controls = true,
+        }) async {
+          await tester.pumpWidget(
+            MaterialApp(
+              theme: birdTheme(nightUi: night),
+              locale: Locale(language),
+              supportedLocales: const [Locale('zh'), Locale('en')],
+              // ignore: deprecated_member_use
+              localizationsDelegates: GlobalMaterialLocalizations.delegates,
+              home: Scaffold(
+                body: RearProbeView(
+                  probe: probe,
+                  controls: controls,
+                  turns: turns,
+                  showCenterGuide: ring,
+                  onTogglePureView: () => doubles++,
+                  thermal: const Center(
+                    child: AspectRatio(
+                      key: ValueKey('thermal'),
+                      aspectRatio: 4 / 3,
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          );
+          await tester.pumpAndSettle();
+        }
+
+        final thermal = find.byKey(const ValueKey('thermal'));
+        await layout();
+        final original = tester.getRect(thermal);
+        final pending = probe.start();
+        await tester.pump(const Duration(seconds: 10));
+        expect(probe.busy, isTrue);
+        permission.complete(true);
+        await pending;
+        await tester.pump();
+        expect(probe.firstMs, isNull);
+        expect(pill, findsNothing);
+        await probe.setZoom(3);
+        expect(probe.error, isNull);
+        await tester.pump(const Duration(seconds: 1));
+        await tester.pump();
+        expect(probe.rearMain, isTrue);
+        expect(pill, findsOneWidget);
+        expect(find.text('Digital'), findsOneWidget);
+        for (final night in [false, true]) {
+          for (final language in ['en', 'zh']) {
+            for (int t = 0; t < 4; t++) {
+              await layout(turns: t, language: language, night: night);
+              expect(tester.takeException(), isNull);
+              final rgb = tester.getRect(texture);
+              final center = tester.getCenter(guide);
+              expect(center, rgb.center);
+              final colors = night ? const Color(0xFFEF9A9A) : Colors.white;
+              for (final action in [close, info]) {
+                final icon = find.descendant(
+                  of: action,
+                  matching: find.byType(Icon),
+                );
+                expect(tester.widget<Icon>(icon).color, colors);
+                expect(
+                  tester.getSize(action).shortestSide,
+                  greaterThanOrEqualTo(40),
+                );
+                expect(
+                  tester.getRect(action).overlaps(tester.getRect(pip)),
+                  isFalse,
+                );
+                expect(
+                  tester.getRect(action).overlaps(tester.getRect(pill)),
+                  isFalse,
+                );
+              }
+              expect(tester.widget<Text>(find.text('1×')).style!.color, colors);
+              expect(
+                tester.getRect(pill).overlaps(tester.getRect(pip)),
+                isFalse,
+              );
+              expect(tester.getRect(pill).height, lessThanOrEqualTo(30));
+              expect(tester.getRect(pill).top, t == 2 ? 8 : 483);
+              await tester.tap(pip);
+              await tester.pump();
+              expect(tester.getRect(thermal), original);
+              expect(tester.getCenter(guide), center);
+              await tester.tap(pip);
+              await tester.pump();
+            }
+          }
+        }
+        expect(focus, isEmpty);
+        await layout(ring: false, controls: false);
+        expect(guide, findsNothing);
+        expect(pill, findsNothing);
+        expect(close.hitTestable(), findsOneWidget);
+        expect(info.hitTestable(), findsOneWidget);
+        await layout();
+        await tester.tap(texture);
+        await tester.pump(const Duration(milliseconds: 60));
+        await tester.tap(texture);
+        await tester.pumpAndSettle();
+        expect(doubles, 1);
+        expect(focus, isEmpty);
+        Future<void> tapFocus() async {
+          final rect = tester.getRect(texture);
+          await tester.tapAt(
+            rect.topLeft + Offset(.25 * rect.width, .65 * rect.height),
+          );
+          await tester.pump(const Duration(milliseconds: 350));
+          await tester.pumpAndSettle();
+          expect(focus.last['x'], closeTo(.25, .001));
+          expect(focus.last['y'], closeTo(.65, .001));
+          expect(key('focus-ev-overlay'), findsOneWidget);
+        }
+
+        await tapFocus();
+        if (!ev) {
+          expect(find.byType(Slider), findsNothing);
+          expect(key('ev-reset'), findsNothing);
+        } else {
+          final slider = find.byType(Slider);
+          await tester.drag(slider, const Offset(0, -36));
+          await tester.pumpAndSettle();
+          expect(exposure.last, greaterThan(0));
+          expect(exposure.toSet().length, exposure.length);
+          await tester.tap(key('ev-reset'));
+          await tester.pump();
+          expect(exposure.last, 0);
+          await probe.setEv(20);
+          expect(exposure.last, 6);
+          await tester.tap(find.text('8×'));
+          await tester.pump();
+          expect(probe.zoom, 8);
+          expect(probe.evIndex, 6);
+        }
+        await tester.pump(const Duration(milliseconds: 2850));
+        await tester.pumpAndSettle();
+        expect(key('focus-ev-overlay'), findsNothing);
+        if (ev) {
+          expect(probe.actualEv, 6);
+          expect(probe.buildReport(uiTurns: 0), contains('actual=6'));
+          await tester.tap(key('ev-badge'));
+          await tester.pump();
+          expect(exposure.last, 0);
+          expect(key('ev-badge'), findsNothing);
+          for (int t = 0; t < 4; t++) {
+            await layout(turns: t);
+            await tapFocus();
+            final slider = find.byType(Slider);
+            expect(
+              tester.getRect(slider).overlaps(tester.getRect(pip)),
+              isFalse,
+            );
+            await tester.drag(
+              slider,
+              const [
+                Offset(0, -38),
+                Offset(38, 0),
+                Offset(0, 38),
+                Offset(-38, 0),
+              ][t],
+            );
+            await tester.pumpAndSettle();
+            expect(probe.evIndex, greaterThan(0));
+            await tester.tap(key('ev-reset'));
+            await tester.pump();
+            expect(probe.evIndex, 0);
+            await tester.pump(const Duration(seconds: 3));
+            await tester.pumpAndSettle();
+          }
+          await probe.setEv(-3);
+          probe.swap();
+          expect(probe.evIndex, -3);
+          await probe.start(selected: probe.inventory.first);
+          expect(probe.evIndex, 0);
+          await probe.setEv(2);
+          probe.stop();
+          await probe.start();
+          expect(probe.evIndex, 0);
+        }
+        probe.stop();
+        await tester.pump();
+      },
+    );
+  }
 }
