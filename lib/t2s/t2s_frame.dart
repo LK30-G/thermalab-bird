@@ -319,15 +319,17 @@ class T2sFrame {
     final SensorProfile? profile = SensorProfile.forWidth(frameWidth);
     if (profile == null || frameHeight <= kMetadataRows) return null;
     final int wordCount = frameWidth * frameHeight;
-    if (payload.lengthInBytes < wordCount * 2) return null;
-
-    // Copy into a fresh, 2-byte aligned buffer.
-    final Uint8List data = Uint8List.fromList(
-      payload.sublist(0, wordCount * 2),
-    );
-    final Uint16List words = data.buffer.asUint16List(0, wordCount);
-    final ByteData bytes = data.buffer.asByteData();
-
+    final int byteCount = wordCount * 2;
+    if (payload.lengthInBytes < byteCount) return null;
+    // One aligned snapshot owns both the raw export and the counts view.
+    final data = Uint8List(byteCount)..setRange(0, byteCount, payload);
+    final bytes = data.buffer.asByteData();
+    final words = Endian.host == Endian.little
+        ? data.buffer.asUint16List(0, wordCount)
+        : Uint16List.fromList([
+            for (int i = 0; i < wordCount; i++)
+              bytes.getUint16(i * 2, Endian.little),
+          ]);
     final int imageHeight = frameHeight - kMetadataRows;
     final int imageWords = frameWidth * imageHeight;
     final T2sMetadata meta = T2sMetadata.parse(
@@ -341,7 +343,7 @@ class T2sFrame {
       profile: profile,
       width: frameWidth,
       height: imageHeight,
-      counts: Uint16List.fromList(words.sublist(0, imageWords)),
+      counts: Uint16List.sublistView(words, 0, imageWords),
       meta: meta,
       rawBytes: data,
     );
@@ -357,10 +359,9 @@ class T2sFrame {
   ) {
     if (frameHeight.isOdd || frameHeight < 4) return null;
     final int wordCount = frameWidth * frameHeight;
-    if (payload.lengthInBytes < wordCount * 2) return null;
-    final Uint8List data = Uint8List.fromList(
-      payload.sublist(0, wordCount * 2),
-    );
+    final int byteCount = wordCount * 2;
+    if (payload.lengthInBytes < byteCount) return null;
+    final data = Uint8List(byteCount)..setRange(0, byteCount, payload);
     final ByteData bytes = data.buffer.asByteData();
     final int imageHeight = frameHeight ~/ 2;
     final int n = frameWidth * imageHeight;

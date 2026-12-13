@@ -163,6 +163,63 @@ void main() {
     },
   );
 
+  testWidgets(
+    'statistics refresh the open report without rebuilding camera controls',
+    (tester) async {
+      final probe = RearProbeController(controller: _Probe());
+      const channel = MethodChannel('bird/rear');
+      final messenger = tester.binding.defaultBinaryMessenger;
+      int samples = 0;
+      messenger.setMockMethodCallHandler(
+        channel,
+        (call) async => switch (call.method) {
+          'list' => [
+            {'id': '0', 'logical': true},
+          ],
+          'start' => {
+            'texture': 8,
+            'width': 1280,
+            'height': 720,
+            'turns': 1,
+            'max': 5.0,
+            'mode': '系统',
+          },
+          'stats' => {'frames': 30, 'consumed': 28, 'afState': ++samples},
+          _ => null,
+        },
+      );
+      addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
+      addTearDown(probe.dispose);
+      await tester.pumpWidget(
+        const MaterialApp(home: Scaffold(body: Text('open'))),
+      );
+      await probe.start();
+      await tester.pump(const Duration(seconds: 1));
+      expect(probe.firstMs, isNotNull);
+      int rebuilds = 0;
+      probe.addListener(() => rebuilds++);
+      final before = probe.statsTick.value;
+      unawaited(
+        showRearProbeDetailsDialog(
+          tester.element(find.text('open')),
+          probe,
+          uiTurns: 0,
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(find.textContaining('afState=1'), findsOneWidget);
+      for (int i = 0; i < 3; i++) {
+        await tester.pump(const Duration(seconds: 1));
+        await tester.pump();
+      }
+      expect(rebuilds, 0);
+      expect(probe.statsTick.value - before, greaterThanOrEqualTo(3));
+      expect(find.textContaining('afState=4'), findsOneWidget);
+      Navigator.of(tester.element(find.byType(SimpleDialog))).pop();
+      await tester.pumpAndSettle();
+    },
+  );
+
   _interactionTests();
   for (final sensor in [0, 1, 2, 3]) {
     _testSensor(sensor);

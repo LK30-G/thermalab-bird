@@ -70,12 +70,77 @@ class ModelSettings {
   );
 }
 
+/// Inputs that affect the table, excluding per-frame measurements.
+class TemperatureTableKey {
+  TemperatureTableKey.linear(ModelSettings settings)
+    : _fields = [true, settings.userOffset];
+
+  TemperatureTableKey.radiometric(
+    T2sMetadata meta,
+    SensorProfile profile,
+    ModelSettings settings,
+  ) : _fields = [
+        false,
+        profile.width,
+        profile.fpaOffset,
+        profile.fpaDivisor,
+        profile.cal00Offset,
+        profile.cal00FpaMultiplier,
+        settings.revision,
+        settings.range,
+        settings.shutterSource,
+        settings.shutterOffset,
+        settings.userOffset,
+        meta.fpaRaw,
+        settings.shutterSource == ShutterSource.register ? meta.shutterRaw : 0,
+        settings.shutterSource == ShutterSource.register &&
+                settings.revision == HardwareRevision.v2
+            ? meta.shutterFixRaw
+            : 0,
+        meta.cal00,
+        meta.cal01,
+        meta.cal02,
+        meta.cal03,
+        meta.cal04,
+        meta.cal05,
+        meta.distance >= 20 ? 20 : meta.distance,
+        meta.airTemp,
+        meta.humidity,
+        meta.emissivity,
+        meta.reflectedTemp,
+        meta.correction,
+      ];
+
+  final List<Object> _fields;
+
+  static bool _sameDouble(double a, double b) => a == b || (a.isNaN && b.isNaN);
+
+  @override
+  bool operator ==(Object other) {
+    if (other is! TemperatureTableKey || other._fields.length != _fields.length) {
+      return false;
+    }
+    for (int i = 0; i < _fields.length; i++) {
+      final a = _fields[i], b = other._fields[i];
+      if (a is double && b is double ? !_sameDouble(a, b) : a != b) {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  @override
+  int get hashCode =>
+      Object.hashAll(_fields.map((v) => v is double && v.isNaN ? null : v));
+}
+
 class TemperatureTable {
   TemperatureTable._(
     this.values,
     this.shutterTemp,
     this.fpaTemp,
     this.shutterLevel,
+    this.nanCount,
   );
 
   /// °C for every count 0..16383, NaN where the model has no solution.
@@ -92,13 +157,7 @@ class TemperatureTable {
 
   double lookup(int count) => values[count.clamp(0, kTableSize - 1)];
 
-  int get nanCount {
-    int n = 0;
-    for (final double v in values) {
-      if (v.isNaN) n++;
-    }
-    return n;
-  }
+  final int nanCount;
 
   /// Table for cameras that deliver temperatures directly (Tiny1-C): maps
   /// the linear counts back to °C. Only the user offset applies.
@@ -107,10 +166,55 @@ class TemperatureTable {
     for (int i = 0; i < kTableSize; i++) {
       table[i] = i / kLinearCountsPerC - kLinearOffsetC + settings.userOffset;
     }
-    return TemperatureTable._(table, double.nan, double.nan, 0);
+    return TemperatureTable._(
+      table,
+      double.nan,
+      double.nan,
+      0,
+      settings.userOffset.isNaN ? kTableSize : 0,
+    );
   }
 
   static TemperatureTable build(
+    T2sMetadata meta,
+    SensorProfile profile,
+    ModelSettings settings,
+  ) => TemperatureModel.from(meta, profile, settings).buildTable();
+}
+
+class TemperatureModel {
+  TemperatureModel._(
+    this.shutterTemp,
+    this.fpaTemp,
+    this.shutterLevel,
+    this._evaluate,
+  );
+
+  final double shutterTemp;
+  final double fpaTemp;
+  final double shutterLevel;
+  final double Function(int) _evaluate;
+
+  double evaluate(int count) => _evaluate(count.clamp(0, kTableSize - 1));
+
+  TemperatureTable buildTable() {
+    final table = Float32List(kTableSize);
+    int nanCount = 0;
+    for (int i = 0; i < kTableSize; i++) {
+      final value = _evaluate(i);
+      table[i] = value;
+      if (value.isNaN) nanCount++;
+    }
+    return TemperatureTable._(
+      table,
+      shutterTemp,
+      fpaTemp,
+      shutterLevel,
+      nanCount,
+    );
+  }
+
+  factory TemperatureModel.from(
     T2sMetadata meta,
     SensorProfile profile,
     ModelSettings settings,
@@ -160,8 +264,7 @@ class TemperatureTable {
       }
     }
 
-    final Float32List table = Float32List(kTableSize);
-    for (int i = 0; i < kTableSize; i++) {
+    double evaluateCount(int i) {
       final double n = math.sqrt(
         (((i - tableOffset) * calD + calC) / cal01 + calB).abs(),
       );
@@ -173,9 +276,10 @@ class TemperatureTable {
       final double t =
           ttot + (distance * 0.85 - 1.125) * (ttot - air) / 100.0 +
           meta.correction;
-      table[i] = m * t + b + settings.userOffset;
+      return m * t + b + settings.userOffset;
     }
-    return TemperatureTable._(table, shutter, fpa, tableOffset);
+
+    return TemperatureModel._(shutter, fpa, tableOffset, evaluateCount);
   }
 
   // Water vapour coefficient from relative humidity and air temperature.
@@ -215,11 +319,11 @@ double? solveShutterOffset({
 }) {
   double offset = settings.shutterOffset;
   const double probeStep = 5.0;
-  double read(double o) => TemperatureTable.build(
+  double read(double o) => TemperatureModel.from(
     meta,
     profile,
     settings.copyWith(shutterOffset: o, userOffset: 0),
-  ).lookup(count);
+  ).evaluate(count);
 
   for (int iteration = 0; iteration < 12; iteration++) {
     final double current = read(offset);

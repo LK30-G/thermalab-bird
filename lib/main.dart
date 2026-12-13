@@ -51,7 +51,7 @@ class _T2sThermalAppState extends State<T2sThermalApp> {
   @override
   Widget build(BuildContext context) {
     return ListenableBuilder(
-      listenable: controller,
+      listenable: controller.appThemeTick,
       child: ViewerPage(
         controller: controller,
         capture: capture,
