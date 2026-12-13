@@ -75,8 +75,7 @@ class _ViewerPageState extends State<ViewerPage> with WidgetsBindingObserver {
     if (error == _lastRearError) return;
     _lastRearError = error;
     if (error != null) {
-      _toast(AppStrings.of(context).text(error == RearProbeController.releasedMessage
-          ? 'Rear camera released. Tap Dual to retry.' : error), '');
+      _toast(AppStrings.of(context).text(error), '');
     }
   }
 

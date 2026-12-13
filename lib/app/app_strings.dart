@@ -110,6 +110,12 @@ class AppStrings {
   static final _savedResult = RegExp(r'^Saved (\d+) files to (.+)$');
   static final _exportedResult = RegExp(r'^Exported (\d+) files$');
 
+  @visibleForTesting
+  static Map<String, String> get zhEntries => _zh;
+
+  @visibleForTesting
+  static Map<String, String> get paletteEntries => _paletteZh;
+
   static const _paletteZh = <String, String>{
     'Iron': '铁红',
     'White hot': '白热',
@@ -301,6 +307,32 @@ class AppStrings {
     'Point the camera at an evenly warm surface first': '先将热像仪对准温度均匀的表面',
     'Remove lens shading correction': '移除镜头阴影校正',
     'Camera overlay': '相机叠加',
+    'Tiny1-C thermal camera': 'Tiny1-C 热像仪',
+    'Xtherm thermal camera': 'Xtherm 热像仪',
+    'Dual camera diagnostics': '双摄诊断',
+    'Try 720p / 30': '尝试 720p / 30',
+    'Try 480p / 15': '尝试 480p / 15',
+    'Copy diagnostics': '复制诊断记录',
+    'Aim both cameras at an object with clear edges that is warmer or colder than its surroundings, 0.5 to 2 m away: a window frame, a mug of hot water in front of a wall, a hand against a cool background. Hold still and tap Calibrate.':
+        '将两台相机对准 0.5 至 2 米外边缘清晰、与周围有温差的物体，例如窗框、墙前的一杯热水，或较冷背景前的手。保持画面稳定，点按“校准”。',
+    'Mirror thermal image and retry': '镜像热像画面并重试',
+    'Save': '保存',
+    'No usable picture yet. Wait for both cameras and try again.':
+        '暂时没有可用画面。请等待两台相机都显示画面后重试。',
+    'good': '良好',
+    'fair': '一般',
+    'weak - aim at something with clearer edges': '较弱，请对准边缘更清晰的物体',
+    'Match {0} % ({1}). Thermal field = {2} % of the camera width.{3}':
+        '匹配度 {0}%（{1}）。热像视场宽度为可见光画面宽度的 {2}%。{3}',
+    '\nThe thermal image looks mirrored.': '\n热像画面似乎左右颠倒了。',
+    'Remote control is switched off on the phone': '手机端未开启远程控制',
+    'Photo saved on the phone': '照片已保存到手机',
+    'Video saved on the phone': '视频已保存到手机',
+    'CSV logging is switched off on the phone': '手机端未开启 CSV 记录',
+    'CSV logging running': '正在记录 CSV',
+    'CSV logging paused': 'CSV 记录已暂停',
+    'Log closed. The next CSV recording starts a new file.':
+        '日志已关闭。下次记录 CSV 时将创建新文件。',
     'Calibrate overlay': '校准叠加',
     'Not calibrated yet': '尚未校准',
     'Calibrated (match {0} %)': '已校准（匹配度 {0}%）',

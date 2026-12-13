@@ -53,7 +53,7 @@ class RearProbeController extends ChangeNotifier {
   String get evidence => _evidence;
   String? get firstUv => _firstUv;
   String? get error => _error;
-  static const releasedMessage = '已释放后摄，点双摄重试';
+  static const releasedMessage = 'Rear camera released. Tap Dual to retry.';
   static const _channel = MethodChannel('bird/rear');
   final _clock = Stopwatch()..start();
   final _history = <String>[];
@@ -401,7 +401,7 @@ Future<void> showRearProbeDetailsDialog(
   final choice = await showDialog<(RearProbeData, bool)>(
     context: context,
     builder: (ctx) => SimpleDialog(
-      title: const Text('P9 · ID / physical'),
+      title: Text(AppStrings.of(ctx).text('Dual camera diagnostics')),
       children: [
         for (final d in inventory)
           SimpleDialogOption(
@@ -413,11 +413,13 @@ Future<void> showRearProbeDetailsDialog(
         if (lens != null)
           SimpleDialogOption(
             onPressed: () => Navigator.pop(ctx, (lens, !low)),
-            child: Text(low ? '尝试 720p / 30' : '尝试 480p / 15'),
+            child: Text(
+              AppStrings.of(ctx).text(low ? 'Try 720p / 30' : 'Try 480p / 15'),
+            ),
           ),
         TextButton(
           onPressed: () => Clipboard.setData(ClipboardData(text: report())),
-          child: const Text('复制诊断记录'),
+          child: Text(AppStrings.of(ctx).text('Copy diagnostics')),
         ),
         Padding(
           padding: const EdgeInsets.all(12),

@@ -5,6 +5,7 @@ import '../overlay/overlay_engine.dart';
 import '../overlay/visible_camera.dart';
 import '../probe/probe_controller.dart';
 import '../render/scene_painter.dart';
+import 'app_strings.dart';
 import 'scene_builder.dart';
 
 /// Finds where the thermal image sits in the phone camera picture and
@@ -29,7 +30,7 @@ class _OverlayCalibrationPageState extends State<OverlayCalibrationPage> {
 
   bool _busy = false;
   OverlayAlignment? _result;
-  String? _message;
+  bool _failed = false;
   late final OverlayMode _previousMode = camera.mode;
   late final bool _previousEnabled = camera.enabled;
   late final double _previousStrength = camera.strength;
@@ -55,33 +56,47 @@ class _OverlayCalibrationPageState extends State<OverlayCalibrationPage> {
   Future<void> _calibrate() async {
     setState(() {
       _busy = true;
-      _message = null;
+      _failed = false;
     });
     final OverlayAlignment? a = await widget.overlay.calibrateNow();
     if (!mounted) return;
     setState(() {
       _busy = false;
       _result = a;
-      if (a == null) {
-        _message = 'No usable picture yet. Wait for both cameras and try again.';
-      } else {
-        camera.current = a;
-        final String quality = a.score > 0.5
-            ? 'good'
-            : a.score > 0.3
-                ? 'fair'
-                : 'weak - aim at something with clearer edges';
-        _message = 'Match ${(a.score * 100).round()} % ($quality). '
-            'Thermal field = ${(a.width * 100).round()} % of the camera width.'
-            '${a.mirrored ? '\nThe thermal image looks mirrored.' : ''}';
-      }
+      _failed = a == null;
+      if (a != null) camera.current = a;
     });
+  }
+
+  String? _message(AppStrings l) {
+    if (_busy) return null;
+    if (_failed) {
+      return l.text(
+        'No usable picture yet. Wait for both cameras and try again.',
+      );
+    }
+    final a = _result;
+    if (a == null) return null;
+    final quality = a.score > 0.5
+        ? 'good'
+        : a.score > 0.3
+        ? 'fair'
+        : 'weak - aim at something with clearer edges';
+    return l.text(
+      'Match {0} % ({1}). Thermal field = {2} % of the camera width.{3}',
+      [
+        (a.score * 100).round(),
+        l.text(quality),
+        (a.width * 100).round(),
+        a.mirrored ? l.text('\nThe thermal image looks mirrored.') : '',
+      ],
+    );
   }
 
   Future<void> _mirrorAndRetry() async {
     await c.applySetting('mirror', !c.mirror);
     await Future<void>.delayed(const Duration(milliseconds: 300));
-    await _calibrate();
+    if (mounted) await _calibrate();
   }
 
   Future<void> _save() async {
@@ -96,18 +111,18 @@ class _OverlayCalibrationPageState extends State<OverlayCalibrationPage> {
     return ListenableBuilder(
       listenable: Listenable.merge(<Listenable>[c, camera]),
       builder: (BuildContext context, _) {
+        final l = AppStrings.of(context);
+        final message = _message(l);
         final SceneData? data = buildScene(c, camera: camera);
         return Scaffold(
-          appBar: AppBar(title: const Text('Calibrate overlay')),
+          appBar: AppBar(title: Text(l.text('Calibrate overlay'))),
           body: ListView(
             padding: const EdgeInsets.all(16),
             children: <Widget>[
-              const Text(
-                'Aim both cameras at an object with clear edges that is '
-                'warmer or colder than its surroundings, 0.5 to 2 m away: '
-                'a window frame, a mug of hot water in front of a wall, a '
-                'hand against a cool background. Hold still and tap '
-                'Calibrate.',
+              Text(
+                l.text(
+                  'Aim both cameras at an object with clear edges that is warmer or colder than its surroundings, 0.5 to 2 m away: a window frame, a mug of hot water in front of a wall, a hand against a cool background. Hold still and tap Calibrate.',
+                ),
               ),
               const SizedBox(height: 12),
               if (data == null)
@@ -121,10 +136,10 @@ class _OverlayCalibrationPageState extends State<OverlayCalibrationPage> {
                   child: CustomPaint(painter: ScenePainter(data)),
                 ),
               const SizedBox(height: 12),
-              if (_message != null)
+              if (message != null)
                 Padding(
                   padding: const EdgeInsets.only(bottom: 12),
-                  child: Text(_message!),
+                  child: Text(message),
                 ),
               Wrap(
                 spacing: 8,
@@ -138,17 +153,17 @@ class _OverlayCalibrationPageState extends State<OverlayCalibrationPage> {
                             child: CircularProgressIndicator(strokeWidth: 2),
                           )
                         : const Icon(Icons.center_focus_strong),
-                    label: const Text('Calibrate'),
+                    label: Text(l.text('Calibrate')),
                   ),
                   if (_result?.mirrored ?? false)
                     OutlinedButton(
                       onPressed: _busy ? null : _mirrorAndRetry,
-                      child: const Text('Mirror thermal image and retry'),
+                      child: Text(l.text('Mirror thermal image and retry')),
                     ),
                   if (_result != null)
                     FilledButton.tonal(
                       onPressed: _busy ? null : _save,
-                      child: const Text('Save'),
+                      child: Text(l.text('Save')),
                     ),
                 ],
               ),

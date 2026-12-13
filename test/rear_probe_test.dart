@@ -151,8 +151,9 @@ void main() {
         ),
       );
       await tester.pumpAndSettle();
-      expect(find.text('复制诊断记录'), findsOneWidget);
-      expect(find.text('尝试 480p / 15'), findsOneWidget);
+      expect(find.text('Dual camera diagnostics'), findsOneWidget);
+      expect(find.text('Copy diagnostics'), findsOneWidget);
+      expect(find.text('Try 480p / 15'), findsOneWidget);
       await tester.ensureVisible(find.text('Dismiss error'));
       await tester.pumpAndSettle();
       await tester.tap(find.text('Dismiss error'));
