@@ -10,6 +10,25 @@ void main() {
   final AppStrings english = AppStrings.forLocale(en);
   final AppStrings chinese = AppStrings.forLocale(const Locale('zh', 'CN'));
 
+  test('stream and calibration messages in both languages', () {
+    const translations = {
+      'Camera stream stalled': '热像画面已断流',
+      'Camera stream lost': '热像流连接已断开',
+      'Raw mode command failed': '原始模式命令发送失败',
+      'Camera frames could not be decoded': '热像帧无法解码',
+      'No frames received from camera': '未收到热像仪画面帧',
+      'Shutter calibration failed': '快门校准失败',
+      'Camera is busy': '热像仪正忙',
+      'Camera disconnected': '热像仪已断开',
+      'Retry': '重试',
+      'Reconnect': '重连',
+    };
+    translations.forEach((key, value) {
+      expect(english.text(key), key);
+      expect(chinese.localizeStatus(key), value);
+    });
+  });
+
   test('language preferences use stable names with a system fallback', () {
     expect(AppLanguage.parse(null), AppLanguage.system);
     expect(AppLanguage.parse('unsupported'), AppLanguage.system);

@@ -1,0 +1,465 @@
+import 'dart:async';
+import 'dart:typed_data';
+
+import 'package:flutter_ffi_uvc/flutter_ffi_uvc.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+import 'package:t2s_thermal/probe/probe_controller.dart';
+import 'package:t2s_thermal/render/thermal_enhance.dart';
+import 'package:t2s_thermal/t2s/t2s_commands.dart';
+import 'package:t2s_thermal/t2s/t2s_frame.dart';
+import 'package:t2s_thermal/t2s/temperature_model.dart';
+
+import 't2s_fixture.dart';
+
+Duration ms(int n) => Duration(milliseconds: n);
+
+UvcUsbDevice device(int id, {bool v1 = false}) => UvcUsbDevice(
+  deviceId: id,
+  deviceName: 'test$id',
+  vendorId: 0x1514,
+  productId: 1,
+  productName: v1 ? 'DV-DP09' : 'test',
+  manufacturerName: '',
+  serialNumber: '',
+  hasPermission: true,
+);
+
+class _Camera implements UvcCamera {
+  final errors = StreamController<UvcStreamError>.broadcast(sync: true);
+  final commands = <int>[];
+  int opens = 0;
+  bool failRaw = false;
+  UvcRawFrame? raw;
+  Completer<void>? openGate;
+  Completer<void>? previewGate;
+  Completer<void>? stopGate;
+  Completer<void>? listGate;
+  @override
+  Stream<UvcDeviceEvent> get deviceEvents => const Stream.empty();
+  @override
+  Stream<UvcStreamError> get streamErrors => errors.stream;
+  @override
+  bool isPreviewing = false;
+  @override
+  int? openedDeviceId;
+  @override
+  Future<List<UvcUsbDevice>> listUsbDevices() async {
+    await listGate?.future;
+    return [device(1)];
+  }
+
+  @override
+  Future<bool> ensureCameraPermission() async => true;
+  @override
+  Future<void> openUsbDevice(int deviceId) async {
+    opens++;
+    await openGate?.future;
+    openedDeviceId = deviceId;
+  }
+
+  @override
+  Future<void> closeUsbDevice() async => openedDeviceId = null;
+  @override
+  Future<void> stopPreview() async {
+    await stopGate?.future;
+    isPreviewing = false;
+  }
+
+  @override
+  List<UvcCameraMode> supportedModes() => [
+    const UvcCameraMode(
+      frameFormat: 3,
+      formatName: 'YUYV',
+      width: 256,
+      height: 196,
+      fps: 25,
+    ),
+  ];
+  @override
+  Future<UvcPreviewStartResult> startPreview(
+    UvcCameraMode mode, {
+    UvcPreviewPolicy policy = UvcPreviewPolicy.stableFrames,
+    int consecutiveValidFrames = 3,
+    Duration timeout = const Duration(seconds: 2),
+  }) async {
+    await previewGate?.future;
+    isPreviewing = true;
+    return UvcPreviewStartResult(
+      mode: mode,
+      success: true,
+      validFrameCount: 1,
+      consecutiveValidFrames: 1,
+      errorCount: 0,
+      elapsed: Duration.zero,
+    );
+  }
+
+  @override
+  UvcRawFrame? copyLatestRawFrame() => raw;
+  void publish(int seq, {bool bad = false}) {
+    raw = UvcRawFrame(
+      frameFormat: 3,
+      width: 256,
+      height: 196,
+      bytes: bad ? Uint8List(2) : buildFrame(),
+      sequence: seq,
+    );
+  }
+
+  @override
+  void setControl(UvcControlId controlId, int value) {
+    commands.add(value);
+    if (failRaw && value == T2sCommand.rawMode) {
+      throw StateError('raw rejected');
+    }
+  }
+
+  void error(String message) => errors.add(UvcStreamError(message: message));
+  @override
+  dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
+}
+
+void main() {
+  TestWidgetsFlutterBinding.ensureInitialized();
+  late _Camera camera;
+  setUp(() {
+    SharedPreferences.setMockInitialValues({});
+    camera = _Camera();
+  });
+  tearDown(() => camera.errors.close());
+
+  ProbeController controller(WidgetTester tester, {bool failShutter = false}) =>
+      ProbeController(
+        camera: camera,
+        now: tester.binding.clock.now,
+        rawModeDelay: ms(100),
+        settleDelay: ms(100),
+        calibrationTimeout: ms(300),
+        calibrationPollStep: ms(10),
+        shutterKeepAliveDelay: ms(50),
+        shutterSettleTimeout: failShutter ? Duration.zero : ms(800),
+        shutterCollectTimeout: failShutter ? Duration.zero : ms(500),
+      );
+
+  for (final preview in [false, true]) {
+    testWidgets(
+      'late ${preview ? "preview" : "open"} cannot close replacement',
+      (tester) async {
+        final c = controller(tester);
+        final gate = Completer<void>();
+        if (preview) {
+          camera.previewGate = gate;
+        } else {
+          camera.openGate = gate;
+        }
+        final first = c.connect(device(1));
+        await tester.pump();
+        expect(camera.opens, 1);
+        await c.disconnect();
+        final second = c.connect(device(2));
+        await tester.pump();
+        expect(c.busy, isTrue);
+        expect(camera.opens, 1);
+        gate.complete();
+        await tester.pump();
+        await first;
+        expect(camera.openedDeviceId, 2);
+        expect(camera.isPreviewing, isTrue);
+        expect(c.busy, isTrue);
+        await c.disconnect();
+        await tester.pump(ms(110));
+        await second;
+        c.dispose();
+      },
+    );
+  }
+
+  for (final cut in [60, 160]) {
+    testWidgets('switch device at ${cut}ms isolates raw and settle tails', (
+      tester,
+    ) async {
+      final c = controller(tester);
+      final a = c.connect(device(1));
+      await tester.pump();
+      await tester.pump(ms(cut));
+      expect(c.streaming, isTrue);
+      await c.disconnect();
+      camera.commands.clear();
+      final b = c.connect(device(2));
+      await tester.pump();
+      c.frame = T2sFrame.decode(buildFrame(), 256, 196);
+      await tester.pump(ms(50));
+      await a;
+      expect(c.device?.deviceId, 2);
+      expect(c.busy, isTrue);
+      expect(c.calibrationPending, isTrue);
+      expect(camera.commands, isEmpty);
+      await c.disconnect();
+      await tester.pump(ms(100));
+      await b;
+      c.dispose();
+    });
+  }
+
+  testWidgets('old shutter keepalive stops across immediate recalibration', (
+    tester,
+  ) async {
+    final c = controller(tester);
+    Future<void> start(int id) async {
+      unawaited(c.connect(device(id)));
+      await tester.pump();
+      await tester.pump(ms(110));
+      c.frame = T2sFrame.decode(buildFrame(), 256, 196);
+    }
+
+    await start(1);
+    final first = c.runShutterCorrection();
+    expect(await c.calibrateFlatField(), 'Camera is busy');
+    await tester.pump(ms(20));
+    await c.disconnect();
+    expect(c.busy, isFalse);
+    expect(c.status, 'Not connected');
+    camera.commands.clear();
+    await start(2);
+    expect(camera.commands, [T2sCommand.rawMode]);
+    final second = c.runShutterCorrection();
+    await tester.pump(ms(60));
+    await first;
+    expect(c.busy, isTrue);
+    expect(camera.commands, [
+      T2sCommand.rawMode,
+      T2sCommand.shutter,
+      T2sCommand.shutter,
+    ]);
+    await c.disconnect();
+    await tester.pump(ms(300));
+    await second;
+    expect(c.status, 'Not connected');
+    expect(c.busy, isFalse);
+    expect(camera.commands.length, 3);
+    c.dispose();
+  });
+
+  testWidgets('disconnect during flat field collection preserves status', (
+    tester,
+  ) async {
+    final c = controller(tester);
+    final opening = c.connect(device(1, v1: true));
+    await tester.pump();
+    await tester.pump(ms(110));
+    c.frame = T2sFrame.decode(buildFrame(), 256, 196);
+    expect(c.settings.revision, HardwareRevision.v1);
+    final measuring = c.calibrateFlatField();
+    expect(c.busy, isTrue);
+    await c.disconnect();
+    await tester.pump(ms(120));
+    expect(await measuring, 'Camera disconnected');
+    await opening;
+    expect(c.status, 'Not connected');
+    c.dispose();
+  });
+
+  testWidgets('dispose during connect, device refresh and teardown', (
+    tester,
+  ) async {
+    final c = controller(tester);
+    final opening = c.connect(device(1));
+    await tester.pump();
+    expect(c.streaming, isTrue);
+    camera.listGate = Completer();
+    camera.stopGate = Completer();
+    final listing = c.refreshDevices();
+    final closing = c.disconnect();
+    c.dispose();
+    camera.listGate!.complete();
+    camera.stopGate!.complete();
+    await tester.pump(ms(120));
+    await Future.wait([opening, listing, closing]);
+    expect(c.devices, isEmpty);
+    expect(camera.commands, isEmpty);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('duplicate sequence stalls at two seconds and resumes', (
+    tester,
+  ) async {
+    final c = controller(tester);
+    camera.publish(1);
+    final opening = c.connect(device(1, v1: true));
+    await tester.pump();
+    await tester.pump(ms(200));
+    await opening;
+    expect(c.frame, isNotNull);
+    c.fps = 25;
+    await tester.pump(ms(1800));
+    expect(c.streamStalled, isFalse);
+    await tester.pump(ms(40));
+    expect(c.streamStalled, isTrue);
+    expect(c.fps, 0);
+    expect(c.status, 'Camera stream stalled');
+    camera.publish(2);
+    await tester.pump(ms(40));
+    expect(c.streamStalled, isFalse);
+    expect(c.status, 'Streaming');
+    c.dispose();
+  });
+
+  for (final fatal in ['USB transfer stall', 'ENODEV', null]) {
+    testWidgets('stream loss on ${fatal ?? "ten consecutive errors"}', (
+      tester,
+    ) async {
+      final c = controller(tester);
+      final opening = c.connect(device(1));
+      await tester.pump();
+      camera.error('Frame too small: EIO');
+      camera.error('Frame too small: EIO');
+      expect(c.streaming, isTrue);
+      if (fatal == null) {
+        for (int i = 0; i < 9; i++) {
+          camera.error('bad packet');
+        }
+        expect(c.streaming, isTrue);
+        camera.publish(1);
+        await tester.pump(ms(40));
+        for (int i = 0; i < 9; i++) {
+          camera.error('bad packet');
+        }
+        expect(c.streaming, isTrue);
+      }
+      camera.error(fatal ?? 'bad packet');
+      expect(c.streaming, isFalse);
+      await tester.pump(ms(300));
+      await opening;
+      expect(c.status, 'Camera stream lost');
+      c.dispose();
+    });
+  }
+
+  for (final message in [
+    'Raw mode command failed',
+    'Camera frames could not be decoded',
+    'No frames received from camera',
+  ]) {
+    testWidgets('calibration timeout and retry: $message', (tester) async {
+      final c = controller(tester);
+      camera.failRaw = message.startsWith('Raw');
+      if (message.startsWith('Camera')) camera.publish(1, bad: true);
+      final opening = c.connect(device(1));
+      await tester.pump();
+      await tester.pump(ms(310));
+      await opening;
+      expect(c.calibrationPending, isFalse);
+      expect(c.calibrationError, message);
+      expect(c.status, message);
+      camera.failRaw = false;
+      final retry = c.retryCalibration();
+      await tester.pump();
+      expect(camera.opens, 2);
+      expect(c.calibrationError, isNull);
+      expect(c.calibrationPending, isTrue);
+      await c.disconnect();
+      await tester.pump(ms(110));
+      await retry;
+      c.dispose();
+    });
+  }
+
+  testWidgets('immediate retry never reactivates the previous shutter loop', (
+    tester,
+  ) async {
+    final c = ProbeController(
+      camera: camera,
+      now: tester.binding.clock.now,
+      rawModeDelay: ms(100),
+      settleDelay: ms(100),
+      shutterSettleTimeout: Duration.zero,
+      shutterKeepAliveDelay: ms(400),
+    );
+    final opening = c.connect(device(1));
+    await tester.pump();
+    c.frame = T2sFrame.decode(buildFrame(), 256, 196);
+    await tester.pump(ms(200));
+    for (int i = 0; i < 15; i++) {
+      c.frame = T2sFrame.decode(buildFrame(), 256, 196);
+      await tester.pump(ms(30));
+    }
+    await opening;
+    expect(c.correction, isNotNull);
+    expect(c.calibrationError, isNull);
+    camera.commands.clear();
+    final retry = c.retryCalibration();
+    await tester.pump(ms(360));
+    expect(camera.commands, [T2sCommand.shutter]);
+    await c.disconnect();
+    await tester.pump(ms(450));
+    await retry;
+    c.dispose();
+  });
+
+  testWidgets('insufficient shutter references allow another attempt', (
+    tester,
+  ) async {
+    final c = controller(tester, failShutter: true);
+    final opening = c.connect(device(1));
+    await tester.pump();
+    c.frame = T2sFrame.decode(buildFrame(), 256, 196);
+    await tester.pump(ms(250));
+    await opening;
+    expect(c.calibrationError, 'Shutter calibration failed');
+    expect(c.calibrationPending, isFalse);
+    await c.retryCalibration();
+    expect(camera.commands.where((v) => v == T2sCommand.shutter).length, 2);
+    expect(camera.opens, 1);
+    await tester.pump(ms(50));
+    c.dispose();
+  });
+
+  test(
+    'pending decode redraws with latest settings and cannot refill after disconnect',
+    () async {
+      final c = ProbeController(
+        camera: camera,
+        rawModeDelay: Duration.zero,
+        settleDelay: ms(60),
+      );
+      addTearDown(c.dispose);
+      camera.publish(1);
+      await c.connect(device(1, v1: true));
+      Future<void> rendered() async {
+        final done = Completer<void>();
+        void tick() => done.complete();
+        c.frameTick.addListener(tick);
+        try {
+          await done.future.timeout(const Duration(seconds: 3));
+        } finally {
+          c.frameTick.removeListener(tick);
+        }
+      }
+
+      if (c.image == null) await rendered();
+      final before = c.frameTick.value;
+      final ready = rendered();
+      unawaited(c.setDdeStrength(0.3, persist: false));
+      unawaited(c.setEnhanceMode(EnhanceMode.off));
+      unawaited(c.setPlateauHe(false));
+      c.setDisplaySource(DisplaySource.rawCounts);
+      await ready;
+      expect(c.frameTick.value, before + 1);
+      final pixels = await c.image!.toByteData();
+      final reference = rendered();
+      c.setDisplaySource(DisplaySource.rawCounts);
+      await reference;
+      expect(
+        (await c.image!.toByteData())!.buffer.asUint8List(),
+        pixels!.buffer.asUint8List(),
+      );
+      final last = c.frameTick.value;
+      c.setDisplaySource(DisplaySource.temperature);
+      await c.disconnect();
+      await Future<void>.delayed(ms(100));
+      expect(c.image, isNull);
+      expect(c.frameTick.value, last);
+    },
+  );
+}

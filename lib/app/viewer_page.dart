@@ -815,6 +815,22 @@ class _ViewerPageState extends State<ViewerPage> with WidgetsBindingObserver {
         child: const SizedBox.expand(),
       );
     }
+    if (c.streaming &&
+        c.image == null &&
+        (c.calibrationError != null || c.streamStalled)) {
+      final retry = c.calibrationError != null;
+      return RotatedBox(
+        quarterTurns: c.effectiveUiTurns,
+        child: _NoCamera(
+          status: c.calibrationError ?? 'Camera stream stalled',
+          busy: c.busy,
+          actionLabel: AppStrings.of(
+            context,
+          ).text(retry ? 'Retry' : 'Reconnect'),
+          onRetry: c.busy ? null : (retry ? c.retryCalibration : c.reconnect),
+        ),
+      );
+    }
     if (c.streaming && (c.image == null || c.calibrationPending)) {
       return RotatedBox(
         quarterTurns: c.effectiveUiTurns,
@@ -1129,6 +1145,37 @@ class _ViewerPageState extends State<ViewerPage> with WidgetsBindingObserver {
         },
       ),
     );
+    if (!_pureView && (c.streamStalled || c.calibrationError != null)) {
+      final stalled = c.streamStalled;
+      return Stack(
+        alignment: Alignment.center,
+        children: [
+          scene,
+          Positioned.fill(
+            child: RotatedBox(
+              quarterTurns: c.effectiveUiTurns,
+              child: Align(
+                alignment: Alignment.topCenter,
+                child: _StreamAlertBanner(
+                  key: ValueKey(
+                    stalled
+                        ? 'stream-stalled-banner'
+                        : 'calibration-error-banner',
+                  ),
+                  status: stalled
+                      ? 'Camera stream stalled'
+                      : c.calibrationError!,
+                  action: stalled ? 'Reconnect' : 'Retry',
+                  onPressed: c.busy
+                      ? null
+                      : (stalled ? c.reconnect : c.retryCalibration),
+                ),
+              ),
+            ),
+          ),
+        ],
+      );
+    }
     return scene;
   }
 
@@ -1656,8 +1703,59 @@ class _Calibrating extends StatelessWidget {
   }
 }
 
+class _StreamAlertBanner extends StatelessWidget {
+  const _StreamAlertBanner({
+    super.key,
+    required this.status,
+    required this.action,
+    required this.onPressed,
+  });
+
+  final String status;
+  final String action;
+  final VoidCallback? onPressed;
+
+  @override
+  Widget build(BuildContext context) {
+    final strings = AppStrings.of(context);
+    final ink = nightColor(context, Colors.amber, const Color(0xFFEF5350));
+    return Material(
+      color: Colors.black87,
+      borderRadius: BorderRadius.circular(8),
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 8),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Icon(Icons.warning_amber_rounded, color: ink, size: 18),
+            const SizedBox(width: 6),
+            Flexible(
+              child: Text(
+                strings.text(status),
+                style: TextStyle(color: ink, fontSize: 13),
+              ),
+            ),
+            TextButton(
+              onPressed: onPressed,
+              style: TextButton.styleFrom(foregroundColor: ink),
+              child: Text(strings.text(action)),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
 class _NoCamera extends StatelessWidget {
-  const _NoCamera({required this.status, required this.busy, this.onRetry});
+  const _NoCamera({
+    required this.status,
+    required this.busy,
+    this.onRetry,
+    this.actionLabel,
+  });
+
+  final String? actionLabel;
 
   final String status;
   final bool busy;
@@ -1689,7 +1787,9 @@ class _NoCamera extends StatelessWidget {
           else
             OutlinedButton(
               onPressed: onRetry,
-              child: Text(AppStrings.of(context).text('Connect')),
+              child: Text(
+                actionLabel ?? AppStrings.of(context).text('Connect'),
+              ),
             ),
         ],
       ),
