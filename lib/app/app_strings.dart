@@ -320,8 +320,16 @@ class AppStrings {
     'Log interval': '记录间隔',
     'Live stream': '直播',
     'Stream to browsers': '在浏览器观看',
-    'Anyone in the same Wi-Fi can open the address. No password.':
-        '连接到同一 Wi-Fi 的人均可直接打开此地址，无需密码。',
+    'Requires the 6-digit PIN below to view the stream or download CSV.':
+        '观看直播或下载 CSV 需要输入下方的 6 位 PIN 码。',
+    'Anyone on the same Wi-Fi can view the stream and download CSV without a password.':
+        '连接同一 Wi-Fi 的任何人都能免密观看直播和下载 CSV。',
+    'Require access PIN': '需要访问 PIN 码',
+    'Generate a 6-digit PIN required for viewing, CSV downloads and remote control.':
+        '生成 6 位 PIN 码，观看直播、下载 CSV 和远程控制时均需输入。',
+    'Access PIN': '访问 PIN 码',
+    'Copy PIN': '复制 PIN 码',
+    'New PIN': '重新生成 PIN 码',
     'Allow remote control': '允许远程控制',
     'Viewers can set measurement points, trigger the shutter, take photos, record videos and change display settings. Files are saved on this phone.':
         '观看者可设置测温点、触发快门校准、拍照、录像及调整显示设置。文件保存在本机。',

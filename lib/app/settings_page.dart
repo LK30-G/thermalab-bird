@@ -521,6 +521,7 @@ class _RecordingSharingPage extends StatelessWidget {
       final l = AppStrings.of(context);
       final csv = capture.csv;
       final url = capture.streamUrl;
+      final pin = capture.streamPin;
       return _SettingsScaffold(
         title: l.text('Recording & sharing'),
         children: [
@@ -556,7 +557,9 @@ class _RecordingSharingPage extends StatelessWidget {
                 title: Text(l.text('Stream to browsers')),
                 subtitle: Text(
                   l.text(
-                    'Anyone in the same Wi-Fi can open the address. No password.',
+                    capture.requirePin
+                        ? 'Requires the 6-digit PIN below to view the stream or download CSV.'
+                        : 'Anyone on the same Wi-Fi can view the stream and download CSV without a password.',
                   ),
                 ),
                 value: capture.streaming,
@@ -572,6 +575,16 @@ class _RecordingSharingPage extends StatelessWidget {
                     );
                   }
                 },
+              ),
+              SwitchListTile(
+                title: Text(l.text('Require access PIN')),
+                subtitle: Text(
+                  l.text(
+                    'Generate a 6-digit PIN required for viewing, CSV downloads and remote control.',
+                  ),
+                ),
+                value: capture.requirePin,
+                onChanged: capture.setRequirePin,
               ),
               if (capture.streaming) ...[
                 SwitchListTile(
@@ -594,6 +607,7 @@ class _RecordingSharingPage extends StatelessWidget {
                 ListTile(
                   title: SelectableText(
                     url ?? l.text('No Wi-Fi address found'),
+                    key: const ValueKey('stream-url'),
                     style: const TextStyle(fontFamily: 'monospace'),
                   ),
                   subtitle: _ViewerCount(
@@ -625,6 +639,35 @@ class _RecordingSharingPage extends StatelessWidget {
                           ],
                         ),
                 ),
+                if (capture.requirePin && pin != null)
+                  ListTile(
+                    title: Text(l.text('Access PIN')),
+                    subtitle: SelectableText(
+                      pin,
+                      key: const ValueKey('stream-pin'),
+                      style: const TextStyle(
+                        fontFamily: 'monospace',
+                        fontSize: 18,
+                        letterSpacing: 4,
+                      ),
+                    ),
+                    trailing: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        IconButton(
+                          tooltip: l.text('Copy PIN'),
+                          icon: const Icon(Icons.copy),
+                          onPressed: () =>
+                              Clipboard.setData(ClipboardData(text: pin)),
+                        ),
+                        IconButton(
+                          tooltip: l.text('New PIN'),
+                          icon: const Icon(Icons.refresh),
+                          onPressed: capture.regenerateStreamPin,
+                        ),
+                      ],
+                    ),
+                  ),
               ],
             ],
           ),

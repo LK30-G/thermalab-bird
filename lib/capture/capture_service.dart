@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:io';
+import 'dart:math' as math;
 import 'dart:typed_data';
 import 'dart:ui' as ui;
 
@@ -31,7 +32,7 @@ class CaptureService extends ChangeNotifier {
       final String? name = csv.fileName;
       return content == null || name == null ? null : (name, content);
     };
-    unawaited(_loadStreamPreferences());
+    _prefsLoaded = _loadStreamPreferences();
   }
 
   final ProbeController controller;
@@ -61,6 +62,41 @@ class CaptureService extends ChangeNotifier {
   );
   bool get streaming => liveServer.running;
   String? streamUrl;
+  late final Future<void> _prefsLoaded;
+  Future<void> get preferencesLoaded => _prefsLoaded;
+  bool _disposed = false;
+  int _streamGeneration = 0;
+  bool _startingStream = false;
+  bool _pinPreferenceChanged = false;
+  bool requirePin = false;
+  String? streamPin;
+
+  static String _generatePin() =>
+      math.Random.secure().nextInt(1000000).toString().padLeft(6, '0');
+
+  Future<void> setRequirePin(bool on) async {
+    _pinPreferenceChanged = true;
+    requirePin = on;
+    streamPin = on && (streaming || _startingStream)
+        ? (streamPin ?? _generatePin())
+        : null;
+    liveServer.setAccessPin(streamPin);
+    notifyListeners();
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setBool('streamPinEnabled', on);
+  }
+
+  void regenerateStreamPin() {
+    if (!requirePin || !streaming) return;
+    String next;
+    do {
+      next = _generatePin();
+    } while (next == streamPin);
+    streamPin = next;
+    liveServer.setAccessPin(next);
+    notifyListeners();
+  }
+
   final Stopwatch _sinceStreamFrame = Stopwatch();
   double _streamCredit = 0;
 
@@ -72,10 +108,13 @@ class CaptureService extends ChangeNotifier {
 
   Future<void> _loadStreamPreferences() async {
     final SharedPreferences prefs = await SharedPreferences.getInstance();
+    if (_disposed) return;
+    if (!_pinPreferenceChanged) {
+      requirePin = prefs.getBool('streamPinEnabled') ?? false;
+    }
     remoteControl = prefs.getBool('remoteControl') ?? false;
     streamFps = prefs.getInt('streamFps') ?? 15;
     notifyListeners();
-    if (prefs.getBool('streaming') ?? false) await setStreaming(true);
   }
 
   Future<void> setRemoteControl(bool on) async {
@@ -219,25 +258,45 @@ class CaptureService extends ChangeNotifier {
   // ---------------------------------------------------------------------
 
   Future<String?> setStreaming(bool on) async {
+    final generation = ++_streamGeneration;
     try {
+      await preferencesLoaded;
+      if (_disposed || generation != _streamGeneration) return null;
+      _startingStream = on;
       if (on) {
+        if (requirePin) streamPin ??= _generatePin();
+        liveServer.setAccessPin(streamPin);
         await liveServer.start();
-        streamUrl = await liveServer.url();
+        if (generation != _streamGeneration) return null;
+        final url = await liveServer.url();
+        if (generation != _streamGeneration) return null;
+        streamUrl = url;
         _sinceStreamFrame
           ..reset()
           ..start();
       } else {
         await liveServer.stop();
-        streamUrl = null;
+        if (generation != _streamGeneration) return null;
+        _clearStream();
       }
-      notifyListeners();
-      final SharedPreferences prefs = await SharedPreferences.getInstance();
-      await prefs.setBool('streaming', on);
       return null;
     } catch (e) {
-      notifyListeners();
+      if (generation != _streamGeneration) return null;
+      await liveServer.stop();
+      if (generation == _streamGeneration) _clearStream();
       return 'Live stream failed: $e';
+    } finally {
+      if (!_disposed && generation == _streamGeneration) {
+        _startingStream = false;
+        notifyListeners();
+      }
     }
+  }
+
+  void _clearStream() {
+    streamUrl = null;
+    streamPin = null;
+    liveServer.setAccessPin(null);
   }
 
   // ---------------------------------------------------------------------
@@ -435,6 +494,8 @@ class CaptureService extends ChangeNotifier {
 
   @override
   void dispose() {
+    _disposed = true;
+    _streamGeneration++;
     controller.frameTick.removeListener(_onFrame);
     _recordTicker?.cancel();
     unawaited(liveServer.stop());

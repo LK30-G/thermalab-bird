@@ -427,10 +427,39 @@ void main() {
       await _tap(tester, 'Stream to browsers');
       await _tap(tester, 'Allow remote control');
       await _tap(tester, '25 fps');
-      expect(prefs.getBool('streaming'), isTrue);
+      expect(prefs.containsKey('streaming'), isFalse);
       expect(prefs.getBool('remoteControl'), isTrue);
       expect(prefs.getInt('streamFps'), 25);
-      final address = find.byType(SelectableText);
+      final address = find.byKey(const ValueKey('stream-url'));
+      final pin = find.byKey(const ValueKey('stream-pin'));
+      expect(pin, findsNothing);
+      await _tap(tester, 'Require access PIN');
+      expect(prefs.getBool('streamPinEnabled'), isTrue);
+      await _show(tester, pin);
+      final first = tester.widget<SelectableText>(pin).data!;
+      expect(first, matches(r'^[0-9]{6}$'));
+      expect(capture.liveServer.accessPin, first);
+      String? copied;
+      tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+        SystemChannels.platform,
+        (call) async {
+          if (call.method == 'Clipboard.setData') {
+            copied = call.arguments['text'] as String;
+          }
+          return null;
+        },
+      );
+      await tester.tap(find.byTooltip('Copy PIN'));
+      await tester.pumpAndSettle();
+      expect(copied, first);
+      await tester.tap(find.byTooltip('New PIN'));
+      await tester.pumpAndSettle();
+      expect(tester.widget<SelectableText>(pin).data, isNot(first));
+      expect(capture.liveServer.accessPin, capture.streamPin);
+      await _tap(tester, 'Require access PIN');
+      expect(prefs.getBool('streamPinEnabled'), isFalse);
+      expect(capture.liveServer.accessPin, isNull);
+      expect(pin, findsNothing);
       await _show(tester, address);
       expect(
         tester.widget<SelectableText>(address).data,
@@ -458,7 +487,7 @@ void main() {
         (tester) async {
           tester.view.devicePixelRatio = 1;
           tester.view.physicalSize = size;
-          await _mount(
+          final (:capture, c: _, prefs: _) = await _mount(
             tester,
             preferences: {
               'nightUi': true,
@@ -469,6 +498,10 @@ void main() {
               'streaming': true,
             },
           );
+          expect(capture.streaming, isFalse);
+          await capture.setStreaming(true);
+          await capture.setRequirePin(true);
+          await tester.pumpAndSettle();
           final l = AppStrings.forLocale(language.locale!);
           void checkList() {
             final rect = tester.getRect(find.byType(ListView).first);
@@ -512,7 +545,7 @@ void main() {
                 l.quickActionName(QuickAction.shutter),
               ),
               'Device & calibration' => find.text(l.text('Diagnostics')),
-              _ => find.byType(SelectableText),
+              _ => find.byKey(const ValueKey('stream-pin')),
             };
             await _show(tester, last);
             checkList();

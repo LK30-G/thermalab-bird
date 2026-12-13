@@ -10,6 +10,25 @@ void main() {
   final AppStrings english = AppStrings.forLocale(en);
   final AppStrings chinese = AppStrings.forLocale(const Locale('zh', 'CN'));
 
+  test('live stream access messages in both languages', () {
+    const translations = {
+      'Requires the 6-digit PIN below to view the stream or download CSV.':
+          '观看直播或下载 CSV 需要输入下方的 6 位 PIN 码。',
+      'Anyone on the same Wi-Fi can view the stream and download CSV without a password.':
+          '连接同一 Wi-Fi 的任何人都能免密观看直播和下载 CSV。',
+      'Require access PIN': '需要访问 PIN 码',
+      'Generate a 6-digit PIN required for viewing, CSV downloads and remote control.':
+          '生成 6 位 PIN 码，观看直播、下载 CSV 和远程控制时均需输入。',
+      'Access PIN': '访问 PIN 码',
+      'Copy PIN': '复制 PIN 码',
+      'New PIN': '重新生成 PIN 码',
+    };
+    translations.forEach((key, value) {
+      expect(english.text(key), key);
+      expect(chinese.text(key), value);
+    });
+  });
+
   test('stream and calibration messages in both languages', () {
     const translations = {
       'Camera stream stalled': '热像画面已断流',

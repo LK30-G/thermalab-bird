@@ -114,8 +114,11 @@
   }
   #offline {
     position: absolute; inset: 0; display: flex; align-items: center; justify-content: center;
-    color: var(--muted);
+    flex-direction: column; gap: 10px; color: var(--muted); text-align: center;
   }
+  #pinForm { display: none; align-items: center; gap: 8px; flex-direction: column; }
+  #pinInput { width: 10em; padding: 8px; text-align: center; letter-spacing: .3em; font-size: 16px; }
+  #pinError { color: #ff8585; min-height: 1.2em; }
 </style>
 </head>
 <body>
@@ -123,7 +126,16 @@
  <div id="main">
   <div id="stage">
     <canvas id="view"></canvas>
-    <div id="offline">Connecting to the phone…</div>
+    <div id="offline">
+      <span id="connection">Connecting to the phone…</span>
+      <form id="pinForm">
+        <label for="pinInput">Enter the 6-digit PIN shown on the phone</label>
+        <input id="pinInput" type="password" inputmode="numeric" autocomplete="off"
+               pattern="[0-9]{6}" maxlength="6" required aria-describedby="pinError">
+        <button type="submit">Connect</button>
+        <span id="pinError" role="alert"></span>
+      </form>
+    </div>
     <div id="tip"></div>
     <div id="toast"></div>
     <aside id="downloads" class="panel" aria-label="Downloads">
@@ -275,18 +287,84 @@ function inImage(px, py) {
 }
 
 // ---------------------------------------------------------------- network
-function connect() {
-  ws = new WebSocket(`ws://${location.host}/ws`);
+
+const params = new URLSearchParams(location.search);
+let pin = params.get('pin') || '';
+try {
+  pin ||= sessionStorage.getItem('t2s.pin') || '';
+  if (params.has('pin')) {
+    params.delete('pin');
+    history.replaceState(null, '', location.pathname + (params.size ? '?' + params : '') + location.hash);
+  }
+} catch (_) { /* Storage may be disabled. */ }
+let retryTimer, attempt = 0;
+function rememberPin(value) {
+  pin = value;
+  try {
+    if (pin) sessionStorage.setItem('t2s.pin', pin);
+    else sessionStorage.removeItem('t2s.pin');
+  } catch (_) { /* Keep the PIN in memory for this page. */ }
+}
+function showPin() {
+  ++attempt;
+  clearTimeout(retryTimer);
+  if (ws) { ws.close(); ws = null; }
+  frame = null;
+  ctx.clearRect(0, 0, canvas.width, canvas.height);
+  document.body.classList.remove('show-log', 'can-remote');
+  $('downloads').classList.remove('open');
+  $('settings').classList.remove('open');
+  $('status').textContent = 'offline';
+  $('offline').style.display = 'flex';
+  $('connection').textContent = '';
+  $('pinError').textContent = pin ? 'Incorrect PIN' : '';
+  rememberPin('');
+  $('pinForm').style.display = 'flex';
+  $('pinInput').value = '';
+  $('pinInput').focus();
+}
+$('pinForm').onsubmit = (event) => {
+  event.preventDefault();
+  pin = $('pinInput').value;
+  $('pinInput').value = '';
+  connect();
+};
+function retry() {
+  $('offline').style.display = 'flex';
+  frame = null;
+  $('connection').textContent = 'Connection lost, retrying…';
+  $('status').textContent = 'offline';
+  retryTimer = setTimeout(connect, 1500);
+}
+async function connect() {
+  const id = ++attempt;
+  clearTimeout(retryTimer);
+  $('pinForm').style.display = 'none';
+  $('connection').textContent = 'Connecting to the phone…';
+  const query = () => pin ? '?pin=' + encodeURIComponent(pin) : '';
+  try {
+    const response = await fetch('/status' + query(), { cache: 'no-store' });
+    if (!response.ok) throw new Error('Status unavailable');
+    const status = await response.json();
+    if (id !== attempt) return;
+    if (status.pinRequired && !status.authorized) return showPin();
+    rememberPin(status.pinRequired ? pin : '');
+    ws = new WebSocket(`ws://${location.host}/ws${query()}`);
+  } catch (_) {
+    if (id === attempt) retry();
+    return;
+  }
   ws.binaryType = 'arraybuffer';
-  ws.onopen = () => { $('offline').textContent = 'Waiting for the camera…'; };
+  ws.onopen = () => {
+    if (id === attempt) $('connection').textContent = 'Waiting for the camera…';
+  };
   ws.onclose = () => {
-    $('offline').style.display = 'flex';
-    frame = null;
-    $('offline').textContent = 'Connection lost, retrying…';
-    $('status').textContent = 'offline';
-    setTimeout(connect, 1500);
+    if (id !== attempt) return;
+    ws = null;
+    retry();
   };
   ws.onmessage = (ev) => {
+    if (id !== attempt) return;
     if (typeof ev.data === 'string') {
       const m = JSON.parse(ev.data);
       if (m.c === 'toast') toast(m.msg);
@@ -466,9 +544,18 @@ function downloadPhoto() {
     toast('Saved ' + name);
   }, 'image/png');
 }
+async function fetchCsv(path) {
+  const id = attempt;
+  const headers = pin ? { 'X-ThermaLab-Pin': pin } : {};
+  const response = await fetch(path, { cache: 'no-store', headers });
+  if (id !== attempt) return null;
+  if (response.status === 401) { showPin(); return null; }
+  return response;
+}
 async function downloadCsv() {
   try {
-    const r = await fetch('/csv', { cache: 'no-store' });
+    const r = await fetchCsv('/csv');
+    if (!r) return;
     if (!r.ok) { toast('No CSV log yet'); return; }
     const name = buildName($('dPattern').value, 'csv', nextNumber());
     saveBlob(await r.blob(), name);
@@ -822,7 +909,8 @@ function updateLogFromHeader(csv) {
 async function fetchLog() {
   logFetching = true;
   try {
-    const r = await fetch(`/csvdata?from=${logRows.length}`, { cache: 'no-store' });
+    const r = await fetchCsv(`/csvdata?from=${logRows.length}`);
+    if (!r) return;
     const data = await r.json();
     if (data.log !== logName || data.from !== logRows.length) return;
     logRows = logRows.concat(data.rows);
