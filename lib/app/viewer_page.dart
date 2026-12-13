@@ -20,6 +20,7 @@ import '../render/thermal_enhance.dart';
 import '../render/scene_layout.dart';
 import '../render/scene_painter.dart';
 import 'edit_panel.dart';
+import 'rear_probe.dart';
 import 'night_ui.dart';
 import 'quick_actions.dart';
 import 'scene_builder.dart';
@@ -351,7 +352,14 @@ class _ViewerPageState extends State<ViewerPage> with WidgetsBindingObserver {
                           uiTurns,
                           showInstruments: sceneReady && _dragging == null,
                         ),
-                      Expanded(child: viewport),
+                      Expanded(
+                        child: RearProbeView(
+                          controller: c,
+                          turns: uiTurns,
+                          controls: !_editing && !_pureView,
+                          thermal: viewport,
+                        ),
+                      ),
                       if (!_pureView)
                         _quickBar(sceneReady, upsideDown: upsideDown),
                       // Reserve the same space while editing.

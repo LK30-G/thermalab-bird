@@ -457,6 +457,10 @@ class ProbeController extends ChangeNotifier {
   (int, int)? point;
   double fps = 0;
   int framesReceived = 0;
+  // Gaps in the native latest-frame queue, distinct from busy render skips.
+  int sequenceGaps = 0;
+  int skippedLiveRenders = 0;
+  Future<bool> ensureCameraPermission() => _camera.ensureCameraPermission();
   int undecodableFrames = 0;
   String lastFrameInfo = '';
 
@@ -1131,6 +1135,8 @@ class ProbeController extends ChangeNotifier {
     _streamErrorClassifier.reset();
     correction = null;
     framesReceived = 0;
+    sequenceGaps = 0;
+    skippedLiveRenders = 0;
     undecodableFrames = 0;
     _lastSequence = -1;
     status = 'Not connected';
@@ -1642,6 +1648,9 @@ class ProbeController extends ChangeNotifier {
   void _poll() {
     final UvcRawFrame? raw = _camera.copyLatestRawFrame();
     if (raw == null || raw.sequence == _lastSequence) return;
+    if (_lastSequence >= 0 && raw.sequence > _lastSequence + 1) {
+      sequenceGaps += raw.sequence - _lastSequence - 1;
+    }
     _lastSequence = raw.sequence;
     framesReceived++;
     _fpsFrames++;
@@ -1865,7 +1874,7 @@ class ProbeController extends ChangeNotifier {
                 'refMean=${correction?.referenceMean.toStringAsFixed(0)} '
                 'eps=${meta.emissivity.toStringAsFixed(3)} ';
       debugPrint('[probe] stats fps=${fps.toStringAsFixed(1)} '
-          'rendered=${frameTick.value - _ticksAtLastStats} '
+          'rendered=${frameTick.value - _ticksAtLastStats} gaps=$sequenceGaps skipped=$skippedLiveRenders '
           'mean=${mean.toStringAsFixed(0)} std=${std.toStringAsFixed(1)} '
           'structure=${blockStdDev(counts, f.width, f.height).toStringAsFixed(1)} '
           'centre=${t.lookup(centerCount).toStringAsFixed(2)}C '
@@ -1880,6 +1889,7 @@ class ProbeController extends ChangeNotifier {
     final Uint16List shown = displaySource == DisplaySource.rawCounts
         ? f.counts
         : counts;
+    if (_rendering) skippedLiveRenders++;
     _render(
       shown,
       f.width,
