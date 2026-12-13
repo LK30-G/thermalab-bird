@@ -55,12 +55,14 @@ class AppStrings {
     QuickAction.nightUi => 'Night vision UI',
     QuickAction.highlight => 'Highlight',
     QuickAction.shutter => 'Shutter',
+    QuickAction.dualCamera => 'Dual camera',
   });
 
   String quickActionShortName(QuickAction action) => switch (action) {
     QuickAction.orientation => text('Orientation'),
     QuickAction.focusAssist => text('Focus'),
     QuickAction.nightUi => text('Night UI'),
+    QuickAction.dualCamera => text('Dual'),
     _ => quickActionName(action),
   };
 
@@ -326,6 +328,19 @@ class AppStrings {
     'About': '关于',
     'Point the camera at a surface that has the same temperature everywhere: a plain wall, a closed door, or a sheet of paper held a few centimetres in front of the lens (blurry is fine). Keep it filling the whole picture and hold still for about three seconds.':
         '将热像仪对准温度均匀的平墙、关闭的门，或放在镜头前几厘米的纸张。让表面填满整个画面（模糊也可以），保持静止约三秒。',
+    'Dual camera': '双摄寻鸟',
+    'Dual': '双摄',
+    'Starting…': '启动中…',
+    'Close dual camera': '关闭双摄',
+    'Swap views': '交换画面',
+    'Dismiss': '关闭提示',
+    'Rear camera released. Tap Dual to retry.': '已释放后摄，点双摄重试',
+    'No rear camera available': '无可用后摄',
+    'Preview unavailable': '无预览',
+    'First frame timeout': '首帧超时',
+    'First': '首帧',
+    'Swap': '交换',
+    'Thermal recording only': '仅录热像',
     'Cancel': '取消',
     'Start': '开始',
     'Search devices': '搜索设备',

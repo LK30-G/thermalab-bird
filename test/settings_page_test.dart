@@ -173,7 +173,11 @@ Future<void> _choose(
     matching: find.widgetWithText(ListTile, value),
   );
   expect(tester.widget<ListTile>(option(selected)).selected, isTrue);
-  await tester.ensureVisible(option(label));
+  await tester.scrollUntilVisible(
+    option(label),
+    160,
+    scrollable: find.descendant(of: sheet, matching: find.byType(Scrollable)),
+  );
   await tester.pumpAndSettle();
   await tester.tap(option(label));
   await tester.pumpAndSettle();
@@ -280,12 +284,45 @@ void main() {
     },
   );
 
+  for (final language in [AppLanguage.en, AppLanguage.zh]) {
+    testWidgets(
+      'dual camera is optional in both shortcut settings ${language.name}',
+      (tester) async {
+        final (:c, :prefs, capture: _) = await _mount(
+          tester,
+          preferences: {'appLanguage': language.name},
+        );
+        final l = AppStrings.forLocale(language.locale!);
+        final name = l.quickActionName(QuickAction.dualCamera);
+        await _choose(
+          tester,
+          l.text('Toolbar shortcut button'),
+          name,
+          selected: l.quickActionName(QuickAction.palette),
+        );
+        expect(prefs.getString('primaryToolbarAction'), 'dualCamera');
+        expect(find.text(name), findsOneWidget);
+        expect(c.quickActions, QuickAction.defaults);
+        await _tap(tester, l.text('Viewer shortcuts'));
+        await _tap(tester, name);
+        expect(prefs.getStringList('quickActions'), [
+          ...QuickAction.encode(QuickAction.defaults),
+          'dualCamera',
+        ]);
+        await tester.tap(find.byType(BackButton));
+        await tester.pumpAndSettle();
+        expect(find.text(l.text('{0} selected', [5])), findsOneWidget);
+        expect(c.primaryToolbarAction, QuickAction.dualCamera);
+      },
+    );
+  }
+
   testWidgets('shortcut page persists selection, updates summary and resets', (
     tester,
   ) async {
     final (:c, :prefs, capture: _) = await _mount(tester);
     await _tap(tester, 'Viewer shortcuts');
-    expect(find.byType(CheckboxListTile), findsNWidgets(11));
+    expect(find.byType(CheckboxListTile), findsNWidgets(12));
     await _tap(tester, 'Palette');
     expect(prefs.getStringList('quickActions'), isNot(contains('palette')));
     await tester.tap(find.byType(BackButton));

@@ -5,183 +5,200 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
 import '../probe/probe_controller.dart';
+import 'app_strings.dart';
 
-typedef _Data = Map<Object?, Object?>;
+typedef RearProbeData = Map<Object?, Object?>;
 
 List<int> probeZoomSteps(num maximum) => [
   for (final z in [1, 3, 10])
     if (z <= maximum) z,
 ];
 
-/// Diagnostics live only in the viewer. CaptureService renders its own scene.
-class RearProbeView extends StatefulWidget {
-  const RearProbeView({
-    super.key,
-    required this.controller,
-    required this.turns,
-    required this.controls,
-    required this.thermal,
-  });
+/// One session shared by both shortcuts and the preview, owned by ViewerPage.
+class RearProbeController extends ChangeNotifier {
   final ProbeController controller;
-  final int turns;
-  final bool controls;
-  final Widget thermal;
-
-  @override
-  State<RearProbeView> createState() => _RearProbeViewState();
-}
-
-class _RearProbeViewState extends State<RearProbeView>
-    with WidgetsBindingObserver {
-  static const channel = MethodChannel('bird/rear');
-  final clock = Stopwatch()..start();
-  final history = <String>[];
-  final inventory = <_Data>[];
-  _Data? info;
-  _Data? lens;
-  int generation = 0, zoom = 1;
-  bool mainRear = true, busy = false, low = false;
-  int? first, swap;
-  int started = 0;
-  final swaps = <int, int>{};
+  bool get active => _info != null;
+  bool get running => active || busy;
+  bool get rearMain => active && mainRear && firstMs != null;
+  List<String> get history => List.unmodifiable(_history);
+  List<RearProbeData> get inventory => _inventory;
+  RearProbeData? get info => _info;
+  RearProbeData? get lens => _lens;
+  int get zoom => _zoom;
+  bool get mainRear => _mainRear;
+  bool get busy => _busy;
+  bool get low => _low;
+  int? get firstMs => _first;
+  int? get swapMs => _swapMs;
+  String get summary => _summary;
+  String get evidence => _evidence;
+  String? get firstUv => _firstUv;
+  String? get error => _error;
+  static const releasedMessage = '已释放后摄，点双摄重试';
+  static const _channel = MethodChannel('bird/rear');
+  final _clock = Stopwatch()..start();
+  final _history = <String>[];
+  List<RearProbeData> _inventory = const [];
+  RearProbeData? _info;
+  RearProbeData? _lens;
+  int _generation = 0, _zoom = 1;
+  bool _mainRear = true, _busy = false, _low = false;
+  int? _first, _swapMs;
+  int _started = 0;
+  final _swaps = <int, int>{};
 
   void _timings(List<FrameTiming> timings) {
     for (final timing in timings) {
-      final submit = swaps.remove(timing.frameNumber);
+      final submit = _swaps.remove(timing.frameNumber);
       if (submit == null) continue;
       final raster =
           timing.timestampInMicroseconds(FramePhase.rasterFinish) -
           timing.timestampInMicroseconds(FramePhase.buildFinish);
-      setState(() => swap = ((submit + raster) / 1000).round());
-      _log('swap raster estimate ${swap}ms');
+      _swapMs = ((submit + raster) / 1000).round();
+      notifyListeners();
+      _log('swap raster estimate ${_swapMs}ms');
     }
   }
 
-  Timer? timer;
-  String summary = '';
-  String evidence = '';
-  String? firstUv;
-  String? error;
+  Timer? _timer;
+  String _summary = '';
+  String _evidence = '';
+  String? _firstUv;
+  String? _error;
 
-  @override
-  void initState() {
-    super.initState();
-    WidgetsBinding.instance.addObserver(this);
-    channel.setMethodCallHandler((call) async {
-      if (!mounted || info == null) return;
-      final id = info!['texture'];
-      if (call.method == 'first' && call.arguments == id && first == null) {
-        setState(() => first = clock.elapsedMilliseconds - started);
-        _log('first texture use ${first}ms');
+  RearProbeController({required this.controller}) {
+    _channel.setMethodCallHandler((call) async {
+      if (_info == null) return;
+      final id = _info!['texture'];
+      if (call.method == 'first' && call.arguments == id && _first == null) {
+        _first = _clock.elapsedMilliseconds - _started;
+        notifyListeners();
+        _log('first texture use ${_first}ms');
       } else if (call.method == 'failed' && call.arguments['texture'] == id) {
-        _stop('${call.arguments}');
+        stop('${call.arguments}');
       }
     });
   }
 
   void _log(String line) {
-    final message = '${clock.elapsedMilliseconds}ms $line';
+    final message = '${_clock.elapsedMilliseconds}ms $line';
     debugPrint('[P9] $message');
-    history.add(message);
-    if (history.length > 120) history.removeAt(0);
+    _history.add(message);
+    if (_history.length > 120) _history.removeAt(0);
   }
 
   void _release() {
-    generation++;
-    if (timer != null) WidgetsBinding.instance.removeTimingsCallback(_timings);
-    timer?.cancel();
-    timer = null;
-    swaps.clear();
-    if (info != null || busy) {
-      unawaited(channel.invokeMethod<void>('stop').catchError((Object _) {}));
+    _generation++;
+    if (_timer != null) WidgetsBinding.instance.removeTimingsCallback(_timings);
+    _timer?.cancel();
+    _timer = null;
+    _swaps.clear();
+    if (_info != null || _busy) {
+      unawaited(_channel.invokeMethod<void>('stop').catchError((Object _) {}));
     }
-    info = null;
-    busy = false;
+    _info = null;
+    _busy = false;
+    _first = null;
+    _swapMs = null;
   }
 
-  void _stop([String? reason]) {
+  Future<void> toggle() async {
+    if (running) {
+      stop();
+    } else {
+      await start();
+    }
+  }
+
+  void clearError() {
+    _error = null;
+    notifyListeners();
+  }
+
+  void stop([String? reason]) {
     _log(reason ?? 'stop');
-    setState(() {
-      _release();
-      error = reason;
-    });
+
+    _release();
+    _error = reason;
+    notifyListeners();
   }
 
-  @override
-  void didChangeAppLifecycleState(AppLifecycleState state) {
+  void handleLifecycleState(AppLifecycleState state) {
     if ((state == AppLifecycleState.paused ||
             state == AppLifecycleState.hidden) &&
-        (busy || info != null)) {
-      _stop('已释放后摄，点 P9 重试');
+        (_busy || _info != null)) {
+      stop(releasedMessage);
     }
   }
 
   @override
   void dispose() {
-    WidgetsBinding.instance.removeObserver(this);
-    channel.setMethodCallHandler(null);
+    _channel.setMethodCallHandler(null);
     _release();
     super.dispose();
   }
 
-  Future<void> _start({_Data? selected, bool reduced = false}) async {
+  Future<void> start({RearProbeData? selected, bool reduced = false}) async {
     _release();
-    final token = generation;
-    started = clock.elapsedMilliseconds;
-    setState(() {
-      busy = true;
-      error = null;
-      summary = evidence = '';
-      firstUv = null;
-      first = swap = null;
-      zoom = 1;
-      low = reduced;
-      mainRear = true;
-    });
+    final token = _generation;
+    _started = _clock.elapsedMilliseconds;
+
+    _busy = true;
+    _error = null;
+    _summary = _evidence = '';
+    _firstUv = null;
+    _first = _swapMs = null;
+    _zoom = 1;
+    _low = reduced;
+    _mainRear = true;
+    notifyListeners();
     try {
-      if (!await widget.controller.ensureCameraPermission()) {
-        throw StateError('请授权相机');
+      final granted = await controller.ensureCameraPermission();
+      if (token != _generation) return;
+      if (!granted) {
+        return stop('Camera permission denied');
       }
-      if (token != generation) return;
-      final devices = await channel.invokeListMethod<_Data>('list');
-      if (token != generation) return;
-      inventory
-        ..clear()
-        ..addAll(devices ?? []);
-      if (inventory.isEmpty) throw StateError('无可用后摄');
-      lens =
-          selected ??
-          inventory.firstWhere(
-            (e) => e['logical'] == true && e['physical'] == null,
-            orElse: () => inventory.first,
-          );
-      _log(
-        'request $label low=$low T2 baseline fps=${widget.controller.fps} gaps=${widget.controller.sequenceGaps} skip=${widget.controller.skippedLiveRenders}',
+      final devices = await _channel.invokeListMethod<RearProbeData>('list');
+      if (token != _generation) return;
+      _inventory = List.unmodifiable(
+        (devices ?? <RearProbeData>[]).map(
+          (d) => Map<Object?, Object?>.unmodifiable(d),
+        ),
       );
-      final data = await channel.invokeMapMethod<Object?, Object?>('start', {
-        'id': lens!['id'],
-        'physical': lens!['physical'],
-        'low': low,
+      if (_inventory.isEmpty) return stop('No rear camera available');
+      _lens = selected != null
+          ? Map.unmodifiable(selected)
+          : _inventory.firstWhere(
+              (e) => e['logical'] == true && e['physical'] == null,
+              orElse: () => _inventory.first,
+            );
+      _log(
+        'request $label low=$_low T2 baseline fps=${controller.fps} gaps=${controller.sequenceGaps} skip=${controller.skippedLiveRenders}',
+      );
+      final data = await _channel.invokeMapMethod<Object?, Object?>('start', {
+        'id': _lens!['id'],
+        'physical': _lens!['physical'],
+        'low': _low,
       });
-      if (token != generation) return;
-      if (data == null) throw StateError('无预览');
+      if (token != _generation) return;
+      if (data == null) return stop('Preview unavailable');
       _log('texture allocated $data');
-      setState(() {
-        info = data;
-        busy = false;
-      });
+
+      _info = Map.unmodifiable(data);
+      _busy = false;
       WidgetsBinding.instance.addTimingsCallback(_timings);
       _sample(token);
+      notifyListeners();
     } catch (e) {
-      if (token == generation) _stop(e.toString());
+      if (token == _generation) stop(e.toString());
     }
   }
 
-  String get label => "${lens?['id']}/${lens?['physical'] ?? 'auto'}";
+  String get label => "${_lens?['id']}/${_lens?['physical'] ?? 'auto'}";
 
   void _sample(int token) {
-    final c = widget.controller;
-    int last = clock.elapsedMilliseconds,
+    final c = controller;
+    int last = _clock.elapsedMilliseconds,
         frames = 0,
         used = 0,
         ticks = c.frameTick.value,
@@ -189,14 +206,14 @@ class _RearProbeViewState extends State<RearProbeView>
         gaps = c.sequenceGaps,
         skipped = c.skippedLiveRenders;
     bool polling = false;
-    timer = Timer.periodic(const Duration(seconds: 1), (_) async {
+    _timer = Timer.periodic(const Duration(seconds: 1), (_) async {
       if (polling) return;
       polling = true;
       try {
-        final data = await channel.invokeMapMethod<Object?, Object?>('stats');
-        if (token != generation) return;
-        if (data == null) return _stop('后摄已释放');
-        final now = clock.elapsedMilliseconds;
+        final data = await _channel.invokeMapMethod<Object?, Object?>('stats');
+        if (token != _generation) return;
+        if (data == null) return stop(releasedMessage);
+        final now = _clock.elapsedMilliseconds;
         final n = data['frames'] as int, u = data['consumed'] as int;
         final dt = now - last;
         String fps(int delta) => (delta * 1000 / dt).toStringAsFixed(1);
@@ -213,22 +230,23 @@ class _RearProbeViewState extends State<RearProbeView>
             t > ticks &&
             n > frames &&
             u > used;
-        summary =
+        _summary =
             'T2 ${fps(t - ticks)} skip ${c.skippedLiveRenders - skipped}  RGB ${fps(n - frames)}/${fps(u - used)}  ${parallel ? "并行" : "—"}';
-        firstUv ??= data['uv'] as String?;
-        evidence =
+        _firstUv ??= data['uv'] as String?;
+        _evidence =
             'open=${data["opened"]} session=${data["configured"]} '
             'active=${data["active"] ?? "?"} mm=${data["mm"]} physical=${data["physicalResults"]} '
             'ratio=${data["ratio"]} crop=${data["crop"]} fail=${data["failures"]} lost=${data["lost"]}';
         _log(
-          '$label ${zoom}x $summary rx=${c.framesReceived - received} gap=${c.sequenceGaps - gaps} $evidence',
+          '$label ${_zoom}x $_summary rx=${c.framesReceived - received} gap=${c.sequenceGaps - gaps} $evidence',
         );
-        if (first == null && u > 0) {
-          first = now - started;
-          _log('first texture upper bound ${first}ms');
+        if (_first == null && u > 0) {
+          _first = now - _started;
+          _log('first texture upper bound ${_first}ms');
         }
-        if (first == null && now - started > 8000) {
-          return _stop('首帧超时 $evidence');
+        if (_first == null && now - _started > 8000) {
+          _log('首帧超时 $evidence');
+          return stop('First frame timeout');
         }
         frames = n;
         used = u;
@@ -237,58 +255,107 @@ class _RearProbeViewState extends State<RearProbeView>
         skipped = c.skippedLiveRenders;
         received = c.framesReceived;
         last = now;
-        setState(() {});
+        notifyListeners();
       } catch (e) {
-        if (token == generation) _stop(e.toString());
+        if (token == _generation) stop(e.toString());
       } finally {
         polling = false;
       }
     });
   }
 
-  Future<void> _zoom(int z) async {
-    final token = generation;
+  Future<void> setZoom(int z) async {
+    if (!active) return;
+    final token = _generation;
     try {
-      await channel.invokeMethod<void>('zoom', z);
-      if (token == generation) {
-        setState(() {
-          zoom = z;
-          error = null;
-        });
+      await _channel.invokeMethod<void>('zoom', z);
+      if (token == _generation) {
+        _zoom = z;
+        _error = null;
+        notifyListeners();
       }
     } catch (e) {
-      if (token == generation) {
+      if (token == _generation) {
         _log(e.toString());
-        setState(() => error = e.toString());
+        _error = e.toString();
+        notifyListeners();
       }
     }
   }
 
-  void _swap() {
-    final token = generation;
-    final before = clock.elapsedMicroseconds;
-    setState(() => mainRear = !mainRear);
+  void swap() {
+    if (!active) return;
+    final token = _generation;
+    final before = _clock.elapsedMicroseconds;
+    _mainRear = !_mainRear;
+    notifyListeners();
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (token != generation) return;
-      final elapsed = clock.elapsedMicroseconds - before;
+      if (token != _generation) return;
+      final elapsed = _clock.elapsedMicroseconds - before;
       final frame =
           WidgetsBinding.instance.platformDispatcher.frameData.frameNumber;
-      if (swaps.length >= 12) swaps.remove(swaps.keys.first);
-      swaps[frame] = elapsed;
+      if (_swaps.length >= 12) _swaps.remove(_swaps.keys.first);
+      _swaps[frame] = elapsed;
       _log('swap submit ${elapsed}us rear=$mainRear');
     });
   }
 
+  String buildReport({required int uiTurns}) => [
+    'P9 $label $_info uiTurns=$uiTurns firstUV=$firstUv',
+    'T2 render fps / busy skips / queue gaps (interval); RGB capture / texture fps',
+    'fail / lost = Camera2 totals; first = texture use; swap = submit + raster estimate',
+    'AF 0 off, 1 auto, 2 macro, 3 continuous video, 4 continuous picture, 5 EDOF',
+    ...inventory.map((d) => d.toString()),
+    ...history.reversed,
+  ].join('\n');
+}
+
+/// Diagnostics live only in the viewer. CaptureService renders its own scene.
+class RearProbeView extends StatefulWidget {
+  const RearProbeView({
+    super.key,
+    required this.probe,
+    required this.turns,
+    required this.controls,
+    required this.thermal,
+    this.onTogglePureView,
+  });
+  final RearProbeController probe;
+  final int turns;
+  final bool controls;
+  final Widget thermal;
+  final VoidCallback? onTogglePureView;
+
+  @override
+  State<RearProbeView> createState() => _RearProbeViewState();
+}
+
+class _RearProbeViewState extends State<RearProbeView>
+    with WidgetsBindingObserver {
+  RearProbeController get probe => widget.probe;
+
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addObserver(this);
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) =>
+      probe.handleLifecycleState(state);
+
+  @override
+  void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    super.dispose();
+  }
+
   Future<void> _details() async {
-    final report = [
-      'P9 $label $info uiTurns=${widget.turns} firstUV=$firstUv',
-      'T2 render fps / busy skips / queue gaps (interval); RGB capture / texture fps',
-      'fail / lost = Camera2 totals; first = texture use; swap = submit + raster estimate',
-      'AF 0 off, 1 auto, 2 macro, 3 continuous video, 4 continuous picture, 5 EDOF',
-      ...inventory.map((d) => d.toString()),
-      ...history.reversed,
-    ].join('\n');
-    final choice = await showDialog<(_Data, bool)>(
+    final report = probe.buildReport(uiTurns: widget.turns);
+    final inventory = probe.inventory;
+    final lens = probe.lens;
+    final low = probe.low;
+    final choice = await showDialog<(RearProbeData, bool)>(
       context: context,
       builder: (ctx) => SimpleDialog(
         title: const Text('P9 · ID / physical'),
@@ -302,7 +369,7 @@ class _RearProbeViewState extends State<RearProbeView>
             ),
           if (lens != null)
             SimpleDialogOption(
-              onPressed: () => Navigator.pop(ctx, (lens!, !low)),
+              onPressed: () => Navigator.pop(ctx, (lens, !low)),
               child: Text(low ? '尝试 720p / 30' : '尝试 480p / 15'),
             ),
           TextButton(
@@ -317,121 +384,158 @@ class _RearProbeViewState extends State<RearProbeView>
       ),
     );
     if (mounted && choice != null) {
-      await _start(selected: choice.$1, reduced: choice.$2);
+      await probe.start(selected: choice.$1, reduced: choice.$2);
     }
   }
 
+  Widget _pip(Widget child) => GestureDetector(
+    key: const ValueKey('dual-camera-pip'),
+    behavior: HitTestBehavior.opaque,
+    onTap: probe.swap,
+    child: IgnorePointer(child: child),
+  );
+
+  Widget _preview(RearProbeData data) {
+    final texture = Center(
+      // SurfaceTexture UVs already orient the Camera2 pixels in
+      // the locked portrait display. Only transpose the layout
+      // dimensions for sideways sensors. UI turns affect controls.
+      child: AspectRatio(
+        aspectRatio: (data['turns'] as int).isOdd
+            ? (data['height'] as int) / (data['width'] as int)
+            : (data['width'] as int) / (data['height'] as int),
+        child: Texture(textureId: data['texture'] as int),
+      ),
+    );
+    return Align(
+      alignment: Alignment.topRight,
+      child: FractionallySizedBox(
+        widthFactor: probe.rearMain ? 1 : .32,
+        heightFactor: probe.rearMain ? 1 : .32,
+        child: probe.firstMs == null
+            ? IgnorePointer(child: texture)
+            : probe.rearMain
+            ? GestureDetector(
+                behavior: HitTestBehavior.opaque,
+                onDoubleTap: widget.onTogglePureView,
+                child: texture,
+              )
+            : _pip(texture),
+      ),
+    );
+  }
+
   @override
-  Widget build(BuildContext context) {
-    final data = info;
-    final active = data != null;
-    final rearMain = active && mainRear && first != null;
-    return Stack(
+  Widget build(BuildContext context) => ListenableBuilder(
+    listenable: probe,
+    builder: (context, _) => Stack(
       fit: StackFit.expand,
       children: [
-        if (!rearMain) widget.thermal,
-        if (active) ...[
+        if (!probe.rearMain) widget.thermal,
+        if (probe.info case final data?) _preview(data),
+        if (probe.rearMain)
           Align(
             alignment: Alignment.topRight,
             child: FractionallySizedBox(
-              widthFactor: rearMain ? 1 : .32,
-              heightFactor: rearMain ? 1 : .32,
-              alignment: Alignment.center,
-              child: Center(
-                // SurfaceTexture UVs already orient the Camera2 pixels in
-                // the locked portrait display. Only transpose the layout
-                // dimensions for sideways sensors. UI turns affect controls.
-                child: AspectRatio(
-                  aspectRatio: (data['turns'] as int).isOdd
-                      ? (data['height'] as int) / (data['width'] as int)
-                      : (data['width'] as int) / (data['height'] as int),
-                  child: Texture(textureId: data['texture'] as int),
-                ),
-              ),
+              widthFactor: .32,
+              heightFactor: .32,
+              child: _pip(widget.thermal),
             ),
           ),
-          if (rearMain)
-            Align(
-              alignment: Alignment.topRight,
-              child: FractionallySizedBox(
-                widthFactor: .32,
-                heightFactor: .32,
-                child: IgnorePointer(child: widget.thermal),
-              ),
-            ),
-        ],
-        if (widget.controls || active || busy)
-          Align(
-            alignment: Alignment.bottomLeft,
-            child: RotatedBox(
-              quarterTurns: widget.turns,
-              child: ColoredBox(
-                color: Colors.black87,
-                child: Column(
+        // Never depend on ordinary controls: they can disappear in pure view
+        // or when the user removes both shortcuts during a session.
+        if (probe.running || probe.error != null) _bar(AppStrings.of(context)),
+      ],
+    ),
+  );
+
+  Widget _bar(AppStrings l) {
+    final data = probe.info;
+    final error = probe.error;
+    return Align(
+      alignment: Alignment.bottomLeft,
+      child: RotatedBox(
+        quarterTurns: widget.turns,
+        child: ColoredBox(
+          color: Colors.black87,
+          child: FittedBox(
+            fit: BoxFit.scaleDown,
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                if (error != null)
+                  ConstrainedBox(
+                    constraints: const BoxConstraints(maxWidth: 320),
+                    child: Text(
+                      l.text(
+                        error == RearProbeController.releasedMessage
+                            ? 'Rear camera released. Tap Dual to retry.'
+                            : error,
+                      ),
+                      maxLines: 2,
+                      overflow: TextOverflow.ellipsis,
+                      style: const TextStyle(color: Colors.white),
+                    ),
+                  ),
+                if (data != null)
+                  Text(
+                    '${probe.summary}\n${probe.label}  ${l.text("First")} ${probe.firstMs ?? "—"} / ${l.text("Swap")} ${probe.swapMs ?? "—"} ms · ${l.text("Thermal recording only")}',
+                    style: const TextStyle(color: Colors.white, fontSize: 11),
+                  ),
+                Row(
                   mainAxisSize: MainAxisSize.min,
-                  crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    if (error != null)
-                      Text(
-                        error!,
-                        maxLines: 2,
-                        overflow: TextOverflow.ellipsis,
+                    if (probe.busy)
+                      TextButton(
+                        key: const ValueKey('dual-camera-close'),
+                        onPressed: () => probe.stop(),
+                        child: Text(l.text('Cancel')),
+                      )
+                    else if (probe.active)
+                      IconButton(
+                        key: const ValueKey('dual-camera-close'),
+                        tooltip: l.text('Close dual camera'),
+                        onPressed: () => probe.stop(),
+                        icon: const Icon(Icons.close),
                       ),
-                    if (active)
-                      Text(
-                        '$summary\n$label  首帧 ${first ?? "—"} / 交换 ${swap ?? "—"} ms · 仅录热像',
-                        style: const TextStyle(
-                          color: Colors.white,
-                          fontSize: 11,
-                        ),
+                    if (error != null && !probe.running)
+                      IconButton(
+                        tooltip: l.text('Dismiss'),
+                        onPressed: probe.clearError,
+                        icon: const Icon(Icons.close),
                       ),
-                    FittedBox(
-                      fit: BoxFit.scaleDown,
-                      child: Row(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          TextButton(
-                            onPressed: active || busy
-                                ? () => _stop()
-                                : () => _start(),
-                            child: Text(
-                              busy
-                                  ? '取消'
-                                  : active
-                                  ? '关'
-                                  : 'P9',
+                    if (data != null) ...[
+                      IconButton(
+                        tooltip: l.text('Swap views'),
+                        onPressed: probe.firstMs == null ? null : probe.swap,
+                        icon: const Icon(Icons.swap_horiz),
+                      ),
+                      for (final z in probeZoomSteps(data['max'] as num))
+                        TextButton(
+                          onPressed: z == probe.zoom
+                              ? null
+                              : () => probe.setZoom(z),
+                          child: Text(
+                            '$z×${z == 1 ? "" : data["mode"]}',
+                            style: TextStyle(
+                              color: z == probe.zoom ? Colors.amber : null,
                             ),
                           ),
-                          if (active) ...[
-                            IconButton(
-                              onPressed: _swap,
-                              icon: const Icon(Icons.swap_horiz),
-                            ),
-                            for (final z in probeZoomSteps(data['max'] as num))
-                              TextButton(
-                                onPressed: z == zoom ? null : () => _zoom(z),
-                                child: Text(
-                                  '$z×${z == 1 ? "" : data["mode"]}',
-                                  style: TextStyle(
-                                    color: z == zoom ? Colors.amber : null,
-                                  ),
-                                ),
-                              ),
-                          ],
-                          if (!busy && inventory.isNotEmpty)
-                            IconButton(
-                              onPressed: _details,
-                              icon: const Icon(Icons.info_outline),
-                            ),
-                        ],
+                        ),
+                    ],
+                    if (probe.running || probe.inventory.isNotEmpty)
+                      IconButton(
+                        onPressed: _details,
+                        icon: const Icon(Icons.info_outline),
                       ),
-                    ),
                   ],
                 ),
-              ),
+              ],
             ),
           ),
-      ],
+        ),
+      ),
     );
   }
 }

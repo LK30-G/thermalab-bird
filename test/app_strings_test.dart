@@ -43,7 +43,7 @@ void main() {
   });
 
   test(
-    'all eleven shortcut names, short labels and settings copy translate',
+    'all twelve shortcut names, short labels and settings copy translate',
     () {
       const names = [
         ('Palette', '调色板'),
@@ -57,8 +57,10 @@ void main() {
         ('Night vision UI', '夜观暗红界面'),
         ('Highlight', '高亮带'),
         ('Shutter', '快门校准'),
+        ('Dual camera', '双摄寻鸟'),
       ];
       const short = {
+        QuickAction.dualCamera: ('Dual', '双摄'),
         QuickAction.orientation: ('Orientation', '方向'),
         QuickAction.focusAssist: ('Focus', '对焦'),
         QuickAction.nightUi: ('Night UI', '夜观'),
@@ -73,6 +75,17 @@ void main() {
         expect(chinese.quickActionShortName(action), shortZh);
       }
       for (final (en, zh) in [
+        ('Starting…', '启动中…'),
+        ('Close dual camera', '关闭双摄'),
+        ('Swap views', '交换画面'),
+        ('Dismiss', '关闭提示'),
+        ('Rear camera released. Tap Dual to retry.', '已释放后摄，点双摄重试'),
+        ('No rear camera available', '无可用后摄'),
+        ('Preview unavailable', '无预览'),
+        ('First frame timeout', '首帧超时'),
+        ('First', '首帧'),
+        ('Swap', '交换'),
+        ('Thermal recording only', '仅录热像'),
         ('Toolbar shortcut button', '拍照键旁快捷按钮'),
         (
           'Drag the clock or crosshair to move it. Colour bar sits in the margin in landscape.',

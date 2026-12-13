@@ -180,6 +180,9 @@ class _StreamingController extends ProbeController {
     super.resetFocusPeak();
   }
 
+  @override
+  Future<bool> ensureCameraPermission() async => true;
+
   int shutterCalls = 0;
 
   @override
@@ -1421,6 +1424,146 @@ void main() {
       );
     }
   }
+
+  testWidgets(
+    'dual camera shortcuts share state and closing survives removing both',
+    (tester) async {
+      final messenger = tester.binding.defaultBinaryMessenger;
+      messenger.setMockMethodCallHandler(
+        SystemChannels.platform,
+        (_) async => null,
+      );
+      addTearDown(
+        () => messenger.setMockMethodCallHandler(SystemChannels.platform, null),
+      );
+      SharedPreferences.setMockInitialValues({'shadingHintShown': true});
+      final c = _StreamingController();
+      final csv = CsvLogger(c);
+      final camera = _InactiveVisibleCamera();
+      final capture = CaptureService(c, csv, camera);
+      final overlay = OverlayEngine(c, camera);
+      addTearDown(() {
+        overlay.dispose();
+        capture.dispose();
+        csv.dispose();
+        camera.dispose();
+        c.dispose();
+      });
+      await tester.pumpWidget(
+        MaterialApp(
+          home: ViewerPage(controller: c, capture: capture, overlay: overlay),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      final primary = find.byKey(const ValueKey('primary-toolbar-action'));
+
+      const rear = MethodChannel('bird/rear');
+      final calls = <String>[];
+      messenger.setMockMethodCallHandler(rear, (call) async {
+        calls.add(call.method);
+        return switch (call.method) {
+          'list' => [{'id': '0', 'logical': true}],
+          'start' => {
+            'texture': 8, 'width': 1280, 'height': 720,
+            'turns': 1, 'max': 8, 'mode': '系统',
+          },
+          'stats' => {'frames': 30, 'consumed': 28},
+          _ => null,
+        };
+      });
+      addTearDown(() => messenger.setMockMethodCallHandler(rear, null));
+      expect(c.primaryToolbarAction, QuickAction.palette);
+      expect(c.quickActions, QuickAction.defaults);
+      expect(find.text('P9'), findsNothing);
+      final quick = find.byKey(const ValueKey(QuickAction.dualCamera));
+      final close = find.byKey(const ValueKey('dual-camera-close'));
+      Color? color(Finder key) => tester.widget<Material>(
+        find.descendant(of: key, matching: find.byType(Material)).first,
+      ).color;
+
+      Future<void> configure(String name) async {
+        await tester.tap(find.text('Settings'));
+        await tester.pumpAndSettle();
+        final title = find.text('Toolbar shortcut button');
+        await tester.ensureVisible(title);
+        await tester.tap(title);
+        await tester.pumpAndSettle();
+        final option = find.descendant(
+          of: find.byType(BottomSheet),
+          matching: find.text(name),
+        );
+        await tester.scrollUntilVisible(
+          option,
+          160,
+          scrollable: find.descendant(
+            of: find.byType(BottomSheet),
+            matching: find.byType(Scrollable),
+          ),
+        );
+        await tester.pumpAndSettle();
+        await tester.tap(option);
+        await tester.pumpAndSettle();
+        final row = find.text('Viewer shortcuts');
+        await tester.ensureVisible(row);
+        await tester.tap(row);
+        await tester.pumpAndSettle();
+        final check = find.widgetWithText(CheckboxListTile, 'Dual camera');
+        await tester.ensureVisible(check);
+        await tester.pumpAndSettle();
+        await tester.tap(check);
+        await tester.pumpAndSettle();
+        await tester.pageBack();
+        await tester.pumpAndSettle();
+        await tester.pageBack();
+        await tester.pumpAndSettle();
+      }
+
+      await configure('Dual camera');
+      expect(find.text('Dual camera'), findsOneWidget);
+      expect(find.text('Dual'), findsOneWidget);
+      const active = Color(0xFFD4A84B);
+      await tester.tap(primary);
+      await tester.pumpAndSettle();
+      expect(color(primary), active);
+      expect(color(quick), active);
+      expect(close, findsOneWidget);
+      await tester.tap(primary);
+      await tester.pumpAndSettle();
+      expect(color(primary), isNot(active));
+      expect(color(quick), isNot(active));
+      expect(calls.last, 'stop');
+      await tester.tap(quick);
+      await tester.pumpAndSettle();
+      expect(color(primary), active);
+      await tester.pump(const Duration(seconds: 1));
+      await tester.pump();
+      expect(find.byKey(const ValueKey('dual-camera-pip')), findsOneWidget);
+      await tester.tap(find.byType(Texture));
+      await tester.pump(const Duration(milliseconds: 60));
+      await tester.tap(find.byType(Texture));
+      await tester.pumpAndSettle();
+      expect(capture.pureView, isTrue);
+      expect(primary, findsNothing);
+      expect(close.hitTestable(), findsOneWidget);
+      await tester.tap(find.byKey(const ValueKey('dual-camera-pip')));
+      await tester.pumpAndSettle();
+      expect(capture.pureView, isTrue);
+      await tester.binding.handlePopRoute();
+      await tester.pumpAndSettle();
+      await configure('Palette');
+      expect(c.primaryToolbarAction, QuickAction.palette);
+      expect(c.quickActions, QuickAction.defaults);
+      expect(quick, findsNothing);
+      expect(close, findsOneWidget);
+      expect(calls.where((s) => s == 'stop'), hasLength(1));
+      await tester.tap(close);
+      await tester.pumpAndSettle();
+      expect(calls.where((s) => s == 'stop'), hasLength(2));
+      expect(close, findsNothing);
+      expect(find.byType(Texture), findsNothing);
+    },
+  );
 
   testWidgets(
     'toolbar choice follows settings and emergency shutter respects readiness',

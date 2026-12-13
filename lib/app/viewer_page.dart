@@ -47,6 +47,7 @@ class ViewerPage extends StatefulWidget {
 class _ViewerPageState extends State<ViewerPage> with WidgetsBindingObserver {
   static const _keys = MethodChannel('t2s_thermal/keys');
 
+  late final RearProbeController _rearProbe;
   bool _pureView = false;
   bool _keysEnabled = false;
   bool _foreground = true;
@@ -59,6 +60,7 @@ class _ViewerPageState extends State<ViewerPage> with WidgetsBindingObserver {
   @override
   void initState() {
     super.initState();
+    _rearProbe = RearProbeController(controller: c);
     final binding = WidgetsBinding.instance;
     _foreground =
         binding.lifecycleState == null ||
@@ -104,6 +106,7 @@ class _ViewerPageState extends State<ViewerPage> with WidgetsBindingObserver {
     WidgetsBinding.instance.removeObserver(this);
     _setKeyCapture(false);
     _keys.setMethodCallHandler(null);
+    _rearProbe.dispose();
     capture.pureView = false;
     super.dispose();
   }
@@ -299,6 +302,7 @@ class _ViewerPageState extends State<ViewerPage> with WidgetsBindingObserver {
         capture,
         capture.csv,
         camera,
+        _rearProbe,
       ]),
       builder: (context, _) {
         _setKeyCapture(_canCaptureVolumeKeys);
@@ -354,7 +358,8 @@ class _ViewerPageState extends State<ViewerPage> with WidgetsBindingObserver {
                         ),
                       Expanded(
                         child: RearProbeView(
-                          controller: c,
+                          probe: _rearProbe,
+                          onTogglePureView: _editing ? null : _togglePureView,
                           turns: uiTurns,
                           controls: !_editing && !_pureView,
                           thermal: viewport,
@@ -657,6 +662,12 @@ class _ViewerPageState extends State<ViewerPage> with WidgetsBindingObserver {
         Icons.whatshot,
         c.highlightSpan > 0,
         c.toggleHighlight,
+      ),
+      QuickAction.dualCamera => (
+        _rearProbe.busy ? strings.text('Starting…') : name,
+        Icons.switch_video_outlined,
+        _rearProbe.running,
+        _rearProbe.toggle,
       ),
       QuickAction.shutter => (
         name,

@@ -275,6 +275,7 @@ class _ViewerShortcutsPage extends StatelessWidget {
                     QuickAction.nightUi => Icons.dark_mode_outlined,
                     QuickAction.highlight => Icons.thermostat,
                     QuickAction.shutter => Icons.camera_alt_outlined,
+                    QuickAction.dualCamera => Icons.switch_video_outlined,
                   }),
                   title: Text(l.quickActionName(action)),
                   value: c.quickActions.contains(action),
