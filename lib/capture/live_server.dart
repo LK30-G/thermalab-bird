@@ -37,6 +37,97 @@ class LiveServer {
   HttpServer? _server;
   final Set<LiveClient> _clients = <LiveClient>{};
 
+  int _generation = 0;
+  String? _accessPin;
+  String? get accessPin => _accessPin;
+  int get boundPort => _server?.port ?? port;
+
+  void setAccessPin(String? pin) {
+    final next = pin == null || pin.isEmpty ? null : pin;
+    if (next == _accessPin) return;
+    _accessPin = next;
+    if (next != null) _disconnectClients();
+  }
+
+  void _disconnectClients() {
+    final clients = _clients.toList();
+    _clients.clear();
+    for (final client in clients) {
+      unawaited(client.close());
+    }
+  }
+
+  static bool _pinMatches(String expected, String? provided) {
+    final a = utf8.encode(expected);
+    final b = utf8.encode(provided ?? '');
+    int difference = a.length ^ b.length;
+    for (int i = 0; i < a.length; i++) {
+      difference |= a[i] ^ (i < b.length ? b[i] : 0);
+    }
+    return difference == 0;
+  }
+
+  static String? _requestPin(HttpRequest request) {
+    final values = request.headers['x-thermalab-pin'];
+    if (values != null) return values.length == 1 ? values.single : null;
+    return request.uri.queryParameters['pin'];
+  }
+
+  bool _authorized(HttpRequest request) {
+    final expected = _accessPin;
+    return expected == null || _pinMatches(expected, _requestPin(request));
+  }
+
+  static Future<void> _deny(
+    HttpResponse response,
+    int code,
+    String message,
+  ) async {
+    response.persistentConnection = false;
+    response.statusCode = code;
+    response.write(message);
+    await response.close();
+  }
+
+  static bool isOriginAllowed(String? origin, String? host) {
+    if (origin == null || origin.trim().isEmpty) return true;
+    if (host == null || host.trim().isEmpty) return false;
+    final raw = origin.trim();
+    if (raw == 'null') return false;
+    final source = Uri.tryParse(raw);
+    final target = Uri.tryParse('http://${host.trim()}');
+    if (source == null ||
+        target == null ||
+        (source.scheme != 'http' && source.scheme != 'https') ||
+        source.host.isEmpty ||
+        source.userInfo.isNotEmpty ||
+        (source.path.isNotEmpty && source.path != '/') ||
+        source.hasQuery ||
+        source.hasFragment ||
+        target.host.isEmpty ||
+        target.userInfo.isNotEmpty ||
+        target.path.isNotEmpty ||
+        target.hasQuery ||
+        target.hasFragment) {
+      return false;
+    }
+    // Uri normalizes dot segments and empty user info. Neither belongs in
+    // a browser origin or a Host header.
+    if (!RegExp(
+          r'^https?://[^/@\\\s]+/?$',
+          caseSensitive: false,
+        ).hasMatch(raw) ||
+        RegExp(r'[/@\\\s]').hasMatch(host.trim())) {
+      return false;
+    }
+    final sourcePort = source.hasPort
+        ? source.port
+        : (source.scheme == 'https' ? 443 : 80);
+    final targetPort = target.hasPort ? target.port : 80;
+    return source.host.toLowerCase() == target.host.toLowerCase() &&
+        sourcePort == targetPort;
+  }
+
   bool get running => _server != null;
   bool get hasViewers => _clients.isNotEmpty;
   int get viewerCount => _clients.length;
@@ -44,22 +135,32 @@ class LiveServer {
 
   Future<void> start() async {
     if (_server != null) return;
+    final generation = ++_generation;
     final HttpServer server = await HttpServer.bind(
       InternetAddress.anyIPv4,
       port,
       shared: true,
     );
+    if (generation != _generation) {
+      await server.close(force: true);
+      return;
+    }
     _server = server;
-    server.listen(_handle, onError: (Object _) {});
+    server.listen((request) {
+      if (generation != _generation) {
+        unawaited(request.response.close());
+        return;
+      }
+      unawaited(_handle(request));
+    }, onError: (Object _) {});
   }
 
   Future<void> stop() async {
-    for (final LiveClient c in _clients.toList()) {
-      await c.close();
-    }
-    _clients.clear();
-    await _server?.close(force: true);
+    _generation++;
+    final server = _server;
     _server = null;
+    _disconnectClients();
+    await server?.close(force: true);
   }
 
   /// `http://WIFI-ADDRESS:PORT/`, or null when no network address exists.
@@ -71,29 +172,59 @@ class LiveServer {
     for (final NetworkInterface i in interfaces) {
       for (final InternetAddress a in i.addresses) {
         if (a.isLoopback) continue;
-        if (i.name.startsWith('wlan')) return 'http://${a.address}:$port/';
+        if (i.name.startsWith('wlan')) return 'http://${a.address}:$boundPort/';
         pick ??= a;
       }
     }
-    return pick == null ? null : 'http://${pick.address}:$port/';
+    return pick == null ? null : 'http://${pick.address}:$boundPort/';
   }
 
   Future<void> _handle(HttpRequest request) async {
     final HttpResponse r = request.response;
     try {
-      switch (request.uri.path) {
+      final generation = _generation;
+      final path = request.uri.path;
+      if (path == '/ws') {
+        final origins = request.headers['origin'];
+        final hosts = request.headers[HttpHeaders.hostHeader];
+        if ((origins != null && origins.length != 1) ||
+            (hosts != null && hosts.length != 1) ||
+            !isOriginAllowed(origins?.single, hosts?.single)) {
+          return await _deny(r, HttpStatus.forbidden, 'Forbidden origin');
+        }
+        if (!WebSocketTransformer.isUpgradeRequest(request)) {
+          r.statusCode = HttpStatus.badRequest;
+          await r.close();
+          return;
+        }
+      }
+      r.headers.set(HttpHeaders.cacheControlHeader, 'no-store');
+      if ((path == '/ws' || path == '/csv' || path == '/csvdata') &&
+          !_authorized(request)) {
+        return await _deny(r, HttpStatus.unauthorized, 'PIN required');
+      }
+      switch (path) {
+        case '/status':
+          r.headers.contentType = ContentType.json;
+          r.write(
+            jsonEncode({
+              'pinRequired': _accessPin != null,
+              'authorized': _authorized(request),
+            }),
+          );
+          await r.close();
         case '/ws':
-          if (!WebSocketTransformer.isUpgradeRequest(request)) {
-            r.statusCode = HttpStatus.badRequest;
-            await r.close();
-            return;
-          }
           // Compressed: the phone's Wi-Fi upload is the bottleneck, and the
           // row-delta temperature grid shrinks several times.
           final WebSocket socket = await WebSocketTransformer.upgrade(
             request,
             compression: CompressionOptions.compressionDefault,
           );
+          // PIN or server state can change while the handshake is in flight.
+          if (generation != _generation || !_authorized(request)) {
+            await socket.close();
+            return;
+          }
           final LiveClient client = LiveClient(socket);
           _clients.add(client);
           socket.listen(
@@ -106,18 +237,22 @@ class LiveServer {
           final int from =
               int.tryParse(request.uri.queryParameters['from'] ?? '') ?? 0;
           final (String?, List<Map<String, Object?>>) data =
-              csvRowsProvider?.call(from) ?? (null, const <Map<String, Object?>>[]);
-          r.headers
-            ..contentType = ContentType.json
-            ..set(HttpHeaders.cacheControlHeader, 'no-store');
-          r.write(jsonEncode(<String, Object?>{
-            'log': data.$1,
-            'from': from,
-            'rows': data.$2,
-          }));
+              csvRowsProvider?.call(from) ??
+              (null, const <Map<String, Object?>>[]);
+          r.headers.contentType = ContentType.json;
+          r.write(
+            jsonEncode(<String, Object?>{
+              'log': data.$1,
+              'from': from,
+              'rows': data.$2,
+            }),
+          );
           await r.close();
         case '/csv':
           final (String, String)? csv = await csvProvider?.call();
+          if (generation != _generation || !_authorized(request)) {
+            return await _deny(r, HttpStatus.unauthorized, 'PIN required');
+          }
           if (csv == null) {
             r.statusCode = HttpStatus.notFound;
             r.write('No CSV log yet');
@@ -132,9 +267,7 @@ class LiveServer {
           }
           await r.close();
         case '/':
-          r.headers
-            ..contentType = ContentType.html
-            ..set(HttpHeaders.cacheControlHeader, 'no-store');
+          r.headers.contentType = ContentType.html;
           r.write(await page());
           await r.close();
         default:
@@ -149,7 +282,7 @@ class LiveServer {
   }
 
   Future<void> _onMessage(LiveClient client, dynamic data) async {
-    if (data is! String) return;
+    if (!_clients.contains(client) || data is! String) return;
     final Object? decoded;
     try {
       decoded = jsonDecode(data);
@@ -162,7 +295,9 @@ class LiveServer {
       return;
     }
     final String? message = await onCommand?.call(decoded);
-    if (message != null) client.sendText(<String, Object>{'c': 'toast', 'msg': message});
+    if (message != null && _clients.contains(client)) {
+      client.sendText(<String, Object>{'c': 'toast', 'msg': message});
+    }
   }
 }
 

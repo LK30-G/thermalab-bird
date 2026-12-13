@@ -170,9 +170,9 @@ phone.
 
 *Stream frame rate* (5 to 25 fps) limits the network load.
 
-> **Privacy:** the stream has no password. Anyone in the same network who
-> knows the address can watch, and with remote control enabled also control
-> the camera. Switch the stream off on networks you do not trust.
+> **Privacy:** By default, anyone on the same Wi-Fi can watch and download CSV
+> without a password. Enable a 6-digit PIN in Settings to protect viewing, CSV
+> and any enabled remote controls. Streaming stays off after an app restart.
 
 #### File name patterns
 
