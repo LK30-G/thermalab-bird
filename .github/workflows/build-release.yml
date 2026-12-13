@@ -1,0 +1,61 @@
+name: Build release APK
+
+# Builds an APK on every version tag push and attaches it to a GitHub
+# Release. No keystore secrets are configured yet, so the Gradle build falls
+# back to the debug key (installable, see README "Release signing"). When a
+# release keystore is added as secrets and android/key.properties is produced,
+# this workflow picks it up automatically with no changes here.
+
+on:
+  push:
+    tags:
+      - 'v*'
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+
+      - uses: android-actions/setup-android@v3
+
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          flutter-version: '3.50.2'
+          cache: true
+
+      - name: Install Android SDK 36 and NDK 27.0.12077973
+        run: |
+          sdkmanager "platforms;android-36" \
+                     "build-tools;36.0.0" \
+                     "ndk;27.0.12077973" > /dev/null
+
+      - name: Install dependencies
+        run: flutter pub get
+
+      - name: Analyze
+        run: flutter analyze --no-fatal-infos
+
+      - name: Build release APK (arm64)
+        run: flutter build apk --release --target-platform android-arm64
+
+      - name: Rename APK with tag
+        run: |
+          mv build/app/outputs/flutter-apk/app-release.apk \
+             build/app/outputs/flutter-apk/thermalab-bird-${GITHUB_REF_NAME}-arm64.apk
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          files: build/app/outputs/flutter-apk/thermalab-bird-*-arm64.apk
+          generate_release_notes: true
+          fail_on_unmatched_files: true
