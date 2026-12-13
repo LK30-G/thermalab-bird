@@ -328,9 +328,18 @@ class AppStrings {
     'About': '关于',
     'Point the camera at a surface that has the same temperature everywhere: a plain wall, a closed door, or a sheet of paper held a few centimetres in front of the lens (blurry is fine). Keep it filling the whole picture and hold still for about three seconds.':
         '将热像仪对准温度均匀的平墙、关闭的门，或放在镜头前几厘米的纸张。让表面填满整个画面（模糊也可以），保持静止约三秒。',
-    'Center alignment ring': '双摄中心定位圈',
-    'Fixed center ring in dual camera; never saved to photos or video':
-        '双摄开启时在画面中心叠加固定定位圈，不写入照片与录像',
+    'Visible alignment ring': '可见光定位圆',
+    'Visible preview only. Drag in the viewer editor to calibrate. Never saved to photos or video.':
+        '仅显示在可见光画面，可在主界面编辑中拖动校准，不写入照片或录像。',
+    'Alignment ring position': '定位圆位置',
+    'Centered · Open dual camera and tap Edit to calibrate': '居中 · 开启双摄后点右上角编辑可校准',
+    'Calibrated · Open dual camera and tap Edit to adjust': '已手动校准 · 开启双摄后点右上角编辑可重调',
+    'Reset': '复位',
+    'Alignment ring': '定位圆',
+    'Calibrate ring': '校准位置',
+    'Centre ring': '复位居中',
+    'Drag the ring to align with the thermal crosshair. Turn calibration off or tap Done to lock.': '在可见光主画面拖动圆圈对齐热像准星，关闭或点完成锁定。',
+    'Dismiss error': '清除提示',
     'Reset exposure': '曝光归零',
     'Digital': '数字',
     'System': '系统',

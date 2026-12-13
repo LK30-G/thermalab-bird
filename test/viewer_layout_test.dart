@@ -23,6 +23,7 @@ import 'package:t2s_thermal/app/app_strings.dart';
 import 'package:t2s_thermal/app/edit_panel.dart';
 import 'package:t2s_thermal/app/night_ui.dart';
 import 'package:t2s_thermal/app/quick_actions.dart';
+import 'package:t2s_thermal/app/rear_probe.dart';
 import 'package:t2s_thermal/app/scene_builder.dart';
 import 'package:t2s_thermal/app/viewer_page.dart';
 import 'package:t2s_thermal/capture/capture_service.dart';
@@ -1478,6 +1479,8 @@ void main() {
       expect(find.text('P9'), findsNothing);
       final quick = find.byKey(const ValueKey(QuickAction.dualCamera));
       final close = find.byKey(const ValueKey('dual-camera-close'));
+      final info = find.byKey(const ValueKey('dual-camera-info'));
+      expect(info, findsNothing);
       Color? color(Finder key) => tester.widget<Material>(
         find.descendant(of: key, matching: find.byType(Material)).first,
       ).color;
@@ -1534,7 +1537,8 @@ void main() {
       await tester.pumpAndSettle();
       expect(color(primary), active);
       expect(color(quick), active);
-      expect(close, findsOneWidget);
+      expect(close, findsNothing);
+      expect(info, findsOneWidget);
       await tester.tap(primary);
       await tester.pumpAndSettle();
       expect(color(primary), isNot(active));
@@ -1568,21 +1572,76 @@ void main() {
       expect(guide,findsOneWidget);
       expect(pill,findsNothing);
       expect(calls, isNot(contains('focus')));
-      expect(close.hitTestable(), findsOneWidget);
+      expect(info, findsNothing);
+      expect(close, findsNothing);
+      await tester.tap(find.byType(Texture));
+      await tester.pump(const Duration(milliseconds: 60));
+      await tester.tap(find.byType(Texture));
+      await tester.pumpAndSettle();
+      expect(capture.pureView, isFalse);
+      expect(info, findsOneWidget);
+      tester.view.devicePixelRatio = 1;
+      tester.view.physicalSize = const Size(320, 640);
+      addTearDown(() {
+        tester.view.resetPhysicalSize();
+        tester.view.resetDevicePixelRatio();
+      });
+      for (final t in [1, 2, 3, 0]) {
+        c.deviceUiTurns = t;
+        c.setStreamState(connected: true);
+        await tester.pumpAndSettle();
+        expect(tester.takeException(), isNull);
+        expect(find.descendant(of: find.byKey(const ValueKey('top-bar')), matching: info), findsOneWidget);
+        expect(tester.getSize(info), const Size.square(36));
+        expect(tester.getRect(info).overlaps(tester.getRect(find.byType(RearProbeView))), isFalse);
+      }
+      tester.view.physicalSize = const Size(412, 915);
+      await tester.pumpAndSettle();
       await tester.tap(find.byKey(const ValueKey('dual-camera-pip')));
       await tester.pumpAndSettle();
-      expect(capture.pureView, isTrue);
-      await tester.binding.handlePopRoute();
+      await tester.tap(find.byTooltip('Arrange display'));
+      await tester.pumpAndSettle();
+      Future<void> panelTap(String text) async {
+        await tester.ensureVisible(find.text(text));
+        await tester.pumpAndSettle();
+        await tester.tap(find.text(text));
+        await tester.pumpAndSettle();
+      }
+      await panelTap('Calibrate ring');
+      expect(pill, findsOneWidget);
+      expect(tester.getSize(find.byType(Texture)).width, greaterThan(150));
+      final finger = await tester.startGesture(tester.getCenter(find.byType(Texture)));
+      await finger.moveBy(const Offset(40, 0));
+      await tester.pump();
+      await finger.moveBy(const Offset(25, 10));
+      await tester.pumpAndSettle();
+      expect(c.dualGuideIsCentered, isFalse);
+      expect(find.byWidgetPredicate((w) => w is AnimatedOpacity && w.opacity == .12), findsOneWidget);
+      await finger.up();
+      await tester.pumpAndSettle();
+      final prefs = await SharedPreferences.getInstance();
+      expect(prefs.getDouble('dualGuideX'), c.dualGuidePos.dx);
+      expect(prefs.getDouble('dualGuideY'), c.dualGuidePos.dy);
+      expect(buildScene(c)!.crop, original.crop);
+      expect(buildScene(c)!.overlay, isNull);
+      await panelTap('Centre ring');
+      expect(c.dualGuideIsCentered, isTrue);
+      await panelTap('Done');
+      expect(tester.widget<RearProbeView>(find.byType(RearProbeView)).calibratingGuide, isFalse);
+      tester.view.physicalSize = const Size(800, 600);
+      await tester.pumpAndSettle();
+      await c.setQuickActions(QuickAction.defaults);
       await tester.pumpAndSettle();
       await configure('Palette');
       expect(c.primaryToolbarAction, QuickAction.palette);
+      expect(quick, findsOneWidget);
+      expect(calls.where((s) => s == 'stop'), hasLength(1));
+      expect(info, findsOneWidget);
+      await configure('Palette');
       expect(c.quickActions, QuickAction.defaults);
       expect(quick, findsNothing);
-      expect(close, findsOneWidget);
-      expect(calls.where((s) => s == 'stop'), hasLength(1));
-      await tester.tap(close);
-      await tester.pumpAndSettle();
       expect(calls.where((s) => s == 'stop'), hasLength(2));
+      expect(info, findsNothing);
       expect(close, findsNothing);
       expect(find.byType(Texture), findsNothing);
     },

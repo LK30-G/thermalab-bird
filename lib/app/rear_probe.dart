@@ -385,6 +385,89 @@ class RearProbeController extends ChangeNotifier {
   ].join('\n');
 }
 
+Future<void> showRearProbeDetailsDialog(
+  BuildContext context,
+  RearProbeController probe, {
+  required int uiTurns,
+}) async {
+  String report() => probe.buildReport(uiTurns: uiTurns);
+  final inventory = probe.inventory;
+  final lens = probe.lens;
+  final low = probe.low;
+  final choice = await showDialog<(RearProbeData, bool)>(
+    context: context,
+    builder: (ctx) => SimpleDialog(
+      title: const Text('P9 · ID / physical'),
+      children: [
+        for (final d in inventory)
+          SimpleDialogOption(
+            onPressed: () => Navigator.pop(ctx, (d, low)),
+            child: Text(
+              "${d['id']} / ${d['physical'] ?? 'auto'}   ${d['mm']} mm  ${d['zoom'] ?? '—'}",
+            ),
+          ),
+        if (lens != null)
+          SimpleDialogOption(
+            onPressed: () => Navigator.pop(ctx, (lens, !low)),
+            child: Text(low ? '尝试 720p / 30' : '尝试 480p / 15'),
+          ),
+        TextButton(
+          onPressed: () => Clipboard.setData(ClipboardData(text: report())),
+          child: const Text('复制诊断记录'),
+        ),
+        Padding(
+          padding: const EdgeInsets.all(12),
+          child: ListenableBuilder(
+            listenable: probe,
+            builder: (_, _) =>
+                Text(report(), style: const TextStyle(fontSize: 11)),
+          ),
+        ),
+        ListenableBuilder(
+          listenable: probe,
+          builder: (_, _) => probe.error == null
+              ? const SizedBox.shrink()
+              : TextButton(
+                  onPressed: () {
+                    probe.clearError();
+                    Navigator.pop(ctx);
+                  },
+                  child: Text(AppStrings.of(ctx).text('Dismiss error')),
+                ),
+        ),
+      ],
+    ),
+  );
+  if (context.mounted && choice != null) {
+    await probe.start(selected: choice.$1, reduced: choice.$2);
+  }
+}
+
+({Offset pos, bool clipped}) dualGuideDisplayPosition(Offset pos1x, int zoom) {
+  final raw =
+      const Offset(.5, .5) +
+      (pos1x - const Offset(.5, .5)) * math.max(1, zoom).toDouble();
+  final pos = Offset(raw.dx.clamp(.06, .94), raw.dy.clamp(.06, .94));
+  return (
+    pos: pos,
+    clipped: (pos - raw).dx.abs() > 1e-4 || (pos - raw).dy.abs() > 1e-4,
+  );
+}
+
+Offset applyDualGuideDrag(
+  Offset currentPos1x,
+  Offset deltaLocal,
+  Size previewSize,
+  int zoom,
+) {
+  if (previewSize.isEmpty) return currentPos1x;
+  final z = math.max(1, zoom);
+  return Offset(
+    (currentPos1x.dx + deltaLocal.dx / previewSize.width / z).clamp(.05, .95),
+    (currentPos1x.dy + deltaLocal.dy / previewSize.height / z).clamp(.05, .95),
+  );
+}
+
 /// Diagnostics live only in the viewer. CaptureService renders its own scene.
 class RearProbeView extends StatefulWidget {
   const RearProbeView({
@@ -395,10 +478,20 @@ class RearProbeView extends StatefulWidget {
     required this.showCenterGuide,
     required this.thermal,
     this.onTogglePureView,
+    this.guidePos = const Offset(.5, .5),
+    this.calibratingGuide = false,
+    this.tapToFocusEnabled = true,
+    this.onGuidePosChanged,
+    this.onGuidePosCommitted,
+    this.onGuideDraggingChanged,
   });
   final RearProbeController probe;
   final int turns;
   final bool controls;
+  final Offset guidePos;
+  final bool calibratingGuide, tapToFocusEnabled;
+  final ValueChanged<Offset>? onGuidePosChanged, onGuidePosCommitted;
+  final ValueChanged<bool>? onGuideDraggingChanged;
   final bool showCenterGuide;
   final Widget thermal;
   final VoidCallback? onTogglePureView;
@@ -430,48 +523,6 @@ class _RearProbeViewState extends State<RearProbeView>
     super.dispose();
   }
 
-  Future<void> _details() async {
-    String report() => probe.buildReport(uiTurns: widget.turns);
-    final inventory = probe.inventory;
-    final lens = probe.lens;
-    final low = probe.low;
-    final choice = await showDialog<(RearProbeData, bool)>(
-      context: context,
-      builder: (ctx) => SimpleDialog(
-        title: const Text('P9 · ID / physical'),
-        children: [
-          for (final d in inventory)
-            SimpleDialogOption(
-              onPressed: () => Navigator.pop(ctx, (d, low)),
-              child: Text(
-                "${d['id']} / ${d['physical'] ?? 'auto'}   ${d['mm']} mm  ${d['zoom'] ?? '—'}",
-              ),
-            ),
-          if (lens != null)
-            SimpleDialogOption(
-              onPressed: () => Navigator.pop(ctx, (lens, !low)),
-              child: Text(low ? '尝试 720p / 30' : '尝试 480p / 15'),
-            ),
-          TextButton(
-            onPressed: () => Clipboard.setData(ClipboardData(text: report())),
-            child: const Text('复制诊断记录'),
-          ),
-          Padding(
-            padding: const EdgeInsets.all(12),
-            child: ListenableBuilder(
-              listenable: probe,
-              builder: (_, _) =>
-                  Text(report(), style: const TextStyle(fontSize: 11)),
-            ),
-          ),
-        ],
-      ),
-    );
-    if (mounted && choice != null) {
-      await probe.start(selected: choice.$1, reduced: choice.$2);
-    }
-  }
-
   Widget _pip(Widget child) => GestureDetector(
     key: const ValueKey('dual-camera-pip'),
     behavior: HitTestBehavior.opaque,
@@ -486,6 +537,8 @@ class _RearProbeViewState extends State<RearProbeView>
   @override
   void didUpdateWidget(RearProbeView oldWidget) {
     super.didUpdateWidget(oldWidget);
+    if (widget.calibratingGuide || !widget.tapToFocusEnabled) _clearFocus();
+    if (!widget.calibratingGuide) _dragPos = null;
     if (oldWidget.probe != probe) {
       oldWidget.probe.removeListener(_onSession);
       probe.addListener(_onSession);
@@ -497,7 +550,18 @@ class _RearProbeViewState extends State<RearProbeView>
     if (!probe.rearMain) _clearFocus();
   }
 
+  bool _draggingEv = false;
+  Offset? _dragPos;
+  void _commit() {
+    final pos = _dragPos;
+    _dragPos = null;
+    if (pos == null) return;
+    widget.onGuideDraggingChanged?.call(false);
+    widget.onGuidePosCommitted?.call(pos);
+  }
+
   void _clearFocus() {
+    _draggingEv = false;
     _point = null;
     _visible = false;
     _fade?.cancel();
@@ -505,7 +569,7 @@ class _RearProbeViewState extends State<RearProbeView>
 
   void _keepVisible() {
     _fade?.cancel();
-    _fade = Timer(const Duration(milliseconds: 2800), () {
+    _fade = Timer(const Duration(milliseconds: 1000), () {
       if (mounted) setState(() => _visible = false);
     });
   }
@@ -548,7 +612,33 @@ class _RearProbeViewState extends State<RearProbeView>
 
   Widget _texture(RearProbeData data) {
     // SurfaceTexture already orients the pixels in the portrait display.
-    final texture = Texture(textureId: data['texture'] as int);
+    final calibrating = probe.rearMain && widget.calibratingGuide;
+    final display = dualGuideDisplayPosition(widget.guidePos, probe.zoom);
+    final color = calibrating
+        ? _accent
+        : nightColor(
+            context,
+            Colors.white.withValues(alpha: .88),
+            const Color(0xFFD32F2F),
+          );
+    final texture = Stack(
+      fit: StackFit.expand,
+      children: [
+        Texture(textureId: data['texture'] as int),
+        if (widget.showCenterGuide)
+          IgnorePointer(
+            key: const ValueKey('dual-center-guide'),
+            child: ClipRect(
+              child: Opacity(
+                opacity: display.clipped ? 0.45 : 1,
+                child: CustomPaint(
+                  painter: _CenterGuidePainter(color, display.pos, calibrating),
+                ),
+              ),
+            ),
+          ),
+      ],
+    );
     return Center(
       child: AspectRatio(
         aspectRatio: _aspect(data),
@@ -556,8 +646,30 @@ class _RearProbeViewState extends State<RearProbeView>
             ? LayoutBuilder(
                 builder: (context, bounds) => GestureDetector(
                   behavior: HitTestBehavior.opaque,
-                  onDoubleTap: widget.onTogglePureView,
-                  onTapUp: (d) => _focus(d.localPosition, bounds.biggest),
+                  onDoubleTap: calibrating ? null : widget.onTogglePureView,
+                  onTapUp: calibrating || !widget.tapToFocusEnabled
+                      ? null
+                      : (d) => _focus(d.localPosition, bounds.biggest),
+                  onPanStart: calibrating
+                      ? (_) {
+                          _dragPos = widget.guidePos;
+                          widget.onGuideDraggingChanged?.call(true);
+                        }
+                      : null,
+                  onPanUpdate: calibrating
+                      ? (d) {
+                          final pos = applyDualGuideDrag(
+                            _dragPos ?? widget.guidePos,
+                            d.delta,
+                            bounds.biggest,
+                            probe.zoom,
+                          );
+                          _dragPos = pos;
+                          widget.onGuidePosChanged?.call(pos);
+                        }
+                      : null,
+                  onPanEnd: calibrating ? (_) => _commit() : null,
+                  onPanCancel: calibrating ? _commit : null,
                   child: texture,
                 ),
               )
@@ -582,19 +694,6 @@ class _RearProbeViewState extends State<RearProbeView>
         fit: StackFit.expand,
         children: [
           if (rear) _texture(data!) else widget.thermal,
-          if (data != null && widget.showCenterGuide)
-            IgnorePointer(
-              key: const ValueKey('dual-center-guide'),
-              child: CustomPaint(
-                painter: _CenterGuidePainter(
-                  nightColor(
-                    context,
-                    Colors.white.withValues(alpha: .88),
-                    const Color(0xFFD32F2F),
-                  ),
-                ),
-              ),
-            ),
           if (rear && _point != null) _focusLayer(data!, _point!, l),
           if (rear)
             _small(_pip(widget.thermal))
@@ -604,10 +703,11 @@ class _RearProbeViewState extends State<RearProbeView>
                   ? IgnorePointer(child: _texture(data))
                   : _pip(_texture(data)),
             ),
-          if (data != null && probe.firstMs != null && widget.controls)
+          if (data != null &&
+              probe.firstMs != null &&
+              (widget.controls || widget.calibratingGuide))
             _zoomPill(data, l),
           if (probe.evIndex != 0 && !_visible) _badge(l),
-          if (probe.running || probe.error != null) _exitPill(l),
         ],
       );
     },
@@ -680,80 +780,6 @@ class _RearProbeViewState extends State<RearProbeView>
     );
   }
 
-  Widget _exitPill(AppStrings l) {
-    final error = probe.error;
-    return Align(
-      alignment: _inverted ? Alignment.bottomRight : Alignment.topLeft,
-      child: Padding(
-        padding: const EdgeInsets.all(8),
-        child: DecoratedBox(
-          decoration: _pill,
-          child: RotatedBox(
-            quarterTurns: widget.turns,
-            child: Row(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                if (probe.busy)
-                  TextButton(
-                    key: const ValueKey('dual-camera-close'),
-                    onPressed: () => probe.stop(),
-                    child: Text(
-                      l.text('Cancel'),
-                      style: TextStyle(color: _ink),
-                    ),
-                  )
-                else
-                  IconButton(
-                    key: probe.active
-                        ? const ValueKey('dual-camera-close')
-                        : null,
-                    tooltip: l.text(
-                      probe.active ? 'Close dual camera' : 'Dismiss',
-                    ),
-                    constraints: const BoxConstraints.tightFor(
-                      width: 42,
-                      height: 42,
-                    ),
-                    onPressed: probe.active
-                        ? () => probe.stop()
-                        : probe.clearError,
-                    icon: Icon(Icons.close, color: _ink, size: 22),
-                  ),
-                if (probe.running || probe.inventory.isNotEmpty)
-                  IconButton(
-                    key: const ValueKey('dual-camera-info'),
-                    constraints: const BoxConstraints.tightFor(
-                      width: 42,
-                      height: 42,
-                    ),
-                    onPressed: _details,
-                    icon: Icon(Icons.info_outline, color: _ink, size: 19),
-                  ),
-                if (error != null)
-                  Flexible(
-                    child: Container(
-                      constraints: const BoxConstraints(maxWidth: 260),
-                      padding: const EdgeInsets.only(right: 12),
-                      child: Text(
-                        l.text(
-                          error == RearProbeController.releasedMessage
-                              ? 'Rear camera released. Tap Dual to retry.'
-                              : error,
-                        ),
-                        maxLines: 2,
-                        overflow: TextOverflow.ellipsis,
-                        style: TextStyle(color: _ink, fontSize: 12),
-                      ),
-                    ),
-                  ),
-              ],
-            ),
-          ),
-        ),
-      ),
-    );
-  }
-
   Widget _badge(AppStrings l) => Align(
     alignment: _inverted ? Alignment.centerRight : Alignment.centerLeft,
     child: Padding(
@@ -801,11 +827,11 @@ class _RearProbeViewState extends State<RearProbeView>
           };
           final size = widget.turns.isOdd ? viewport.flipped : viewport;
           // In visual coordinates keep the EV track out of the shutter strip,
-          // exit controls and PiP. Try both sides before moving along the edge.
+          // PiP. Try both sides before moving along the edge.
           final sideways = widget.turns.isOdd;
           final left = widget.turns == 3 ? 44.0 : 4.0;
           final right = size.width - (widget.turns == 1 ? 44 : 4);
-          final top = sideways ? 4.0 : 56.0;
+          const top = 4.0;
           final bottom = size.height - (sideways ? 4 : 44);
           final h = math.min(154.0, math.max(0.0, bottom - top));
           final pip = switch (widget.turns) {
@@ -813,11 +839,6 @@ class _RearProbeViewState extends State<RearProbeView>
             3 => Alignment.bottomRight,
             _ => Alignment.topRight,
           }.inscribe(size * .32, Offset.zero & size);
-          final exit = switch (widget.turns) {
-            1 => Alignment.bottomLeft,
-            3 => Alignment.topRight,
-            _ => Alignment.topLeft,
-          }.inscribe(const Size(96, 56), Offset.zero & size);
           Rect track(double x) => Rect.fromLTWH(
             x.clamp(left, math.max(left, right - 48)),
             (point.dy - h / 2).clamp(top, math.max(top, bottom - h)),
@@ -831,12 +852,9 @@ class _RearProbeViewState extends State<RearProbeView>
           ];
           final frame = Rect.fromCenter(center: point, width: 56, height: 56);
           final slider = candidates.firstWhere(
-            (rect) =>
-                !rect.overlaps(pip) &&
-                !rect.overlaps(exit) &&
-                !rect.overlaps(frame),
+            (rect) => !rect.overlaps(pip) && !rect.overlaps(frame),
             orElse: () => candidates.firstWhere(
-              (rect) => !rect.overlaps(pip) && !rect.overlaps(exit),
+              (rect) => !rect.overlaps(pip),
               orElse: () => candidates.last,
             ),
           );
@@ -919,12 +937,18 @@ class _RearProbeViewState extends State<RearProbeView>
               value: probe.evIndex.toDouble(),
               activeColor: _accent,
               inactiveColor: _ink.withValues(alpha: .6),
-              onChangeStart: (_) => _fade?.cancel(),
+              onChangeStart: (_) {
+                _draggingEv = true;
+                _fade?.cancel();
+              },
               onChanged: (value) {
-                _keepVisible();
+                if (!_draggingEv) _keepVisible();
                 probe.setEv(value.round());
               },
-              onChangeEnd: (_) => _keepVisible(),
+              onChangeEnd: (_) {
+                _draggingEv = false;
+                _keepVisible();
+              },
             ),
           ),
         ),
@@ -934,17 +958,29 @@ class _RearProbeViewState extends State<RearProbeView>
 }
 
 class _CenterGuidePainter extends CustomPainter {
-  const _CenterGuidePainter(this.color);
+  const _CenterGuidePainter(this.color, this.pos, this.calibrating);
+  final Offset pos;
+  final bool calibrating;
   final Color color;
   @override
   void paint(Canvas canvas, Size size) {
     final rect = Rect.fromCenter(
-      center: size.center(Offset.zero),
-      width: (size.shortestSide * .18).clamp(48, 104),
-      height: (size.shortestSide * .18).clamp(48, 104),
+      center: Offset(pos.dx * size.width, pos.dy * size.height),
+      width: (size.shortestSide * .18).clamp(16, 104),
+      height: (size.shortestSide * .18).clamp(16, 104),
     );
     final paint = Paint()..style = PaintingStyle.stroke;
-    for (final stroke in [(Colors.black54, 2.4), (color, 1.2)]) {
+    for (final stroke in [
+      (Colors.black54, size.shortestSide < 180 ? 1.8 : 2.4),
+      (
+        color,
+        calibrating
+            ? 1.8
+            : size.shortestSide < 180
+            ? 1.0
+            : 1.2,
+      ),
+    ]) {
       paint
         ..color = stroke.$1
         ..strokeWidth = stroke.$2;
@@ -962,5 +998,7 @@ class _CenterGuidePainter extends CustomPainter {
 
   @override
   bool shouldRepaint(_CenterGuidePainter oldDelegate) =>
-      oldDelegate.color != color;
+      oldDelegate.color != color ||
+      oldDelegate.pos != pos ||
+      oldDelegate.calibrating != calibrating;
 }

@@ -210,7 +210,7 @@ void main() {
       }
       await _tap(tester, 'About');
       expect(find.byType(AboutDialog), findsOneWidget);
-      expect(find.text('1.9.0'), findsOneWidget);
+      expect(find.text('1.10.1'), findsOneWidget);
       expect(find.text('GNU General Public License v3.0'), findsOneWidget);
     },
   );
@@ -323,16 +323,32 @@ void main() {
     final (:c, :prefs, capture: _) = await _mount(tester);
     expect(c.dualCenterGuide, isTrue);
     expect(prefs.containsKey('dualCenterGuide'), isFalse);
-    await _tap(tester, 'Center alignment ring');
+    expect(c.dualGuidePos, const Offset(.5, .5));
+    expect(find.text('Alignment ring position'), findsOneWidget);
+    await c.setDualGuidePos(const Offset(.6, .4));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('Calibrated ·'), findsOneWidget);
+    await _tap(tester, 'Visible alignment ring');
+    expect(find.text('Alignment ring position'), findsNothing);
     expect(prefs.getBool('dualCenterGuide'), isFalse);
     expect(c.viewSettings()['dualCenterGuide'], isFalse);
     final restored = _Controller();
     addTearDown(restored.dispose);
     await restored.loadPreferences();
     expect(restored.dualCenterGuide, isFalse);
+    expect(restored.dualGuidePos, const Offset(.6, .4));
+    await prefs.setDouble('dualGuideX', double.nan);
+    await prefs.setDouble('dualGuideY', -3);
+    await restored.loadPreferences();
+    expect(restored.dualGuidePos, const Offset(.5, .05));
     await c.applySetting('dualCenterGuide', true);
     expect(prefs.getBool('dualCenterGuide'), isTrue);
     expect(c.viewSettings()['dualCenterGuide'], isTrue);
+    await tester.pumpAndSettle();
+    await _tap(tester, 'Reset');
+    expect(c.dualGuideIsCentered, isTrue);
+    expect(prefs.getDouble('dualGuideX'), .5);
+    expect(prefs.getDouble('dualGuideY'), .5);
   });
 
   testWidgets('shortcut page persists selection, updates summary and resets', (

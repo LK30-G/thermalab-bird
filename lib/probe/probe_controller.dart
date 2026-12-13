@@ -319,6 +319,29 @@ class ProbeController extends ChangeNotifier {
 
   bool focusAssistEnabled = true;
   bool dualCenterGuide = true;
+  ui.Offset dualGuidePos = const ui.Offset(.5, .5);
+  bool get dualGuideIsCentered =>
+      (dualGuidePos.dx - .5).abs() < 1e-4 && (dualGuidePos.dy - .5).abs() < 1e-4;
+
+  static double _guideAxis(Object? value) =>
+      value is num && value.isFinite ? value.clamp(.05, .95).toDouble() : .5;
+
+  Future<void> setDualGuidePos(ui.Offset value, {bool persist = true}) async {
+    final pos = ui.Offset(_guideAxis(value.dx), _guideAxis(value.dy));
+    if (dualGuidePos != pos) {
+      dualGuidePos = pos;
+      notifyListeners();
+    }
+    if (!persist) return;
+    final prefs = await SharedPreferences.getInstance();
+    await Future.wait([
+      prefs.setDouble('dualGuideX', pos.dx),
+      prefs.setDouble('dualGuideY', pos.dy),
+    ]);
+  }
+
+  Future<void> resetDualGuidePos() => setDualGuidePos(const ui.Offset(.5, .5));
+
   final FocusAssistMeter _focusMeter = FocusAssistMeter();
   double get focusScore => _focusMeter.score;
   double get focusPeak => _focusMeter.peakScore;
@@ -583,6 +606,10 @@ class ProbeController extends ChangeNotifier {
   Future<void> loadPreferences() async {
     final SharedPreferences prefs = await SharedPreferences.getInstance();
     orientationMode = ScreenOrientationMode.parse(prefs.get('orientationMode'));
+    dualGuidePos = ui.Offset(
+      _guideAxis(prefs.get('dualGuideX')),
+      _guideAxis(prefs.get('dualGuideY')),
+    );
     dualCenterGuide = prefs.getBool('dualCenterGuide') ?? true;
     focusAssistEnabled = prefs.getBool('focusAssistEnabled') ?? true;
     appLanguage = AppLanguage.parse(prefs.get('appLanguage'));
@@ -658,6 +685,8 @@ class ProbeController extends ChangeNotifier {
     'quarterTurns': quarterTurns,
     'minSpan': minSpan,
     'dualCenterGuide': dualCenterGuide,
+    'dualGuideX': dualGuidePos.dx,
+    'dualGuideY': dualGuidePos.dy,
     'focusAssistEnabled': focusAssistEnabled,
     'fixedScale': fixedScale,
     'fixedMin': fixedMin,

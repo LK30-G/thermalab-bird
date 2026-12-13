@@ -81,15 +81,27 @@ class SettingsPage extends StatelessWidget {
                   onChanged: c.setFocusAssistEnabled,
                 ),
                 SwitchListTile(
-                  title: Text(l.text('Center alignment ring')),
+                  title: Text(l.text('Visible alignment ring')),
                   subtitle: Text(
                     l.text(
-                      'Fixed center ring in dual camera; never saved to photos or video',
+                      'Visible preview only. Drag in the viewer editor to calibrate. Never saved to photos or video.',
                     ),
                   ),
                   value: c.dualCenterGuide,
                   onChanged: c.setDualCenterGuide,
                 ),
+                if (c.dualCenterGuide)
+                  ListTile(
+                    dense: true,
+                    title: Text(l.text('Alignment ring position')),
+                    subtitle: Text(l.text(c.dualGuideIsCentered
+                        ? 'Centered · Open dual camera and tap Edit to calibrate'
+                        : 'Calibrated · Open dual camera and tap Edit to adjust')),
+                    trailing: c.dualGuideIsCentered ? null : TextButton(
+                      onPressed: c.resetDualGuidePos,
+                      child: Text(l.text('Reset')),
+                    ),
+                  ),
                 SwitchListTile(
                   title: Text(l.text('Volume key shortcuts')),
                   subtitle: Text(
@@ -225,7 +237,7 @@ class SettingsPage extends StatelessWidget {
                 ),
                 AboutListTile(
                   applicationName: 'thermaLab Bird',
-                  applicationVersion: '1.9.0',
+                  applicationVersion: '1.10.1',
                   applicationLegalese: 'GNU General Public License v3.0',
                   child: Text(l.text('About')),
                 ),

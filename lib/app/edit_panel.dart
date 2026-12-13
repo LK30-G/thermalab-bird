@@ -20,6 +20,9 @@ class EditPanel extends StatefulWidget {
     super.key,
     required this.controller,
     required this.onDone,
+    this.dualRunning = false,
+    this.calibrating = false,
+    this.onCalibrate,
     required this.maxHeight,
     this.maxWidth,
     this.dock = EditPanelDock.top,
@@ -31,6 +34,9 @@ class EditPanel extends StatefulWidget {
 
   final ProbeController controller;
   final VoidCallback onDone;
+  final bool dualRunning;
+  final bool calibrating;
+  final VoidCallback? onCalibrate;
 
   @override
   State<EditPanel> createState() => _EditPanelState();
@@ -147,6 +153,32 @@ class _EditPanelState extends State<EditPanel> {
                       _Section(
                         title: AppStrings.of(context).text('Show'),
                         children: <Widget>[
+                          if (widget.dualRunning) ...[
+                            _Toggle(
+                              icon: Icons.circle_outlined,
+                              label: AppStrings.of(context).text('Alignment ring'),
+                              on: c.dualCenterGuide,
+                              onTap: () => c.setDualCenterGuide(!c.dualCenterGuide),
+                            ),
+                            if (c.dualCenterGuide) ...[
+                              _Toggle(
+                                icon: Icons.open_with,
+                                label: AppStrings.of(context).text('Calibrate ring'),
+                                on: widget.calibrating,
+                                onTap: widget.onCalibrate,
+                              ),
+                              _Toggle(
+                                icon: Icons.center_focus_strong,
+                                label: AppStrings.of(context).text('Centre ring'),
+                                on: false,
+                                onTap: c.dualGuideIsCentered ? null : c.resetDualGuidePos,
+                              ),
+                              if (widget.calibrating)
+                                Text(AppStrings.of(context).text(
+                                  'Drag the ring to align with the thermal crosshair. Turn calibration off or tap Done to lock.',
+                                ), style: const TextStyle(fontSize: 11)),
+                            ],
+                          ],
                           _Toggle(
                             icon: Icons.schedule,
                             label: AppStrings.of(context).text('Clock'),

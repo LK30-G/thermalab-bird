@@ -48,6 +48,49 @@ class _ViewerPageState extends State<ViewerPage> with WidgetsBindingObserver {
   static const _keys = MethodChannel('t2s_thermal/keys');
 
   late final RearProbeController _rearProbe;
+  bool _calibratingGuide = false;
+  bool _draggingDualGuide = false;
+  String? _lastRearError;
+
+  bool get _hasDualCameraShortcut =>
+      c.primaryToolbarAction == QuickAction.dualCamera ||
+      c.quickActions.contains(QuickAction.dualCamera);
+
+  void _lockGuide() {
+    if (!_calibratingGuide) return;
+    _calibratingGuide = _draggingDualGuide = false;
+    unawaited(c.setDualGuidePos(c.dualGuidePos));
+  }
+
+  void _guardRear() {
+    if (!_secondaryPage && _rearProbe.running && !_hasDualCameraShortcut) {
+      _rearProbe.stop();
+    }
+    if (!c.dualCenterGuide || !_rearProbe.rearMain) _lockGuide();
+  }
+
+  void _rearChanged() {
+    _guardRear();
+    final error = _rearProbe.error;
+    if (error == _lastRearError) return;
+    _lastRearError = error;
+    if (error != null) {
+      _toast(AppStrings.of(context).text(error == RearProbeController.releasedMessage
+          ? 'Rear camera released. Tap Dual to retry.' : error), '');
+    }
+  }
+
+  void _toggleCalibration() {
+    if (!_rearProbe.rearMain) _rearProbe.swap();
+    setState(() {
+      if (_calibratingGuide) {
+        _lockGuide();
+      } else {
+        _calibratingGuide = true;
+      }
+    });
+  }
+
   bool _pureView = false;
   bool _keysEnabled = false;
   bool _foreground = true;
@@ -61,6 +104,8 @@ class _ViewerPageState extends State<ViewerPage> with WidgetsBindingObserver {
   void initState() {
     super.initState();
     _rearProbe = RearProbeController(controller: c);
+    c.addListener(_guardRear);
+    _rearProbe.addListener(_rearChanged);
     final binding = WidgetsBinding.instance;
     _foreground =
         binding.lifecycleState == null ||
@@ -106,6 +151,9 @@ class _ViewerPageState extends State<ViewerPage> with WidgetsBindingObserver {
     WidgetsBinding.instance.removeObserver(this);
     _setKeyCapture(false);
     _keys.setMethodCallHandler(null);
+    c.removeListener(_guardRear);
+    _rearProbe.removeListener(_rearChanged);
+    _lockGuide();
     _rearProbe.dispose();
     capture.pureView = false;
     super.dispose();
@@ -311,7 +359,7 @@ class _ViewerPageState extends State<ViewerPage> with WidgetsBindingObserver {
         final bool upsideDown = uiTurns == 2;
         final bool sceneReady =
             c.streaming && c.image != null && !c.calibrationPending;
-        final bool draggingLayout = _dragElement != null && sceneReady;
+        final bool draggingLayout = (_dragElement != null && sceneReady) || _draggingDualGuide;
         if (!sceneReady) {
           _scenePointers.clear();
           _pointerStart = null;
@@ -360,6 +408,13 @@ class _ViewerPageState extends State<ViewerPage> with WidgetsBindingObserver {
                         child: RearProbeView(
                           probe: _rearProbe,
                           showCenterGuide: c.dualCenterGuide,
+                          guidePos: c.dualGuidePos,
+                          calibratingGuide: _calibratingGuide,
+                          tapToFocusEnabled: !_editing,
+                          onGuidePosChanged: (pos) => c.setDualGuidePos(pos, persist: false),
+                          onGuidePosCommitted: (pos) => c.setDualGuidePos(pos),
+                          onGuideDraggingChanged: (dragging) =>
+                              setState(() => _draggingDualGuide = dragging),
                           onTogglePureView: _editing ? null : _togglePureView,
                           turns: uiTurns,
                           controls: !_editing && !_pureView,
@@ -409,7 +464,11 @@ class _ViewerPageState extends State<ViewerPage> with WidgetsBindingObserver {
                                   ? math.max(0, bounds.maxWidth - 8)
                                   : bounds.maxHeight * .36,
                               controller: c,
+                              dualRunning: _rearProbe.running,
+                              calibrating: _calibratingGuide,
+                              onCalibrate: _rearProbe.firstMs == null ? null : _toggleCalibration,
                               onDone: () {
+                                _lockGuide();
                                 c.setLayout(c.layout);
                                 setState(() {
                                   _editing = false;
@@ -439,7 +498,7 @@ class _ViewerPageState extends State<ViewerPage> with WidgetsBindingObserver {
 
   Widget _editButton() => IconButton(
     tooltip: AppStrings.of(context).text('Arrange display'),
-    onPressed: c.image == null || c.calibrationPending
+    onPressed: (c.image == null || c.calibrationPending) && !_rearProbe.running
         ? null
         : () {
             setState(() => _editing = true);
@@ -462,6 +521,19 @@ class _ViewerPageState extends State<ViewerPage> with WidgetsBindingObserver {
           builder: (context, bounds) => Row(
             textDirection: turns == 2 ? TextDirection.rtl : TextDirection.ltr,
             children: [
+              if (_rearProbe.running || _rearProbe.error != null)
+                SizedBox.square(
+                  dimension: 36,
+                  child: IconButton(
+                    key: const ValueKey('dual-camera-info'),
+                    tooltip: AppStrings.of(context).text('Diagnostics'),
+                    onPressed: () => showRearProbeDetailsDialog(context, _rearProbe, uiTurns: turns),
+                    icon: _turnControl(Icon(Icons.info_outline, size: 19,
+                      color: _rearProbe.error == null
+                          ? _night(Colors.white, const Color(0xFFEF9A9A))
+                          : _night(Colors.amber, const Color(0xFFD32F2F)))),
+                  ),
+                ),
               ConstrainedBox(
                 constraints: BoxConstraints(maxWidth: bounds.maxWidth * .47),
                 child: FittedBox(fit: BoxFit.scaleDown, child: _badges(turns)),
@@ -1191,7 +1263,10 @@ class _ViewerPageState extends State<ViewerPage> with WidgetsBindingObserver {
     } finally {
       await c.applyViewerOrientation();
       _secondaryPage = false;
-      if (mounted) _setKeyCapture(_canCaptureVolumeKeys);
+      if (mounted) {
+        _guardRear();
+        _setKeyCapture(_canCaptureVolumeKeys);
+      }
     }
   }
 

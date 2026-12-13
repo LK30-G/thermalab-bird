@@ -32,6 +32,31 @@ class _Probe implements ProbeController {
 }
 
 void main() {
+  test('guide display and inverse drag use the 1x texture baseline', () {
+    const center = Offset(.5, .5);
+    for (final zoom in [1, 3, 6, 8]) {
+      expect(dualGuideDisplayPosition(center, zoom), (
+        pos: center,
+        clipped: false,
+      ));
+    }
+    final three = dualGuideDisplayPosition(const Offset(.55, .48), 3);
+    expect(three.pos.dx, closeTo(.65, 1e-6));
+    expect(three.pos.dy, closeTo(.44, 1e-6));
+    expect(three.clipped, isFalse);
+    expect(dualGuideDisplayPosition(const Offset(.65, .5), 6), (
+      pos: const Offset(.94, .5),
+      clipped: true,
+    ));
+    const size = Size(100, 200), delta = Offset(30, -60);
+    expect(applyDualGuideDrag(center, delta, size, 1), const Offset(.8, .2));
+    expect(applyDualGuideDrag(center, delta, size, 3), const Offset(.6, .4));
+    expect(
+      applyDualGuideDrag(center, delta * 10, size, 1),
+      const Offset(.95, .05),
+    );
+    expect(applyDualGuideDrag(center, delta, Size.zero, 3), center);
+  });
   test('only offer supported fixed ratios', () {
     expect(probeZoomSteps(1), [1]);
     expect(probeZoomSteps(5), [1, 3]);
@@ -93,8 +118,8 @@ void main() {
       await tester.pump();
       expect(starts, 1);
       expect(probe.busy, isTrue);
-      expect(find.text('Cancel'), findsOneWidget);
-      expect(find.byIcon(Icons.info_outline), findsOneWidget);
+      expect(find.text('Cancel'), findsNothing);
+      expect(find.byIcon(Icons.info_outline), findsNothing);
       await probe.toggle();
       opening.complete({'texture': 8});
       await pending;
@@ -105,21 +130,33 @@ void main() {
       await probe.toggle();
       await tester.pump();
       expect(probe.active, isTrue);
-      await tester.tap(find.byIcon(Icons.info_outline));
+      unawaited(
+        showRearProbeDetailsDialog(
+          tester.element(find.byType(RearProbeView)),
+          probe,
+          uiTurns: 0,
+        ),
+      );
       await tester.pumpAndSettle();
       await tester.tap(find.textContaining('0 / 7').first);
       await tester.pumpAndSettle();
       expect(probe.running, isFalse);
       expect(probe.error, contains('lens failed'));
       expect(probe.buildReport(uiTurns: 0), contains('lens failed'));
-      await tester.tap(find.byIcon(Icons.info_outline));
+      unawaited(
+        showRearProbeDetailsDialog(
+          tester.element(find.byType(RearProbeView)),
+          probe,
+          uiTurns: 0,
+        ),
+      );
       await tester.pumpAndSettle();
       expect(find.text('复制诊断记录'), findsOneWidget);
       expect(find.text('尝试 480p / 15'), findsOneWidget);
-      Navigator.of(tester.element(find.byType(SimpleDialog))).pop();
+      await tester.ensureVisible(find.text('Dismiss error'));
       await tester.pumpAndSettle();
-      await tester.tap(find.byTooltip('Dismiss'));
-      await tester.pump();
+      await tester.tap(find.text('Dismiss error'));
+      await tester.pumpAndSettle();
       expect(probe.error, isNull);
       expect(find.byIcon(Icons.info_outline), findsNothing);
       expect(find.text('P9'), findsNothing);
@@ -209,10 +246,7 @@ void _testSensor(int sensor) {
       expect(find.textContaining('并行'), findsNothing);
       expect(find.byIcon(Icons.swap_horiz), findsNothing);
       expect(find.byKey(const ValueKey('dual-zoom-pill')), findsNothing);
-      expect(
-        find.byKey(const ValueKey('dual-camera-info')).hitTestable(),
-        findsOneWidget,
-      );
+      expect(find.byKey(const ValueKey('dual-camera-info')), findsNothing);
       Future<void> verifyTexture(double fraction) async {
         for (final turns in [0, 1, 2, 3]) {
           await layout(turns);
@@ -256,7 +290,8 @@ void _testSensor(int sensor) {
       await tester.pump();
       expect(probe.rearMain, isFalse);
       expect(calls.where((s) => s == 'start'), hasLength(1));
-      await tester.tap(find.byKey(const ValueKey('dual-camera-close')));
+      expect(find.byKey(const ValueKey('dual-camera-close')), findsNothing);
+      await probe.toggle();
       await tester.pump();
       expect(probe.firstMs, isNull);
       expect(probe.swapMs, isNull);
@@ -336,12 +371,14 @@ void _interactionTests() {
             guide = key('center-guide'),
             pill = key('zoom-pill');
         final close = key('camera-close'), info = key('camera-info');
+        Offset? changed, committed;
         Future<void> layout({
           int turns = 0,
           bool night = false,
           String language = 'en',
           bool ring = true,
           bool controls = true,
+          bool calibrating = false,
         }) async {
           await tester.pumpWidget(
             MaterialApp(
@@ -354,6 +391,9 @@ void _interactionTests() {
                 body: RearProbeView(
                   probe: probe,
                   controls: controls,
+                  calibratingGuide: calibrating,
+                  onGuidePosChanged: (pos) => changed = pos,
+                  onGuidePosCommitted: (pos) => committed = pos,
                   turns: turns,
                   showCenterGuide: ring,
                   onTogglePureView: () => doubles++,
@@ -397,25 +437,9 @@ void _interactionTests() {
               final center = tester.getCenter(guide);
               expect(center, rgb.center);
               final colors = night ? const Color(0xFFEF9A9A) : Colors.white;
-              for (final action in [close, info]) {
-                final icon = find.descendant(
-                  of: action,
-                  matching: find.byType(Icon),
-                );
-                expect(tester.widget<Icon>(icon).color, colors);
-                expect(
-                  tester.getSize(action).shortestSide,
-                  greaterThanOrEqualTo(40),
-                );
-                expect(
-                  tester.getRect(action).overlaps(tester.getRect(pip)),
-                  isFalse,
-                );
-                expect(
-                  tester.getRect(action).overlaps(tester.getRect(pill)),
-                  isFalse,
-                );
-              }
+              expect(close, findsNothing);
+              expect(info, findsNothing);
+              expect(tester.getRect(guide), rgb);
               expect(tester.widget<Text>(find.text('1×')).style!.color, colors);
               expect(
                 tester.getRect(pill).overlaps(tester.getRect(pip)),
@@ -426,18 +450,34 @@ void _interactionTests() {
               await tester.tap(pip);
               await tester.pump();
               expect(tester.getRect(thermal), original);
-              expect(tester.getCenter(guide), center);
+              expect(tester.getRect(guide), tester.getRect(texture));
+              expect(
+                tester.getSize(guide).width,
+                closeTo(rgb.width * .32, .01),
+              );
               await tester.tap(pip);
               await tester.pump();
             }
           }
         }
         expect(focus, isEmpty);
+        await layout(controls: false, calibrating: true);
+        expect(pill, findsOneWidget);
+        await tester.drag(texture, const Offset(50, 25));
+        await tester.pump();
+        expect(changed, isNotNull);
+        expect(committed, changed);
+        await tester.tap(texture);
+        await tester.pump(const Duration(milliseconds: 60));
+        await tester.tap(texture);
+        await tester.pump(const Duration(milliseconds: 400));
+        expect(focus, isEmpty);
+        expect(doubles, 0);
         await layout(ring: false, controls: false);
         expect(guide, findsNothing);
         expect(pill, findsNothing);
-        expect(close.hitTestable(), findsOneWidget);
-        expect(info.hitTestable(), findsOneWidget);
+        expect(close, findsNothing);
+        expect(info, findsNothing);
         await layout();
         await tester.tap(texture);
         await tester.pump(const Duration(milliseconds: 60));
@@ -463,7 +503,11 @@ void _interactionTests() {
           expect(key('ev-reset'), findsNothing);
         } else {
           final slider = find.byType(Slider);
-          await tester.drag(slider, const Offset(0, -36));
+          final drag = await tester.startGesture(tester.getCenter(slider));
+          await drag.moveBy(const Offset(0, -36));
+          await tester.pump(const Duration(milliseconds: 1500));
+          expect(slider, findsOneWidget);
+          await drag.up();
           await tester.pumpAndSettle();
           expect(exposure.last, greaterThan(0));
           expect(exposure.toSet().length, exposure.length);
@@ -477,7 +521,9 @@ void _interactionTests() {
           expect(probe.zoom, 8);
           expect(probe.evIndex, 6);
         }
-        await tester.pump(const Duration(milliseconds: 2850));
+        await tester.pump(const Duration(milliseconds: 900));
+        expect(key('focus-ev-overlay'), findsOneWidget);
+        await tester.pump(const Duration(milliseconds: 150));
         await tester.pumpAndSettle();
         expect(key('focus-ev-overlay'), findsNothing);
         if (ev) {
