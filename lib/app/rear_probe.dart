@@ -60,6 +60,7 @@ class _RearProbeViewState extends State<RearProbeView>
   Timer? timer;
   String summary = '';
   String evidence = '';
+  String? firstUv;
   String? error;
 
   @override
@@ -131,6 +132,7 @@ class _RearProbeViewState extends State<RearProbeView>
       busy = true;
       error = null;
       summary = evidence = '';
+      firstUv = null;
       first = swap = null;
       zoom = 1;
       low = reduced;
@@ -213,6 +215,7 @@ class _RearProbeViewState extends State<RearProbeView>
             u > used;
         summary =
             'T2 ${fps(t - ticks)} skip ${c.skippedLiveRenders - skipped}  RGB ${fps(n - frames)}/${fps(u - used)}  ${parallel ? "并行" : "—"}';
+        firstUv ??= data['uv'] as String?;
         evidence =
             'open=${data["opened"]} session=${data["configured"]} '
             'active=${data["active"] ?? "?"} mm=${data["mm"]} physical=${data["physicalResults"]} '
@@ -278,7 +281,7 @@ class _RearProbeViewState extends State<RearProbeView>
 
   Future<void> _details() async {
     final report = [
-      'P9 $label $info',
+      'P9 $label $info uiTurns=${widget.turns} firstUV=$firstUv',
       'T2 render fps / busy skips / queue gaps (interval); RGB capture / texture fps',
       'fail / lost = Camera2 totals; first = texture use; swap = submit + raster estimate',
       'AF 0 off, 1 auto, 2 macro, 3 continuous video, 4 continuous picture, 5 EDOF',
@@ -335,13 +338,14 @@ class _RearProbeViewState extends State<RearProbeView>
               heightFactor: rearMain ? 1 : .32,
               alignment: Alignment.center,
               child: Center(
-                child: RotatedBox(
-                  quarterTurns: data['turns'] as int,
-                  child: AspectRatio(
-                    aspectRatio:
-                        (data['width'] as int) / (data['height'] as int),
-                    child: Texture(textureId: data['texture'] as int),
-                  ),
+                // SurfaceTexture UVs already orient the Camera2 pixels in
+                // the locked portrait display. Only transpose the layout
+                // dimensions for sideways sensors. UI turns affect controls.
+                child: AspectRatio(
+                  aspectRatio: (data['turns'] as int).isOdd
+                      ? (data['height'] as int) / (data['width'] as int)
+                      : (data['width'] as int) / (data['height'] as int),
+                  child: Texture(textureId: data['texture'] as int),
                 ),
               ),
             ),

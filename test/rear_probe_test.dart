@@ -31,8 +31,14 @@ void main() {
     expect(probeZoomSteps(30), [1, 3, 10]);
   });
 
+  for (final sensor in [0, 1, 2, 3]) {
+    _testSensor(sensor);
+  }
+}
+
+void _testSensor(int sensor) {
   testWidgets(
-    'permission, swap without restarting, zoom and background release',
+    'sensor $sensor: permission, four UI orientations, swap, zoom and release',
     (tester) async {
       final c = _Probe()..granted = false;
       final calls = <String>[];
@@ -48,7 +54,7 @@ void main() {
             'texture': 8,
             'width': 1280,
             'height': 720,
-            'turns': 1,
+            'turns': sensor,
             'max': 5.0,
             'mode': '系统',
           },
@@ -57,18 +63,19 @@ void main() {
         };
       });
       addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
-      await tester.pumpWidget(
+      Future<void> layout(int turns) => tester.pumpWidget(
         MaterialApp(
           home: Scaffold(
             body: RearProbeView(
               controller: c,
               controls: true,
-              turns: 3,
+              turns: turns,
               thermal: const Text('T2'),
             ),
           ),
         ),
       );
+      await layout(3);
       await tester.tap(find.text('P9'));
       await tester.pump();
       expect(calls, isNot(contains('start')));
@@ -85,6 +92,33 @@ void main() {
       await tester.pump(const Duration(seconds: 1));
       await tester.pump();
       expect(find.textContaining('并行'), findsOneWidget);
+      Future<void> verifyTexture(double fraction) async {
+        for (final turns in [0, 1, 2, 3]) {
+          await layout(turns);
+          final box = tester.renderObject<RenderBox>(find.byType(Texture));
+          // Camera2 UVs are already transformed. No additional turn or mirror
+          // may be introduced by an ancestor of the Flutter texture.
+          final origin = box.localToGlobal(Offset.zero);
+          expect(
+            box.localToGlobal(const Offset(1, 0)) - origin,
+            const Offset(1, 0),
+          );
+          expect(
+            box.localToGlobal(const Offset(0, 1)) - origin,
+            const Offset(0, 1),
+          );
+          final viewport = tester.getSize(find.byType(RearProbeView));
+          final expected = applyBoxFit(
+            BoxFit.contain,
+            sensor.isOdd ? const Size(720, 1280) : const Size(1280, 720),
+            viewport * fraction,
+          ).destination;
+          expect(box.size.width, closeTo(expected.width, 0.01));
+          expect(box.size.height, closeTo(expected.height, 0.01));
+        }
+      }
+
+      await verifyTexture(1);
       final before = tester.getSize(find.byType(Texture));
       await tester.tap(find.byIcon(Icons.swap_horiz));
       await tester.pump();
@@ -92,6 +126,7 @@ void main() {
         tester.getSize(find.byType(Texture)).width,
         lessThan(before.width),
       );
+      await verifyTexture(.32);
       expect(calls.where((s) => s == 'start'), hasLength(1));
       tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
       await tester.pump();

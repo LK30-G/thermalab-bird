@@ -106,6 +106,7 @@ class RearProbe(
             parent[C.SCALER_AVAILABLE_MAX_DIGITAL_ZOOM] ?: 1f else 1f
         val texture: TextureRegistry.SurfaceTextureEntry = textures.createSurfaceTexture()
         val consumed = AtomicLong()
+        @Volatile private var firstUv: String? = null
         var surface: Surface? = null
         var device: CameraDevice? = null
         var session: CameraCaptureSession? = null
@@ -122,7 +123,7 @@ class RearProbe(
             "height" to size.height, "turns" to ((lens[C.SENSOR_ORIENTATION] ?: 90) / 90),
             "max" to max, "mode" to if (ratio != null) "系统" else "数字")
 
-        fun stats() = mapOf("opened" to (device != null), "configured" to (session != null),
+        fun stats() = mapOf("uv" to firstUv, "opened" to (device != null), "configured" to (session != null),
             "frames" to frames, "failures" to failures, "lost" to lost,
             "consumed" to consumed.get(), "active" to active, "mm" to focal,
             "ratio" to actualRatio, "crop" to crop, "physicalResults" to physicalResults)
@@ -138,6 +139,13 @@ class RearProbe(
         fun start() {
             texture.surfaceTexture().setDefaultBufferSize(size.width, size.height)
             texture.setOnFrameConsumedListener {
+                // Flutter has just called updateTexImage on its raster thread.
+                // Sample once on a real buffer, without advancing the texture.
+                if (firstUv == null && texture.surfaceTexture().timestamp > 0L) {
+                    val m = FloatArray(16)
+                    texture.surfaceTexture().getTransformMatrix(m)
+                    firstUv = "[${m[0]},${m[4]},${m[12]}; ${m[1]},${m[5]},${m[13]}]"
+                }
                 if (consumed.incrementAndGet() == 1L) main.post {
                     if (current === this@Run) channel.invokeMethod("first", texture.id())
                 }
