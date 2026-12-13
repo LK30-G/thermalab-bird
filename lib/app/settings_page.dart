@@ -334,7 +334,9 @@ class _CameraStatus extends StatelessWidget {
           c.streaming ? Icons.videocam_outlined : Icons.videocam_off_outlined,
         ),
       ),
-      title: Text(c.streaming ? c.cameraName : l.text('No camera connected')),
+      title: Text(
+        c.streaming ? l.text(c.cameraName) : l.text('No camera connected'),
+      ),
       subtitle: Text(
         c.streaming
             ? c.family == CameraFamily.tiny1c

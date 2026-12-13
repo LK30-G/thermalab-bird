@@ -3,12 +3,91 @@ import 'dart:ui';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:t2s_thermal/app/app_strings.dart';
 import 'package:t2s_thermal/app/quick_actions.dart';
+import 'package:t2s_thermal/app/rear_probe.dart';
 import 'package:t2s_thermal/render/palette.dart';
 
 void main() {
   const Locale en = Locale('en');
   final AppStrings english = AppStrings.forLocale(en);
   final AppStrings chinese = AppStrings.forLocale(const Locale('zh', 'CN'));
+
+  test('all translations are populated and preserve numbered placeholders', () {
+    final pattern = RegExp(r'\{\d+\}');
+    Set<String> slots(String text) =>
+        pattern.allMatches(text).map((match) => match.group(0)!).toSet();
+    for (final entry in AppStrings.zhEntries.entries) {
+      expect(entry.key.trim(), isNotEmpty);
+      expect(entry.value.trim(), isNotEmpty, reason: entry.key);
+      expect(slots(entry.value), slots(entry.key), reason: entry.key);
+    }
+    for (final palette in Palette.all) {
+      expect(
+        AppStrings.paletteEntries[palette.name]?.trim(),
+        isNotEmpty,
+        reason: palette.name,
+      );
+    }
+  });
+
+  test('camera, overlay and capture messages have Chinese translations', () {
+    for (final key in [
+      RearProbeController.releasedMessage,
+      'First frame timeout',
+      'No rear camera available',
+      'Preview unavailable',
+      'Calibrate overlay',
+      'Calibrate',
+      'No camera image',
+      'Could not fit the shading',
+      'Could not render the photo',
+      'No permission to save to the gallery',
+      'Recording produced no file',
+      'At most {0} points',
+      'Tiny1-C thermal camera',
+      'Xtherm thermal camera',
+      'Dual camera diagnostics',
+      'Try 720p / 30',
+      'Try 480p / 15',
+      'Copy diagnostics',
+      'Aim both cameras at an object with clear edges that is warmer or colder than its surroundings, 0.5 to 2 m away: a window frame, a mug of hot water in front of a wall, a hand against a cool background. Hold still and tap Calibrate.',
+      'Mirror thermal image and retry',
+      'Save',
+      'No usable picture yet. Wait for both cameras and try again.',
+      'good',
+      'fair',
+      'weak - aim at something with clearer edges',
+      'Match {0} % ({1}). Thermal field = {2} % of the camera width.{3}',
+      '\nThe thermal image looks mirrored.',
+      'Remote control is switched off on the phone',
+      'Photo saved on the phone',
+      'Video saved on the phone',
+      'CSV logging is switched off on the phone',
+      'CSV logging running',
+      'CSV logging paused',
+      'Log closed. The next CSV recording starts a new file.',
+    ]) {
+      expect(english.text(key), key);
+      expect(
+        chinese.text(key),
+        matches(RegExp(r'[\u4e00-\u9fff]')),
+        reason: key,
+      );
+      expect(chinese.text(key), isNot(key), reason: key);
+    }
+    expect(chinese.text('InfiRay T2S+ V2'), 'InfiRay T2S+ V2');
+    expect(
+      chinese.text(
+        'Match {0} % ({1}). Thermal field = {2} % of the camera width.{3}',
+        [
+          87,
+          chinese.text('good'),
+          65,
+          chinese.text('\nThe thermal image looks mirrored.'),
+        ],
+      ),
+      '匹配度 87%（良好）。热像视场宽度为可见光画面宽度的 65%。\n热像画面似乎左右颠倒了。',
+    );
+  });
 
   test('live stream access messages in both languages', () {
     const translations = {
@@ -254,6 +333,8 @@ void main() {
       'Exported 1 files': '已导出 1 个文件',
       'Export failed: unavailable': '导出失败（unavailable）',
       'Photo failed: gallery: unavailable': '拍照失败（gallery: unavailable）',
+      'Recording failed: encoder': '录像失败（encoder）',
+      'Saving the video failed: disk full': '视频保存失败（disk full）',
       'Live stream failed: port unavailable': '直播启动失败（port unavailable）',
       'Lens shading corrected (up to 3.2 °C at the edges)':
           '镜头阴影已校正（边缘最大修正量 3.2 °C）',
