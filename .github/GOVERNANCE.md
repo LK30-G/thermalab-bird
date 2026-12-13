@@ -90,30 +90,15 @@ releases 页，现在本项目自己的 Release 有真实 APK 可下载（README
 - [x] 本地复现 CI：pub get / analyze(--no-fatal-infos) / test 全通过（macOS）
 - [x] `delete_branch_on_merge` / `allow_auto_merge` 均为 true
 - [x] CI 首次在 GitHub 上运行（Run `49128492335`）：**147 通过 / 1 失败，见下**
+- [ ] 核验 #2 修复提交的 Linux CI，确认 148/148 通过后关闭 issue
 - [ ] Release workflow 首次触发（待下次打 `v*` tag 验证）
 
-## 已知问题：CI 在 Linux 上有 1 个稳定的像素级测试失败
+## CI 已知问题 #2：温标单位标签越界（已修复，待 Linux CI 验证）
 
-CI 首次运行（`49128492335`）及重跑均为 **147 passed / 1 failed**，失败项：
+首次运行（`49128492335`）和重跑均有 147 项通过、1 项失败。
+`test/viewer_layout_test.dart` 的横屏导出测试在 Linux 上检测到 7 个底板范围外的像素变化。
 
-- `test/viewer_layout_test.dart:851` — "landscape export retains the scale pixels
-  suppressed in preview"
-- 断言 `test/viewer_layout_test.dart:905` `expect(changedOutside, 0)`：
-  Linux 上 `changedOutside = 7`（期望 0），两次运行数值完全一致。
-- 本地 macOS 同一测试连跑 3 次均通过（`changedOutside = 0`）。
-
-**性质**：跨平台 Skia 抗锯齿差异，不是业务逻辑 bug。该测试统计"温标区域之外
-发生变化的像素数"，用绝对 0 精确断言；温标 plate 边缘（已 `inflate(1)` 容忍）
-在 Linux 渲染下仍有 7 个像素的微小色差溢出。代码库其它数值断言普遍用
-`closeTo` 容差，唯独此处用绝对值，是跨平台脆弱的根因。该问题在引入 CI 前
-一直存在，只是此前只在 macOS 手动跑测试而未暴露。
-
-**建议修复**（本次未执行，主人决定暂缓）：把第 905 行改为带小容差的断言，
-例如 `expect(changedOutside, lessThanOrEqualTo(16))`，保留第 904 行
-`expect(changedInPlate, greaterThan(0))` 的核心语义（温标抑制确实生效、
-且不显著污染画面其它区域）。这样 macOS 的 0 与 Linux 的 7 都能通过，
-测试意图不变。
-
-**当前状态**：CI 因这 1 条保持红灯；其余 147 条与 analyze 全绿。这是历史
-测试的平台健壮性问题，与本治理变更无关；issue #2（CI）在修复此断言前
-不算完全交付。
+Ahem 测试字体下，`°C` 按色条中心对齐时，右缘超出底板约 1 px，
+恰好落在 `plate.inflate(1)` 的边界上。`_paintColourScale` 现将
+`unitLabel` 的横坐标钳位到左右各留 `2 * unit` 的范围，并确保上限不小于下限。
+保留原有 `plate.inflate(1)` 和 `expect(changedOutside, 0)`。

@@ -876,12 +876,16 @@ void _paintColourScale(
         ..strokeWidth = instrumentStroke * unit,
     );
   }
+  final double minUnitX = g.plate.left + 2 * unit;
+  final double maxUnitX = math.max(
+    minUnitX,
+    g.plate.right - 2 * unit - g.unitLabel.width,
+  );
+  final double unitX =
+      (bar.center.dx - g.unitLabel.width / 2).clamp(minUnitX, maxUnitX);
   g.unitLabel.paint(
     canvas,
-    Offset(
-      bar.center.dx - g.unitLabel.width / 2,
-      bar.top - 2 * unit - g.unitLabel.height,
-    ),
+    Offset(unitX, bar.top - 2 * unit - g.unitLabel.height),
   );
 }
 
