@@ -206,6 +206,9 @@ class CaptureService extends ChangeNotifier {
       await Gal.putVideo(path, album: kAlbum);
       await File(path).delete();
       return null;
+    } on PlatformException catch (e) {
+      if (e.code == 'no_frames') return 'Recording produced no file';
+      return 'Saving the video failed: ${e.message ?? e.code}';
     } catch (e) {
       return 'Saving the video failed: $e';
     }

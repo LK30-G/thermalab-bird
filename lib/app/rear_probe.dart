@@ -62,6 +62,7 @@ class RearProbeController extends ChangeNotifier {
   RearProbeData? _lens;
   int _generation = 0, _zoom = 1;
   bool _mainRear = true, _busy = false, _low = false;
+  final statsTick = ValueNotifier<int>(0);
   int? _first, _swapMs;
   int _started = 0;
   final _swaps = <int, int>{};
@@ -74,7 +75,7 @@ class RearProbeController extends ChangeNotifier {
           timing.timestampInMicroseconds(FramePhase.rasterFinish) -
           timing.timestampInMicroseconds(FramePhase.buildFinish);
       _swapMs = ((submit + raster) / 1000).round();
-      notifyListeners();
+      statsTick.value++;
       _log('swap raster estimate ${_swapMs}ms');
     }
   }
@@ -159,6 +160,7 @@ class RearProbeController extends ChangeNotifier {
   void dispose() {
     _channel.setMethodCallHandler(null);
     _release();
+    statsTick.dispose();
     super.dispose();
   }
 
@@ -275,7 +277,8 @@ class RearProbeController extends ChangeNotifier {
         _log(
           '$label ${_zoom}x $_summary rx=${c.framesReceived - received} gap=${c.sequenceGaps - gaps} $evidence',
         );
-        if (_first == null && u > 0) {
+        final firstReady = _first == null && u > 0;
+        if (firstReady) {
           _firstDeadline?.cancel();
           _first = now - _started;
           _log('first texture upper bound ${_first}ms');
@@ -287,7 +290,8 @@ class RearProbeController extends ChangeNotifier {
         skipped = c.skippedLiveRenders;
         received = c.framesReceived;
         last = now;
-        notifyListeners();
+        statsTick.value++;
+        if (firstReady) notifyListeners();
       } catch (e) {
         if (token == _generation) stop(e.toString());
       } finally {
@@ -418,7 +422,7 @@ Future<void> showRearProbeDetailsDialog(
         Padding(
           padding: const EdgeInsets.all(12),
           child: ListenableBuilder(
-            listenable: probe,
+            listenable: Listenable.merge([probe, probe.statsTick]),
             builder: (_, _) =>
                 Text(report(), style: const TextStyle(fontSize: 11)),
           ),

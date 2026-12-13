@@ -26,6 +26,7 @@ class ShutterCorrection {
 
   /// Indices of pixels treated as dead, empty if none or implausibly many.
   final List<int> deadPixels;
+  late final Set<int> _deadSet = deadPixels.toSet();
 
   /// More flagged pixels than this means the shutter was not fully closed
   /// and scene content was mistaken for defects.
@@ -73,9 +74,9 @@ class ShutterCorrection {
   /// Removes the per-pixel pattern. The closed-shutter level ends up at
   /// [level] (default: the reference mean, which drifts with sensor
   /// temperature).
-  Uint16List apply(Uint16List counts, {double? level}) {
+  Uint16List apply(Uint16List counts, {double? level, Uint16List? out}) {
     final int n = width * height;
-    final Uint16List out = Uint16List(n);
+    if (out == null || out.length != n) out = Uint16List(n);
     final double anchor = level ?? referenceMean;
     for (int i = 0; i < n; i++) {
       final double v = counts[i] - reference[i] + anchor;
@@ -88,7 +89,6 @@ class ShutterCorrection {
   }
 
   int _neighbourMean(Uint16List img, int index) {
-    final Set<int> dead = deadPixels.toSet();
     final int x0 = index % width;
     final int y0 = index ~/ width;
     int sum = 0;
@@ -101,7 +101,7 @@ class ShutterCorrection {
           continue;
         }
         final int j = y * width + x;
-        if (dead.contains(j)) continue;
+        if (_deadSet.contains(j)) continue;
         sum += img[j];
         count++;
       }

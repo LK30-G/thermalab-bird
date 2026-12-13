@@ -9,6 +9,133 @@ import 'package:t2s_thermal/t2s/t2s_frame.dart';
 import 'package:t2s_thermal/t2s/temperature_model.dart';
 
 void main() {
+  test('point evaluation matches the table including clamping and NaNs', () {
+    for (final revision in HardwareRevision.values) {
+      for (final range in MeasurementRange.values) {
+        for (final emissivity in [.95, double.nan]) {
+          final f = T2sFrame.decode(
+            buildFrame(emissivity: emissivity),
+            256,
+            196,
+          )!;
+          final settings = ModelSettings(
+            revision: revision,
+            range: range,
+            userOffset: .5,
+          );
+          final model = TemperatureModel.from(f.meta!, f.profile!, settings);
+          final table = TemperatureTable.build(f.meta!, f.profile!, settings);
+          expect(table.nanCount, table.values.where((v) => v.isNaN).length);
+          if (emissivity.isNaN) expect(table.nanCount, kTableSize);
+          for (final count in [-1, 0, 8000, 9000, 16383, 20000]) {
+            final value = table.lookup(count);
+            expect(
+              model.evaluate(count),
+              value.isNaN ? isNaN : closeTo(value, 1e-4),
+            );
+          }
+        }
+      }
+    }
+  });
+
+  test(
+    'table keys include only active calibration and environmental inputs',
+    () {
+      const settings = ModelSettings(revision: HardwareRevision.v2);
+      final f = T2sFrame.decode(buildFrame(), 256, 196)!;
+      TemperatureTableKey key(
+        Uint8List bytes, [
+        ModelSettings model = settings,
+        SensorProfile? profile,
+      ]) => TemperatureTableKey.radiometric(
+        T2sFrame.decode(bytes, 256, 196)!.meta!,
+        profile ?? f.profile!,
+        model,
+      );
+      final base = key(buildFrame());
+      expect(key(buildFrame(imageValue: 9999, coreRaw: 123)), base);
+      for (final bytes in [
+        buildFrame(fpaRaw: 8100),
+        buildFrame(shutterRaw: 2900),
+        buildFrame(shutterFixRaw: 256),
+        buildFrame(cal00: 9001),
+        buildFrame(cal01: .3),
+        buildFrame(cal02: 25),
+        buildFrame(cal03: .002),
+        buildFrame(cal04: .07),
+        buildFrame(cal05: 2),
+        buildFrame(distance: 12),
+        buildFrame(air: 21),
+        buildFrame(humidity: .5),
+        buildFrame(emissivity: .8),
+        buildFrame(reflected: 19),
+        buildFrame(correction: .3),
+      ]) {
+        expect(key(bytes), isNot(base));
+      }
+      final fpa = settings.copyWith(shutterSource: ShutterSource.fpa);
+      final v1 = settings.copyWith(revision: HardwareRevision.v1);
+      for (final model in [
+        v1,
+        fpa,
+        settings.copyWith(range: MeasurementRange.high),
+        settings.copyWith(userOffset: 2),
+        settings.copyWith(shutterOffset: 1),
+      ]) {
+        expect(key(buildFrame(), model), isNot(base));
+      }
+      final p = f.profile!;
+      for (int i = 0; i < 6; i++) {
+        final changed = SensorProfile(
+          width: p.width + (i == 0 ? 1 : 0),
+          fpaOffset: p.fpaOffset + (i == 1 ? 1 : 0),
+          fpaDivisor: p.fpaDivisor + (i == 2 ? 1 : 0),
+          cal00Offset: p.cal00Offset + (i == 3 ? 1 : 0),
+          cal00FpaMultiplier: p.cal00FpaMultiplier + (i == 4 ? 1 : 0),
+          metaBlockStride: p.metaBlockStride + (i == 5 ? 1 : 0),
+        );
+        expect(key(buildFrame(), settings, changed) == base, i == 5);
+      }
+      expect(
+        key(buildFrame(shutterRaw: 1, shutterFixRaw: 256), fpa),
+        key(buildFrame(), fpa),
+      );
+      expect(key(buildFrame(shutterFixRaw: 256), v1), key(buildFrame(), v1));
+      expect(key(buildFrame(distance: 20)), key(buildFrame(distance: 50)));
+      final a = key(buildFrame(air: double.nan)),
+          b = key(buildFrame(air: -double.nan));
+      expect(a, b);
+      expect(b, a);
+      expect(a.hashCode, b.hashCode);
+      expect(
+        TemperatureTableKey.linear(settings),
+        TemperatureTableKey.linear(v1),
+      );
+      expect(
+        TemperatureTableKey.linear(settings.copyWith(userOffset: 1)),
+        isNot(TemperatureTableKey.linear(settings)),
+      );
+    },
+  );
+
+  test('decoded frames own aligned snapshots of unaligned input', () {
+    final original = buildFrame();
+    final payload = Uint8List.sublistView(Uint8List(original.length + 1), 1)
+      ..setAll(0, original);
+    final frame = T2sFrame.decode(payload, 256, 196)!;
+    final tiny = T2sFrame.decodeTiny1c(payload, 256, 196)!;
+    final tinyCounts = Uint16List.fromList(tiny.counts);
+    payload.fillRange(0, payload.length, 0);
+    expect(frame.rawBytes, original);
+    expect(frame.counts.every((v) => v == 9000), isTrue);
+    expect(tiny.rawBytes, original);
+    expect(tiny.counts, tinyCounts);
+    if (Endian.host == Endian.little) {
+      expect(frame.counts.buffer, frame.rawBytes.buffer);
+    }
+  });
+
   group('frame decoding', () {
     test('splits image and metadata rows and reads fields', () {
       final Uint8List bytes = buildFrame(

@@ -79,8 +79,10 @@ class FlatField {
   double get maxOffset =>
       offset.fold(0.0, (double a, double v) => math.max(a, v.abs()));
 
-  Uint16List apply(Uint16List counts) {
-    final Uint16List out = Uint16List(counts.length);
+  Uint16List apply(Uint16List counts, {Uint16List? out}) {
+    if (out == null || out.length != counts.length) {
+      out = Uint16List(counts.length);
+    }
     for (int i = 0; i < counts.length; i++) {
       out[i] = (counts[i] - offset[i]).round().clamp(0, 16383);
     }

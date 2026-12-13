@@ -7,6 +7,7 @@ import android.media.MediaFormat
 import android.media.MediaMuxer
 import android.util.Log
 import android.view.Surface
+import java.io.File
 import java.nio.ByteBuffer
 
 /**
@@ -22,13 +23,22 @@ class VideoEncoder(
     private val height: Int,
     fps: Int,
 ) {
+    init {
+        require(width > 0 && height > 0 && width.toLong() * height <= Int.MAX_VALUE / 4)
+    }
+
+    private val expectedFrameBytes = width * height * 4
+    private val stateLock = Any()
     private val codec: MediaCodec = MediaCodec.createEncoderByType(MediaFormat.MIMETYPE_VIDEO_AVC)
     private val surface: Surface
     private val muxer = MediaMuxer(path, MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4)
     private val bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
     private var track = -1
-    private var muxerStarted = false
+    @Volatile private var muxerStarted = false
+    @Volatile private var wroteSample = false
     private val drainThread: Thread
+    private var drainExited = false
+    @Volatile private var abortDrain = false
     @Volatile private var finished = false
 
     init {
@@ -41,42 +51,85 @@ class VideoEncoder(
         codec.configure(format, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
         surface = codec.createInputSurface()
         codec.start()
-        drainThread = Thread({ drain() }, "t2s-video-drain").apply { start() }
+        drainThread = Thread({
+            try {
+                drain()
+            } catch (e: Exception) {
+                Log.w(TAG, "encoder drain", e)
+            } finally {
+                val cleanup = synchronized(stateLock) {
+                    drainExited = true
+                    abortDrain
+                }
+                if (cleanup) releaseRecording(drained = false)
+            }
+        }, "t2s-video-drain").apply { start() }
     }
 
     /** Draws one RGBA frame (width * height * 4 bytes). */
     fun addFrame(rgba: ByteArray) {
-        if (finished) return
-        bitmap.copyPixelsFromBuffer(ByteBuffer.wrap(rgba))
-        val canvas = surface.lockHardwareCanvas()
-        try {
-            canvas.drawBitmap(bitmap, 0f, 0f, null)
-        } finally {
-            surface.unlockCanvasAndPost(canvas)
+        validateFrameSize(rgba.size, width, height)
+        synchronized(stateLock) {
+            if (finished) return
+            bitmap.copyPixelsFromBuffer(ByteBuffer.wrap(rgba, 0, expectedFrameBytes))
+            val canvas = surface.lockHardwareCanvas()
+            try {
+                canvas.drawBitmap(bitmap, 0f, 0f, null)
+            } finally {
+                surface.unlockCanvasAndPost(canvas)
+            }
         }
     }
 
-    /** Finishes the file. Blocks until the encoder has flushed. */
-    fun finish(): String {
-        if (!finished) {
-            codec.signalEndOfInputStream()
-            drainThread.join(5000)
+    private inline fun attempt(label: String, action: () -> Unit): Boolean {
+        return try {
+            action()
+            true
+        } catch (e: Exception) {
+            Log.w(TAG, label, e)
+            false
+        }
+    }
+
+    /** Called only off the UI thread. Detach writers before waiting for EOS. */
+    fun finish(): String? {
+        synchronized(stateLock) {
+            if (finished) return null
             finished = true
-            try { codec.stop() } catch (e: Exception) { Log.w(TAG, "codec stop", e) }
-            codec.release()
-            surface.release()
-            if (muxerStarted) {
-                try { muxer.stop() } catch (e: Exception) { Log.w(TAG, "muxer stop", e) }
+            attempt("signal EOS") { codec.signalEndOfInputStream() }
+        }
+        attempt("join drain") { drainThread.join(5000) }
+        synchronized(stateLock) {
+            if (!drainExited) {
+                // A native write may still own a codec buffer. Transfer cleanup
+                // to the drain thread instead of releasing it under that write.
+                abortDrain = true
+                Log.w(TAG, "Drain did not exit; discarding recording")
+                return null
             }
-            muxer.release()
-            bitmap.recycle()
+        }
+        return releaseRecording(drained = true)
+    }
+
+    private fun releaseRecording(drained: Boolean): String? {
+        attempt("codec stop") { codec.stop() }
+        attempt("codec release") { codec.release() }
+        attempt("surface release") { surface.release() }
+        // Some codecs announce a format even if they emit no video samples.
+        val muxerOk = muxerStarted && attempt("muxer stop") { muxer.stop() } &&
+            wroteSample && drained
+        attempt("muxer release") { muxer.release() }
+        attempt("bitmap recycle") { bitmap.recycle() }
+        if (!muxerOk) {
+            attempt("delete invalid recording") { File(path).delete() }
+            return null
         }
         return path
     }
 
     private fun drain() {
         val info = MediaCodec.BufferInfo()
-        while (true) {
+        while (!abortDrain) {
             val index = try {
                 codec.dequeueOutputBuffer(info, 10_000)
             } catch (e: IllegalStateException) {
@@ -98,6 +151,7 @@ class VideoEncoder(
                         buffer.position(info.offset)
                         buffer.limit(info.offset + info.size)
                         muxer.writeSampleData(track, buffer, info)
+                        wroteSample = true
                     }
                     codec.releaseOutputBuffer(index, false)
                     if (info.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM != 0) return
@@ -107,6 +161,13 @@ class VideoEncoder(
     }
 
     companion object {
+        internal fun validateFrameSize(actualBytes: Int, width: Int, height: Int) {
+            require(width > 0 && height > 0 && width.toLong() * height <= Int.MAX_VALUE / 4)
+            require(actualBytes == width * height * 4) {
+                "Expected ${width * height * 4} RGBA bytes, got $actualBytes"
+            }
+        }
+
         private const val TAG = "T2sVideoEncoder"
     }
 }

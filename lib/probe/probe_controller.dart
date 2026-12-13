@@ -314,6 +314,7 @@ class ProbeController extends ChangeNotifier {
 
   Future<void> setAppLanguage(AppLanguage value) async {
     appLanguage = value;
+    if (!_disposed) appThemeTick.value = (appLanguage, nightUi);
     notifyListeners();
     final SharedPreferences prefs = await SharedPreferences.getInstance();
     await prefs.setString('appLanguage', value.name);
@@ -365,6 +366,16 @@ class ProbeController extends ChangeNotifier {
   int _nextPointId = 1;
   static const int maxMeasurePoints = 8;
 
+  final appThemeTick = ValueNotifier<(AppLanguage, bool)>((
+    AppLanguage.system,
+    false,
+  ));
+  final overlayTick = ValueNotifier<int>(0);
+
+  void _overlayChanged() {
+    if (!_disposed) overlayTick.value++;
+  }
+
   /// Incremented whenever a new [image] is ready; capture and streaming
   /// listen to this instead of to every state change.
   final ValueNotifier<int> frameTick = ValueNotifier<int>(0);
@@ -387,11 +398,13 @@ class ProbeController extends ChangeNotifier {
 
   Future<void> setDualGuidePos(ui.Offset value, {bool persist = true}) async {
     final pos = ui.Offset(_guideAxis(value.dx), _guideAxis(value.dy));
-    if (dualGuidePos != pos) {
-      dualGuidePos = pos;
-      notifyListeners();
+    if (!persist && dualGuidePos == pos) return;
+    dualGuidePos = pos;
+    if (!persist) {
+      _overlayChanged();
+      return;
     }
-    if (!persist) return;
+    notifyListeners();
     final prefs = await SharedPreferences.getInstance();
     await Future.wait([
       prefs.setDouble('dualGuideX', pos.dx),
@@ -414,7 +427,7 @@ class ProbeController extends ChangeNotifier {
     if (_zoomFactor == zoom) return;
     _zoomFactor = zoom;
     _focusMeter.reset();
-    notifyListeners();
+    _overlayChanged();
   }
 
   void cycleZoom() =>
@@ -497,6 +510,18 @@ class ProbeController extends ChangeNotifier {
   /// Shutter-corrected counts before the lens shading correction, used to
   /// measure the shading.
   Uint16List? _preFlatCounts;
+  bool _collectingFlatField = false;
+  Uint16List _processedScratch = Uint16List(0);
+  final _histogram = Uint32List(kTableSize);
+  final _colorLut = Uint32List(kTableSize);
+  final _scalarLut = Uint32List(kTableSize);
+  Uint32List _rgbaScratch = Uint32List(0);
+  Uint32List _scalarScratch = Uint32List(0);
+
+  TemperatureTableKey? _tableCacheKey;
+  TemperatureTable? _cachedTable;
+  @visibleForTesting
+  int tableBuildCount = 0;
 
   /// Flip the thermal image horizontally (after rotation).
   bool mirror = false;
@@ -692,6 +717,7 @@ class ProbeController extends ChangeNotifier {
     autoShutter = prefs.getBool('autoShutter') ?? true;
     volumeKeysEnabled = prefs.getBool('volumeKeysEnabled') ?? true;
     nightUi = prefs.getBool('nightUi') ?? false;
+    if (!_disposed) appThemeTick.value = (appLanguage, nightUi);
     fixedScale = prefs.getBool('fixedScale') ?? false;
     fixedMin = prefs.getDouble('fixedMin') ?? 15;
     fixedMax = prefs.getDouble('fixedMax') ?? 40;
@@ -806,6 +832,7 @@ class ProbeController extends ChangeNotifier {
       case 'nightUi':
         if (value is! bool) return;
         nightUi = value;
+        if (!_disposed) appThemeTick.value = (appLanguage, nightUi);
         await prefs.setBool(key, value);
       case 'fixedScale':
         if (value is! bool) return;
@@ -872,9 +899,17 @@ class ProbeController extends ChangeNotifier {
   }
 
   /// Changes the overlay layout; [persist] false while dragging.
-  Future<void> setLayout(SceneLayout value, {bool persist = true}) async {
+  Future<void> setLayout(
+    SceneLayout value, {
+    bool persist = true,
+    bool dragOnly = false,
+  }) async {
     layout = value;
-    notifyListeners();
+    if (dragOnly) {
+      _overlayChanged();
+    } else {
+      notifyListeners();
+    }
     if (!persist) return;
     final SharedPreferences prefs = await SharedPreferences.getInstance();
     await prefs.setString('layout', jsonEncode(value.toJson()));
@@ -978,7 +1013,7 @@ class ProbeController extends ChangeNotifier {
     p
       ..x = x
       ..y = y;
-    notifyListeners();
+    _overlayChanged();
   }
 
   void removeMeasurePoint(MeasurePoint p) {
@@ -1347,6 +1382,9 @@ class ProbeController extends ChangeNotifier {
     _streamStartedAt = null;
     _consecutiveStreamErrors = 0;
     fps = 0;
+    _tableCacheKey = null;
+    _cachedTable = null;
+    _collectingFlatField = false;
     _preFlatCounts = null;
     frame = null;
     _correctionAttempted = false;
@@ -1782,6 +1820,7 @@ class ProbeController extends ChangeNotifier {
     try {
       final List<Uint16List> frames = <Uint16List>[];
       final Stopwatch sw = Stopwatch()..start();
+      _collectingFlatField = true;
       Uint16List? last;
       while (_isCurrent(gen) &&
           streaming &&
@@ -1794,6 +1833,8 @@ class ProbeController extends ChangeNotifier {
         last = c;
         frames.add(c);
       }
+      _collectingFlatField = false;
+      _preFlatCounts = null;
       final T2sFrame? f = frame;
       if (frames.length < 10 || f == null) return 'Not enough frames';
       final FlatField? ff = FlatField.fit(frames, f.width, f.height);
@@ -1825,6 +1866,8 @@ class ProbeController extends ChangeNotifier {
       return 'Lens shading corrected (up to $size at the edges)';
     } finally {
       if (_isCurrent(gen)) {
+        _collectingFlatField = false;
+        _preFlatCounts = null;
         busy = false;
         if (streaming) {
           status = streamStalled ? 'Camera stream stalled' : 'Streaming';
@@ -1893,8 +1936,13 @@ class ProbeController extends ChangeNotifier {
       log('Calibrated: shutterOffset=${solved.toStringAsFixed(2)} '
           'for ${knownCelsius.toStringAsFixed(1)} °C at $at');
     } else {
-      final TemperatureTable t = _tableFor(f, settings.copyWith(userOffset: 0));
-      final double current = t.lookup(count);
+      final double current = f.meta == null
+          ? count.clamp(0, kTableSize - 1) / kLinearCountsPerC - kLinearOffsetC
+          : TemperatureModel.from(
+              f.meta!,
+              f.profile!,
+              settings.copyWith(userOffset: 0),
+            ).evaluate(count);
       if (current.isNaN) {
         log('Calibration failed: model gives no value (NaN).');
         return;
@@ -1984,9 +2032,19 @@ class ProbeController extends ChangeNotifier {
 
   /// Count-to-°C table for a frame: the radiometric model for Xtherm
   /// cameras, a plain linear table for cameras that deliver temperatures.
-  TemperatureTable _tableFor(T2sFrame f, ModelSettings s) => f.meta == null
-      ? TemperatureTable.linear(s)
-      : TemperatureTable.build(f.meta!, f.profile!, s);
+  TemperatureTable _tableFor(T2sFrame f, ModelSettings s) {
+    final key = f.meta == null
+        ? TemperatureTableKey.linear(s)
+        : TemperatureTableKey.radiometric(f.meta!, f.profile!, s);
+    if (key == _tableCacheKey) return _cachedTable!;
+    final result = f.meta == null
+        ? TemperatureTable.linear(s)
+        : TemperatureTable.build(f.meta!, f.profile!, s);
+    _tableCacheKey = key;
+    _cachedTable = result;
+    tableBuildCount++;
+    return result;
+  }
 
   void _maybeApplyMetadataFallback(T2sMetadata meta) {
     final ModelSettings? next = checkMetadataV1Fallback(
@@ -2022,23 +2080,31 @@ class ProbeController extends ChangeNotifier {
     _maybeReNuc(f);
     final TemperatureTable t = _tableFor(f, settings);
     table = t;
+    final int n = f.width * f.height;
+    final ff = flatField;
+    final useFlatField =
+        flatFieldEnabled &&
+        ff != null &&
+        ff.width == f.width &&
+        ff.height == f.height;
     final bool useCorrection =
         settings.revision == HardwareRevision.v2 && correction != null;
+    if ((useCorrection || useFlatField) && _processedScratch.length != n) {
+      _processedScratch = Uint16List(n);
+    }
     // Anchor the closed-shutter level where the model expects the shutter
     // temperature, instead of at the drifting reference mean.
     Uint16List counts = useCorrection
         ? correction!.apply(
             f.counts,
+            out: _processedScratch,
             level: anchorToModel ? t.shutterLevel : null,
           )
         : f.counts;
-    _preFlatCounts = counts;
-    final FlatField? ff = flatField;
-    if (flatFieldEnabled &&
-        ff != null &&
-        ff.width == f.width &&
-        ff.height == f.height) {
-      counts = ff.apply(counts);
+    // Calibration retains samples across awaits. Copy before in-place shading.
+    _preFlatCounts = _collectingFlatField ? Uint16List.fromList(counts) : null;
+    if (useFlatField) {
+      counts = ff.apply(counts, out: _processedScratch);
     }
     processedCounts = counts;
     if (focusAssistEnabled) {
@@ -2050,9 +2116,9 @@ class ProbeController extends ChangeNotifier {
         zoomFactor: zoomFactor,
       );
     }
-    final TemperatureTable alt = f.meta == null
-        ? t
-        : TemperatureTable.build(
+    final alt = f.meta == null
+        ? null
+        : TemperatureModel.from(
             f.meta!,
             f.profile!,
             settings.copyWith(
@@ -2062,14 +2128,13 @@ class ProbeController extends ChangeNotifier {
             ),
           );
 
-    final int n = f.width * f.height;
     int minC = 1 << 30;
     int maxC = -1;
     int minI = 0;
     int maxI = 0;
     double sum = 0;
     double sumSq = 0;
-    final Uint32List histogram = Uint32List(kTableSize);
+    final histogram = _histogram..fillRange(0, kTableSize, 0);
     for (int i = 0; i < n; i++) {
       final int v = counts[i].clamp(0, kTableSize - 1);
       histogram[v]++;
@@ -2096,6 +2161,7 @@ class ProbeController extends ChangeNotifier {
 
     final (int, int) center = (f.width ~/ 2, f.height ~/ 2);
     final int centerCount = _spotCount(counts, f.width, f.height, center);
+    final centerAlt = alt?.evaluate(centerCount) ?? t.lookup(centerCount);
     int? pointCount;
     if (point != null) {
       pointCount = _spotCount(counts, f.width, f.height, point!);
@@ -2154,8 +2220,10 @@ class ProbeController extends ChangeNotifier {
       minTemp: t.lookup(minC),
       maxTemp: t.lookup(maxC),
       centerTemp: t.lookup(centerCount),
-      centerTempAlt: alt.lookup(centerCount),
-      pointTempAlt: pointCount == null ? null : alt.lookup(pointCount),
+      centerTempAlt: centerAlt,
+      pointTempAlt: pointCount == null
+          ? null
+          : alt?.evaluate(pointCount) ?? t.lookup(pointCount),
       pointCount: pointCount,
       pointTemp: pointCount == null ? null : t.lookup(pointCount),
       hottest: (maxI % f.width, maxI ~/ f.width),
@@ -2177,16 +2245,18 @@ class ProbeController extends ChangeNotifier {
                 'level=${t.shutterLevel.toStringAsFixed(0)} '
                 'refMean=${correction?.referenceMean.toStringAsFixed(0)} '
                 'eps=${meta.emissivity.toStringAsFixed(3)} ';
-      debugPrint('[probe] stats fps=${fps.toStringAsFixed(1)} '
-          'rendered=${frameTick.value - _ticksAtLastStats} gaps=$sequenceGaps skipped=$skippedLiveRenders '
-          'mean=${mean.toStringAsFixed(0)} std=${std.toStringAsFixed(1)} '
-          'structure=${blockStdDev(counts, f.width, f.height).toStringAsFixed(1)} '
-          'centre=${t.lookup(centerCount).toStringAsFixed(2)}C '
-          'centreAlt=${alt.lookup(centerCount).toStringAsFixed(2)}C '
-          'min=${t.lookup(minC).toStringAsFixed(1)} '
-          'max=${t.lookup(maxC).toStringAsFixed(1)} '
-          '$detail'
-          'corr=${correction != null} rev=${settings.revision.name}');
+      debugPrint(
+        '[probe] stats fps=${fps.toStringAsFixed(1)} '
+        'rendered=${frameTick.value - _ticksAtLastStats} gaps=$sequenceGaps skipped=$skippedLiveRenders '
+        'mean=${mean.toStringAsFixed(0)} std=${std.toStringAsFixed(1)} '
+        'structure=${blockStdDev(counts, f.width, f.height).toStringAsFixed(1)} '
+        'centre=${t.lookup(centerCount).toStringAsFixed(2)}C '
+        'centreAlt=${centerAlt.toStringAsFixed(2)}C '
+        'min=${t.lookup(minC).toStringAsFixed(1)} '
+        'max=${t.lookup(maxC).toStringAsFixed(1)} '
+        '$detail'
+        'corr=${correction != null} rev=${settings.revision.name}',
+      );
       _ticksAtLastStats = ticksNow;
     }
 
@@ -2277,9 +2347,14 @@ class ProbeController extends ChangeNotifier {
     if (_rendering) return;
     final Palette renderPalette = activePalette;
     final Uint32List colors = renderPalette.rgba;
-    final Uint32List pixels = Uint32List(w * h);
+    // _rendering protects both buffers until all image callbacks finish.
+    if (_rgbaScratch.length != w * h) _rgbaScratch = Uint32List(w * h);
+    final pixels = _rgbaScratch;
     final bool buildScalar = enhanceEnabled && enhanceProgram != null;
-    final Uint32List? scalarPixels = buildScalar ? Uint32List(w * h) : null;
+    if (buildScalar && _scalarScratch.length != w * h) {
+      _scalarScratch = Uint32List(w * h);
+    }
+    final scalarPixels = buildScalar ? _scalarScratch : null;
     if (byTemperature) {
       final double span = math.max(hi - lo, 0.5);
       final bool useDde = enhanceMode == EnhanceMode.v2 && ddeStrength > 0.001;
@@ -2316,8 +2391,8 @@ class ProbeController extends ChangeNotifier {
         }
       } else {
         // Colour and 16-bit packed scalar per count, then per pixel.
-        final Uint32List lut = Uint32List(kTableSize);
-        final Uint32List? scalarLut = buildScalar ? Uint32List(kTableSize) : null;
+        final lut = _colorLut;
+        final Uint32List? scalarLut = buildScalar ? _scalarLut : null;
         for (int c = 0; c < kTableSize; c++) {
           final double temp = t.values[c];
           if (temp.isNaN) {
@@ -2586,6 +2661,8 @@ class ProbeController extends ChangeNotifier {
     busy = false;
     _lutLoadGen++;
     if (_listeningForOrientation) unawaited(_cancelOrientation());
+    appThemeTick.dispose();
+    overlayTick.dispose();
     frameTick.dispose();
     _pollTimer?.cancel();
     _deviceEventsSub?.cancel();

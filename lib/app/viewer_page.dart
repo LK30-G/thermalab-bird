@@ -384,7 +384,7 @@ class _ViewerPageState extends State<ViewerPage> with WidgetsBindingObserver {
           child: _toolbar(upsideDown: upsideDown),
         );
         final Widget viewport = ListenableBuilder(
-          listenable: c.frameTick,
+          listenable: Listenable.merge([c.frameTick, c.overlayTick]),
           builder: (context, _) => Center(child: _sceneArea()),
         );
         final Widget page = Scaffold(
@@ -405,20 +405,25 @@ class _ViewerPageState extends State<ViewerPage> with WidgetsBindingObserver {
                           showInstruments: sceneReady && _dragging == null,
                         ),
                       Expanded(
-                        child: RearProbeView(
-                          probe: _rearProbe,
-                          showCenterGuide: c.dualCenterGuide,
-                          guidePos: c.dualGuidePos,
-                          calibratingGuide: _calibratingGuide,
-                          tapToFocusEnabled: !_editing,
-                          onGuidePosChanged: (pos) => c.setDualGuidePos(pos, persist: false),
-                          onGuidePosCommitted: (pos) => c.setDualGuidePos(pos),
-                          onGuideDraggingChanged: (dragging) =>
-                              setState(() => _draggingDualGuide = dragging),
-                          onTogglePureView: _editing ? null : _togglePureView,
-                          turns: uiTurns,
-                          controls: !_editing && !_pureView,
-                          thermal: viewport,
+                        child: ListenableBuilder(
+                          listenable: c.overlayTick,
+                          builder: (context, _) => RearProbeView(
+                            probe: _rearProbe,
+                            showCenterGuide: c.dualCenterGuide,
+                            guidePos: c.dualGuidePos,
+                            calibratingGuide: _calibratingGuide,
+                            tapToFocusEnabled: !_editing,
+                            onGuidePosChanged: (pos) =>
+                                c.setDualGuidePos(pos, persist: false),
+                            onGuidePosCommitted: (pos) =>
+                                c.setDualGuidePos(pos),
+                            onGuideDraggingChanged: (dragging) =>
+                                setState(() => _draggingDualGuide = dragging),
+                            onTogglePureView: _editing ? null : _togglePureView,
+                            turns: uiTurns,
+                            controls: !_editing && !_pureView,
+                            thermal: viewport,
+                          ),
                         ),
                       ),
                       if (!_pureView)
@@ -536,7 +541,13 @@ class _ViewerPageState extends State<ViewerPage> with WidgetsBindingObserver {
                 ),
               ConstrainedBox(
                 constraints: BoxConstraints(maxWidth: bounds.maxWidth * .47),
-                child: FittedBox(fit: BoxFit.scaleDown, child: _badges(turns)),
+                child: FittedBox(
+                  fit: BoxFit.scaleDown,
+                  child: ListenableBuilder(
+                    listenable: c.overlayTick,
+                    builder: (context, _) => _badges(turns),
+                  ),
+                ),
               ),
               Expanded(
                 child: Center(
@@ -544,7 +555,10 @@ class _ViewerPageState extends State<ViewerPage> with WidgetsBindingObserver {
                       ? FittedBox(
                           fit: BoxFit.scaleDown,
                           child: ListenableBuilder(
-                            listenable: c.frameTick,
+                            listenable: Listenable.merge([
+                              c.frameTick,
+                              c.overlayTick,
+                            ]),
                             builder: (context, _) {
                               final focus = c.focusAssistEnabled;
                               final scale = turns.isOdd && c.layout.showScale;
@@ -794,7 +808,15 @@ class _ViewerPageState extends State<ViewerPage> with WidgetsBindingObserver {
     );
   }
 
-  Widget _quickTile(QuickAction action, bool ready) {
+  Widget _watchZoom(QuickAction action, Widget Function() build) {
+    if (action != QuickAction.zoom) return build();
+    return ListenableBuilder(
+      listenable: c.overlayTick,
+      builder: (context, _) => build(),
+    );
+  }
+
+  Widget _quickTile(QuickAction action, bool ready) => _watchZoom(action, () {
     final item = _describeAction(action, ready: ready, short: true);
     return _QuickTile(
       key: ValueKey(action),
@@ -804,7 +826,7 @@ class _ViewerPageState extends State<ViewerPage> with WidgetsBindingObserver {
       active: item.active,
       onPressed: item.tap,
     );
-  }
+  });
 
   Widget _sceneArea() {
     if (_pureView &&
@@ -998,6 +1020,7 @@ class _ViewerPageState extends State<ViewerPage> with WidgetsBindingObserver {
                     c.setLayout(
                       c.layout.copyWith(crosshairPos: _dragCrop.toSensor(u, v)),
                       persist: false,
+                      dragOnly: true,
                     );
                     return;
                   }
@@ -1030,6 +1053,7 @@ class _ViewerPageState extends State<ViewerPage> with WidgetsBindingObserver {
                         ? c.layout.copyWith(clockPos: pos)
                         : c.layout.copyWith(scalePos: pos),
                     persist: false,
+                    dragOnly: true,
                   );
                 },
                 onScaleEnd: (_) => _finishLayoutDrag(),
@@ -1371,23 +1395,25 @@ class _ViewerPageState extends State<ViewerPage> with WidgetsBindingObserver {
               modeLabel(AppStrings.of(context).text('VIDEO'), true),
             ],
           );
-    final primary = _describeAction(c.primaryToolbarAction, ready: ready);
     final List<Widget> buttons = [
-      _ToolButton(
-        key: const ValueKey('primary-toolbar-action'),
-        icon: primary.icon,
-        swatch: c.primaryToolbarAction == QuickAction.palette
-            ? PaletteSwatch(
-                c.activePalette,
-                width: 34,
-                height: 14,
-                borderColor: _night(Colors.white54, instrumentNightBorder),
-              )
-            : null,
-        label: primary.label,
-        active: primary.active,
-        onPressed: primary.tap,
-      ),
+      _watchZoom(c.primaryToolbarAction, () {
+        final primary = _describeAction(c.primaryToolbarAction, ready: ready);
+        return _ToolButton(
+          key: const ValueKey('primary-toolbar-action'),
+          icon: primary.icon,
+          swatch: c.primaryToolbarAction == QuickAction.palette
+              ? PaletteSwatch(
+                  c.activePalette,
+                  width: 34,
+                  height: 14,
+                  borderColor: _night(Colors.white54, instrumentNightBorder),
+                )
+              : null,
+          label: primary.label,
+          active: primary.active,
+          onPressed: primary.tap,
+        );
+      }),
       _ReleaseButton(
         mode: recording
             ? _ReleaseMode.recording

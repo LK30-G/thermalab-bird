@@ -522,6 +522,44 @@ void main() {
     },
   );
 
+  testWidgets(
+    'overlay tick updates zoom badge, shortcut and primary action together',
+    (tester) async {
+      SharedPreferences.setMockInitialValues({'shadingHintShown': true});
+      final c = _StreamingController();
+      await c.setQuickActions([QuickAction.zoom]);
+      await c.setPrimaryToolbarAction(QuickAction.zoom);
+      final csv = CsvLogger(c);
+      final camera = _InactiveVisibleCamera();
+      final capture = CaptureService(c, csv, camera);
+      final overlay = OverlayEngine(c, camera);
+      addTearDown(() {
+        overlay.dispose();
+        capture.dispose();
+        csv.dispose();
+        camera.dispose();
+        c.dispose();
+      });
+      await tester.pumpWidget(
+        MaterialApp(
+          home: ViewerPage(controller: c, capture: capture, overlay: overlay),
+        ),
+      );
+      await tester.pumpAndSettle();
+      final primary = find.byKey(const ValueKey('primary-toolbar-action'));
+      final quick = find.byKey(const ValueKey(QuickAction.zoom));
+      int pageChanges = 0;
+      c.addListener(() => pageChanges++);
+      await tester.tap(primary);
+      await tester.pumpAndSettle();
+      expect(find.text('2x'), findsNWidgets(3));
+      await tester.tap(quick);
+      await tester.pumpAndSettle();
+      expect(find.text('4x'), findsNWidgets(3));
+      expect(pageChanges, 0);
+    },
+  );
+
   test('zoom shortcut advances intermediate values and wraps near 4x', () {
     final c = ProbeController(camera: _TestUvcCamera());
     addTearDown(c.dispose);

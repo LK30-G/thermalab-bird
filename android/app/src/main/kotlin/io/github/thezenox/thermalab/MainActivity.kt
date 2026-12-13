@@ -44,7 +44,13 @@ class MainActivity : FlutterActivity() {
         return super.onKeyUp(keyCode, event)
     }
     private var orientationListener: OrientationEventListener? = null
+    private val videoLock = Any()
+    private var videoDestroyed = false
     private var encoder: VideoEncoder? = null
+
+    private fun takeEncoder(): VideoEncoder? = synchronized(videoLock) {
+        encoder.also { encoder = null }
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -110,28 +116,52 @@ class MainActivity : FlutterActivity() {
                     }
                 }
             }
-        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "t2s_thermal/video")
+        MethodChannel(
+            messenger,
+            "t2s_thermal/video",
+            io.flutter.plugin.common.StandardMethodCodec.INSTANCE,
+            messenger.makeBackgroundTaskQueue(),
+        )
             .setMethodCallHandler { call, result ->
                 try {
                     when (call.method) {
                         "start" -> {
-                            encoder?.finish()
-                            encoder = VideoEncoder(
-                                call.argument<String>("path")!!,
-                                call.argument<Int>("width")!!,
-                                call.argument<Int>("height")!!,
-                                call.argument<Int>("fps") ?: 15,
-                            )
+                            val path = requireNotNull(call.argument<String>("path"))
+                            require(path.isNotBlank())
+                            val width = requireNotNull(call.argument<Int>("width"))
+                            val height = requireNotNull(call.argument<Int>("height"))
+                            takeEncoder()?.finish()
+                            val next = VideoEncoder(path, width, height, call.argument<Int>("fps") ?: 15)
+                            // Destruction can race with construction on the task queue.
+                            val accepted = synchronized(videoLock) {
+                                if (!videoDestroyed) encoder = next
+                                !videoDestroyed
+                            }
+                            if (!accepted) {
+                                next.finish()
+                                throw IllegalStateException("Activity destroyed")
+                            }
                             result.success(null)
                         }
                         "frame" -> {
-                            encoder?.addFrame(call.arguments as ByteArray)
+                            val bytes = call.arguments as? ByteArray
+                                ?: throw IllegalArgumentException("Expected RGBA bytes")
+                            val active = synchronized(videoLock) { encoder }
+                            active?.addFrame(bytes)
                             result.success(null)
                         }
                         "stop" -> {
-                            val path = encoder?.finish()
-                            encoder = null
-                            result.success(path)
+                            val active = takeEncoder()
+                            if (active == null) {
+                                result.success(null)
+                            } else {
+                                val path = active.finish()
+                                if (path == null) {
+                                    result.error("no_frames", "No frames were recorded", null)
+                                } else {
+                                    result.success(path)
+                                }
+                            }
                         }
                         else -> result.notImplemented()
                     }
@@ -199,8 +229,18 @@ class MainActivity : FlutterActivity() {
         orientationListener?.disable()
         orientationListener = null
         probe?.dispose()
-        encoder?.finish()
-        encoder = null
+        val active = synchronized(videoLock) {
+            videoDestroyed = true
+            encoder.also { encoder = null }
+        }
+        if (active != null) {
+            Thread({
+                try { active.finish() } catch (_: Exception) {}
+            }, "t2s-video-cleanup").apply {
+                isDaemon = true
+                start()
+            }
+        }
         super.onDestroy()
     }
 }
