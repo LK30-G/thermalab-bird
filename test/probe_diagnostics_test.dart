@@ -4,6 +4,31 @@ import 'package:t2s_thermal/render/thermal_enhance.dart';
 import 'package:t2s_thermal/t2s/temperature_model.dart';
 
 void main() {
+  test('transport loss is fatal except for transient warmup frames', () {
+    final classifier = StreamErrorClassifier()
+      ..resetForConnect(requiresRawMode: true);
+    for (final message in [
+      'DISCONNECT',
+      'No device',
+      'device not found',
+      'pipe',
+      'IO error',
+      'USB transfer stall',
+      'Fatal',
+      'stream stopped',
+      'ENODEV',
+      'EIO',
+      'EPIPE',
+    ]) {
+      expect(StreamErrorClassifier.isFatalStreamError(message), isTrue);
+      expect(classifier.classify(message).isFatal, isTrue);
+    }
+    expect(classifier.classify('bad packet').isFatal, isFalse);
+    final warmup = classifier.classify('Frame too small: EIO');
+    expect(warmup.isWarmupTransient, isTrue);
+    expect(warmup.isFatal, isFalse);
+  });
+
   group('ProbeLogBuffer duplicate folding', () {
     test('folds adjacent identical lines with updated timestamp and repeat count', () {
       final ProbeLogBuffer buf = ProbeLogBuffer(maxLines: 10);

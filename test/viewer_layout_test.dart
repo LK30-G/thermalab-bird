@@ -165,6 +165,15 @@ class _StreamingController extends ProbeController {
   @override
   bool streaming = true;
 
+  int retries = 0;
+  int reconnects = 0;
+
+  @override
+  Future<void> retryCalibration() async => retries++;
+
+  @override
+  Future<void> reconnect() async => reconnects++;
+
   @override
   bool calibrationPending = false;
 
@@ -223,6 +232,68 @@ class _TestShare extends SharePlatform {
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
+
+  for (final night in [false, true]) {
+    testWidgets('stream recovery actions in all rotations, night=$night', (
+      tester,
+    ) async {
+      SharedPreferences.setMockInitialValues({'shadingHintShown': true});
+      final c = _StreamingController()..nightUi = night;
+      final csv = CsvLogger(c);
+      final camera = _InactiveVisibleCamera();
+      final capture = _LiveCaptureService(c, csv, camera);
+      final overlay = OverlayEngine(c, camera);
+      addTearDown(() {
+        overlay.dispose();
+        capture.dispose();
+        csv.dispose();
+        camera.dispose();
+        c.dispose();
+      });
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: birdTheme(nightUi: night),
+          home: ViewerPage(controller: c, capture: capture, overlay: overlay),
+        ),
+      );
+      await tester.pumpAndSettle();
+      final image = find.byKey(const ValueKey('thermal-image'));
+      for (var turns = 0; turns < 4; turns++) {
+        c.deviceUiTurns = turns;
+        c.streamStalled = false;
+        c.notifyListeners();
+        await tester.pumpAndSettle();
+        final size = tester.getSize(image);
+        c.streamStalled = true;
+        c.notifyListeners();
+        await tester.pumpAndSettle();
+        expect(tester.getSize(image), size);
+        expect(
+          find.byKey(const ValueKey('stream-stalled-banner')),
+          findsOneWidget,
+        );
+        await tester.tap(find.text('Reconnect'));
+        expect(c.reconnects, turns + 1);
+        expect(tester.takeException(), isNull);
+      }
+      c.streamStalled = false;
+      c.calibrationError = 'Shutter calibration failed';
+      c.notifyListeners();
+      await tester.pumpAndSettle();
+      expect(
+        find.byKey(const ValueKey('calibration-error-banner')),
+        findsOneWidget,
+      );
+      c.image?.dispose();
+      c.image = null;
+      c.notifyListeners();
+      await tester.pumpAndSettle();
+      expect(find.text('Shutter calibration failed'), findsOneWidget);
+      expect(find.text('Calibrating camera…'), findsNothing);
+      await tester.tap(find.text('Retry'));
+      expect(c.retries, 1);
+    });
+  }
 
   test(
     'gravity mapping covers every angle, including dead bands and inversion',

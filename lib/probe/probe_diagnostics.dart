@@ -57,12 +57,14 @@ class ProbeLogBuffer {
 class StreamErrorClassification {
   const StreamErrorClassification({
     required this.isWarmupTransient,
+    this.isFatal = false,
     required this.logMessage,
   });
 
   /// True when a transient short frame during startup/mode switch was demoted
   /// to an informational warmup drop instead of an error.
   final bool isWarmupTransient;
+  final bool isFatal;
 
   /// Formatted message ready for [ProbeLogBuffer.add].
   final String logMessage;
@@ -109,6 +111,23 @@ class StreamErrorClassifier {
     _streamStart = null;
   }
 
+  static bool isFatalStreamError(String message) {
+    final String lower = message.toLowerCase();
+    return const [
+      'disconnect',
+      'no device',
+      'device not found',
+      'pipe',
+      'io error',
+      'usb transfer',
+      'fatal',
+      'stream stopped',
+      'enodev',
+      'eio',
+      'epipe',
+    ].any(lower.contains);
+  }
+
   static bool isShortFrameError(String message) =>
       message.startsWith('Frame too small');
 
@@ -137,6 +156,7 @@ class StreamErrorClassifier {
     }
     return StreamErrorClassification(
       isWarmupTransient: false,
+      isFatal: isFatalStreamError(message),
       logMessage: 'Stream error: $message',
     );
   }
