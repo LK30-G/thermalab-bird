@@ -13,6 +13,7 @@ SceneData? buildScene(
   int? highlightedPointId,
   bool editing = false,
   bool pureView = false,
+  bool suppressScale = false,
 }) {
   final ui.Image? image = c.image;
   final FrameStats? s = c.stats;
@@ -65,6 +66,7 @@ SceneData? buildScene(
     uiTurns: c.effectiveUiTurns,
     zoomFactor: c.zoomFactor,
     pureView: pureView,
+    suppressScale: suppressScale,
     nightUi: c.nightUi,
     crosshairTemp: layout.showCrosshair && layout.showCrosshairTemp
         ? c.temperatureAt(

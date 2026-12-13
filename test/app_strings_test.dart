@@ -43,7 +43,7 @@ void main() {
   });
 
   test(
-    'all eleven shortcut names, short labels and settings copy translate',
+    'all twelve shortcut names, short labels and settings copy translate',
     () {
       const names = [
         ('Palette', '调色板'),
@@ -57,8 +57,10 @@ void main() {
         ('Night vision UI', '夜观暗红界面'),
         ('Highlight', '高亮带'),
         ('Shutter', '快门校准'),
+        ('Dual camera', '双摄寻鸟'),
       ];
       const short = {
+        QuickAction.dualCamera: ('Dual', '双摄'),
         QuickAction.orientation: ('Orientation', '方向'),
         QuickAction.focusAssist: ('Focus', '对焦'),
         QuickAction.nightUi: ('Night UI', '夜观'),
@@ -73,7 +75,39 @@ void main() {
         expect(chinese.quickActionShortName(action), shortZh);
       }
       for (final (en, zh) in [
+        ('Visible alignment ring', '可见光定位圆'),
+        (
+          'Visible preview only. Drag in the viewer editor to calibrate. Never saved to photos or video.',
+          '仅显示在可见光画面，可在主界面编辑中拖动校准，不写入照片或录像。',
+        ),
+        ('Alignment ring position', '定位圆位置'),
+        ('Centered · Open dual camera and tap Edit to calibrate', '居中 · 开启双摄后点右上角编辑可校准'),
+        ('Calibrated · Open dual camera and tap Edit to adjust', '已手动校准 · 开启双摄后点右上角编辑可重调'),
+        ('Reset', '复位'),
+        ('Alignment ring', '定位圆'),
+        ('Calibrate ring', '校准位置'),
+        ('Centre ring', '复位居中'),
+        ('Drag the ring to align with the thermal crosshair. Turn calibration off or tap Done to lock.', '在可见光主画面拖动圆圈对齐热像准星，关闭或点完成锁定。'),
+        ('Dismiss error', '清除提示'),
+        ('Reset exposure', '曝光归零'),
+        ('Digital', '数字'),
+        ('System', '系统'),
+        ('Starting…', '启动中…'),
+        ('Close dual camera', '关闭双摄'),
+        ('Swap views', '交换画面'),
+        ('Dismiss', '关闭提示'),
+        ('Rear camera released. Tap Dual to retry.', '已释放后摄，点双摄重试'),
+        ('No rear camera available', '无可用后摄'),
+        ('Preview unavailable', '无预览'),
+        ('First frame timeout', '首帧超时'),
+        ('First', '首帧'),
+        ('Swap', '交换'),
+        ('Thermal recording only', '仅录热像'),
         ('Toolbar shortcut button', '拍照键旁快捷按钮'),
+        (
+          'Drag the clock or crosshair to move it. Colour bar sits in the margin in landscape.',
+          '拖动时钟或准星可调整位置。横屏下温标条位于黑边栏，拍照与录像仍保留在画面内。',
+        ),
         (
           'Shown in the margin bar next to the shutter; scrolls when full.',
           '显示在拍照区旁的黑边栏中，超出时可滑动。',
@@ -86,6 +120,60 @@ void main() {
       expect(chinese.text('Hi {0}%', [15]), '高亮 15%');
     },
   );
+
+  test('P8 settings labels, summaries and guidance are bilingual', () {
+    const translations = {
+      'Viewing & controls': '取景与操控',
+      'Image & temperature': '画面与测温',
+      'Hardware & sharing': '硬件与记录',
+      'General': '通用',
+      'Device & calibration': '设备与校准',
+      'Recording & sharing': '记录与分享',
+      'Camera status': '热像仪状态',
+      'Shutter & lens shading': '快门与镜头阴影',
+      'No camera connected': '未连接热像仪',
+      'Plug in the camera or open Device & calibration for diagnostics':
+          '插入热像仪，或点此查看校准与诊断',
+      'Plug in the camera to calibrate or run diagnostics': '请插入热像仪后进行校准或诊断',
+      '{0} selected': '已选 {0} 项',
+      'Reset defaults': '恢复默认',
+      'Temperature range': '温度范围',
+      'Paused while fixed temperature scale is active': '固定温标开启时暂不生效',
+      'Appearance & enhancement': '画面外观与画质增强',
+      'Adjust palette, highlight band, super-resolution, sharpening, DDE, anti-sky, label outline and layout via the top-right edit button on the main screen.':
+          '滤镜、高亮带、超分/锐化/DDE、冷天空压制、标签描边与画面布局，请在主界面右上角编辑按钮中实时调整。',
+      'Available after connecting the camera': '连接热像仪后可用',
+      'Measure lens shading first to enable': '尚未测量，请先完成一次镜头阴影测量',
+      'Wait for the current camera operation to finish': '请等待当前热像仪操作完成',
+      'Auto shutter {0} · Shading {1}': '自动快门{0} · 镜头阴影{1}',
+      'CSV {0} · Live {1}': 'CSV {0} · 直播{1}',
+      'calibrated': '已校准',
+      'not set': '未测量',
+      'recording': '记录中',
+      'paused': '已暂停',
+      'on ({0})': '开启（{0} 人）',
+      'Focus bar with peak reset in the margin': '在黑边栏显示合焦条与峰值重置',
+      'Advanced diagnostics': '高级诊断',
+      'Temperature log (CSV)': '测温日志（CSV）',
+      'Local browser live stream': '浏览器局域网直播',
+    };
+    for (final entry in translations.entries) {
+      expect(english.text(entry.key), entry.key);
+      expect(chinese.text(entry.key), entry.value);
+    }
+    expect(english.text('{0} selected', [4]), '4 selected');
+    expect(
+      chinese.text('Auto shutter {0} · Shading {1}', ['开启', '未测量']),
+      '自动快门开启 · 镜头阴影未测量',
+    );
+    expect(
+      chinese.text('CSV {0} · Live {1}', [
+        '记录中',
+        chinese.text('on ({0})', [2]),
+      ]),
+      'CSV 记录中 · 直播开启（2 人）',
+    );
+  });
 
   test('all nine connection phases translate and retain the device name', () {
     const Map<String, String> statuses = {

@@ -20,6 +20,9 @@ class EditPanel extends StatefulWidget {
     super.key,
     required this.controller,
     required this.onDone,
+    this.dualRunning = false,
+    this.calibrating = false,
+    this.onCalibrate,
     required this.maxHeight,
     this.maxWidth,
     this.dock = EditPanelDock.top,
@@ -31,6 +34,9 @@ class EditPanel extends StatefulWidget {
 
   final ProbeController controller;
   final VoidCallback onDone;
+  final bool dualRunning;
+  final bool calibrating;
+  final VoidCallback? onCalibrate;
 
   @override
   State<EditPanel> createState() => _EditPanelState();
@@ -131,7 +137,9 @@ class _EditPanelState extends State<EditPanel> {
                         Align(alignment: Alignment.centerLeft, child: resetBtn),
                       Text(
                         AppStrings.of(context).text(
-                          'Drag the clock, colour bar or crosshair to move it.',
+                          side
+                              ? 'Drag the clock or crosshair to move it. Colour bar sits in the margin in landscape.'
+                              : 'Drag the clock, colour bar or crosshair to move it.',
                         ),
                         style: TextStyle(
                           fontSize: 12,
@@ -145,6 +153,32 @@ class _EditPanelState extends State<EditPanel> {
                       _Section(
                         title: AppStrings.of(context).text('Show'),
                         children: <Widget>[
+                          if (widget.dualRunning) ...[
+                            _Toggle(
+                              icon: Icons.circle_outlined,
+                              label: AppStrings.of(context).text('Alignment ring'),
+                              on: c.dualCenterGuide,
+                              onTap: () => c.setDualCenterGuide(!c.dualCenterGuide),
+                            ),
+                            if (c.dualCenterGuide) ...[
+                              _Toggle(
+                                icon: Icons.open_with,
+                                label: AppStrings.of(context).text('Calibrate ring'),
+                                on: widget.calibrating,
+                                onTap: widget.onCalibrate,
+                              ),
+                              _Toggle(
+                                icon: Icons.center_focus_strong,
+                                label: AppStrings.of(context).text('Centre ring'),
+                                on: false,
+                                onTap: c.dualGuideIsCentered ? null : c.resetDualGuidePos,
+                              ),
+                              if (widget.calibrating)
+                                Text(AppStrings.of(context).text(
+                                  'Drag the ring to align with the thermal crosshair. Turn calibration off or tap Done to lock.',
+                                ), style: const TextStyle(fontSize: 11)),
+                            ],
+                          ],
                           _Toggle(
                             icon: Icons.schedule,
                             label: AppStrings.of(context).text('Clock'),
@@ -618,9 +652,18 @@ class _Toggle extends StatelessWidget {
 }
 
 class PaletteSwatch extends StatelessWidget {
-  const PaletteSwatch(this.palette, {super.key});
+  const PaletteSwatch(
+    this.palette, {
+    super.key,
+    this.width = 22,
+    this.height = 10,
+    this.borderColor,
+  });
 
   final Palette palette;
+  final double width;
+  final double height;
+  final Color? borderColor;
 
   @override
   Widget build(BuildContext context) {
@@ -630,10 +673,11 @@ class PaletteSwatch extends StatelessWidget {
     }
 
     return Container(
-      width: 22,
-      height: 10,
+      width: width,
+      height: height,
       decoration: BoxDecoration(
         borderRadius: const BorderRadius.all(Radius.circular(2)),
+        border: borderColor == null ? null : Border.all(color: borderColor!),
         gradient: LinearGradient(
           colors: <Color>[for (int i = 0; i < 256; i += 51) at(i), at(255)],
         ),

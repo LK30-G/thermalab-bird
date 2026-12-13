@@ -23,6 +23,8 @@ import 'package:t2s_thermal/app/app_strings.dart';
 import 'package:t2s_thermal/app/edit_panel.dart';
 import 'package:t2s_thermal/app/night_ui.dart';
 import 'package:t2s_thermal/app/quick_actions.dart';
+import 'package:t2s_thermal/app/rear_probe.dart';
+import 'package:t2s_thermal/app/scene_builder.dart';
 import 'package:t2s_thermal/app/viewer_page.dart';
 import 'package:t2s_thermal/capture/capture_service.dart';
 import 'package:t2s_thermal/capture/csv_logger.dart';
@@ -178,6 +180,9 @@ class _StreamingController extends ProbeController {
     focusRatio = 0;
     super.resetFocusPeak();
   }
+
+  @override
+  Future<bool> ensureCameraPermission() async => true;
 
   int shutterCalls = 0;
 
@@ -505,11 +510,12 @@ void main() {
         }
       }
 
+      await c.setFocusAssistEnabled(false);
       await publish(1);
       expect(c.image, isNotNull);
       expect(c.focusScore, 0);
       expect(c.focusPeak, 0);
-      c.setFocusAssistEnabled(true);
+      await c.setFocusAssistEnabled(true);
       final int before = rebuilds;
       await publish(2);
       expect(c.focusScore, greaterThan(0));
@@ -521,7 +527,7 @@ void main() {
       expect(c.focusPeak, greaterThan(0));
       c.resetFocusPeak();
       expect(c.focusPeak, 0);
-      c.setFocusAssistEnabled(false);
+      await c.setFocusAssistEnabled(false);
       final int disabledRebuilds = rebuilds;
       await publish(4);
       expect(c.focusScore, 0);
@@ -577,6 +583,7 @@ void main() {
       c.addListener(() {
         if (c.paletteLutImage != null && !ready.isCompleted) ready.complete();
       });
+      expect(c.focusAssistEnabled, isTrue);
       await c.loadPreferences();
       await ready.future;
       expect(c.palette, Palette.birdNight);
@@ -585,7 +592,7 @@ void main() {
       expect((c.fixedMin, c.fixedMax, c.fixedScale), (10, 42, true));
       expect(
         (c.zoomFactor, c.focusAssistEnabled, c.volumeKeysEnabled, c.nightUi),
-        (1, false, true, false),
+        (1, true, true, false),
       );
       final prefs = await SharedPreferences.getInstance();
       expect({for (final key in prefs.getKeys()) key: prefs.get(key)}, legacy);
@@ -593,6 +600,16 @@ void main() {
       await c.applySetting('nightUi', true);
       expect(prefs.getBool('volumeKeysEnabled'), isFalse);
       expect(prefs.getBool('nightUi'), isTrue);
+      await c.setFocusAssistEnabled(false);
+      expect(prefs.getBool('focusAssistEnabled'), isFalse);
+      final reopened = ProbeController(camera: _TestUvcCamera());
+      addTearDown(reopened.dispose);
+      await reopened.loadPreferences();
+      expect(reopened.focusAssistEnabled, isFalse);
+      expect(reopened.viewSettings()['focusAssistEnabled'], isFalse);
+      await reopened.applySetting('focusAssistEnabled', true);
+      expect(reopened.focusAssistEnabled, isTrue);
+      expect(prefs.getBool('focusAssistEnabled'), isTrue);
     },
   );
 
@@ -830,6 +847,66 @@ void main() {
     await tester.pumpWidget(const SizedBox.shrink());
   });
 
+  test(
+    'landscape export retains the scale pixels suppressed in preview',
+    () async {
+      const size = Size(320, 240);
+      final c = _StreamingController();
+      addTearDown(c.dispose);
+      await c.setLayout(
+        const SceneLayout(showClock: false, showCrosshair: false),
+        persist: false,
+      );
+
+      Future<ByteData> pixels(SceneData scene) async {
+        final image = await renderScene(scene, size);
+        try {
+          return (await image.toByteData())!;
+        } finally {
+          image.dispose();
+        }
+      }
+
+      for (final turns in [1, 3]) {
+        c.deviceUiTurns = turns;
+        final exported = buildScene(c)!;
+        final preview = buildScene(c, suppressScale: true)!;
+        final editing = buildScene(c, suppressScale: true, editing: true)!;
+        expect(exported.suppressScale, isFalse);
+        expect(preview.withImage(preview.image).suppressScale, isTrue);
+        final plate = scaleRect(size, exported);
+        expect(scaleRect(size, preview), plate);
+
+        final exportPixels = await pixels(exported);
+        final previewPixels = await pixels(preview);
+        final editPixels = await pixels(editing);
+        expect(
+          editPixels.buffer.asUint8List(),
+          previewPixels.buffer.asUint8List(),
+        );
+        final plateWithAntialiasing = plate.inflate(1);
+        var changedInPlate = 0;
+        var changedOutside = 0;
+        for (var y = 0; y < size.height; y++) {
+          for (var x = 0; x < size.width; x++) {
+            final offset = (y * size.width.toInt() + x) * 4;
+            if (exportPixels.getUint32(offset) ==
+                previewPixels.getUint32(offset)) {
+              continue;
+            }
+            if (plateWithAntialiasing.contains(Offset(x + .5, y + .5))) {
+              changedInPlate++;
+            } else {
+              changedOutside++;
+            }
+          }
+        }
+        expect(changedInPlate, greaterThan(0));
+        expect(changedOutside, 0);
+      }
+    },
+  );
+
   test('UI rotation leaves rendered thermal pixels fixed', () async {
     const size = Size(160, 120);
     final recorder = ui.PictureRecorder();
@@ -1026,7 +1103,12 @@ void main() {
     }
   });
 
-  for (final size in const [Size(320, 640), Size(320, 740), Size(412, 915)]) {
+  for (final size in const [
+    Size(320, 640),
+    Size(320, 740),
+    Size(412, 915),
+    Size(486, 1080),
+  ]) {
     for (final locale in const [Locale('en'), Locale('zh')]) {
       testWidgets(
         'margin layout fits ${size.width}×${size.height} ${locale.languageCode}',
@@ -1048,6 +1130,7 @@ void main() {
             camera.dispose();
             c.dispose();
           });
+          if (size.height == 740) await csv.setEnabled(true);
           await c.setQuickActions(QuickAction.values);
           c.setZoomFactor(2);
           c.busy = true;
@@ -1078,11 +1161,20 @@ void main() {
                 w is LinearProgressIndicator &&
                 w.semanticsLabel == strings.text('Focus assist'),
           );
+          final margin = find.byKey(const ValueKey('margin-scale-bar'));
+          final focus = find.byKey(const ValueKey('focus-bar'));
+          final top = find.byKey(const ValueKey('top-bar'));
+          final painter = find.byWidgetPredicate(
+            (w) => w is CustomPaint && w.painter is ScenePainter,
+          );
+          SceneData data() =>
+              (tester.widget<CustomPaint>(painter).painter as ScenePainter)
+                  .data;
           final primary = find.byKey(const ValueKey('primary-toolbar-action'));
           final upright = tester.getRect(image);
           for (final turns in [0, 1, 2, 3]) {
             c.deviceUiTurns = turns;
-            c.setFocusAssistEnabled(false);
+            await c.setFocusAssistEnabled(false);
             await tester.pumpAndSettle();
             final scene = tester.getRect(image);
             expect(scene.size, upright.size);
@@ -1096,16 +1188,40 @@ void main() {
               ),
             );
             expect(reset, findsNothing);
+            expect(tester.getSize(top).height, 80);
+            expect(data().suppressScale, turns.isOdd);
+            expect(margin, turns.isOdd ? findsOneWidget : findsNothing);
+            expect(buildScene(c)!.suppressScale, isFalse);
 
-            c.setFocusAssistEnabled(true);
+            await c.setLayout(c.layout.copyWith(showScale: false));
+            await tester.pumpAndSettle();
+            expect(margin, findsNothing);
+            expect(tester.getRect(image), scene);
+            await c.setLayout(c.layout.copyWith(showScale: true));
+            await c.setFocusAssistEnabled(true);
+            await tester.pumpAndSettle();
             c.focusRatio = .85;
             c.focusPeak = 2;
-            await tester.pumpAndSettle();
+            c.frameTick.value++;
+            await tester.pump();
+            final percent = tester.widget<Text>(find.text('85%'));
+            final progressBar = tester.widget<LinearProgressIndicator>(
+              progress,
+            );
+            expect(
+              percent.style?.color,
+              c.nightUi ? instrumentNightInk : Colors.white,
+            );
+            expect(progressBar.value, .85);
+            expect(
+              progressBar.color,
+              c.nightUi ? const Color(0xFFEF5350) : Colors.lightGreenAccent,
+            );
             expect(tester.getRect(image), scene);
             final topItems = [
               edit,
-              reset,
-              progress,
+              focus,
+              if (turns.isOdd) margin,
               find.text('2x').first,
               find.text(strings.text('LIVE')),
               find.text(strings.text('Shutter…')),
@@ -1114,14 +1230,18 @@ void main() {
             for (var i = 0; i < rects.length; i++) {
               final rect = rects[i];
               expect(rect.overlaps(scene), isFalse);
-              expect(
-                Offset.zero & size,
-                (Offset.zero & size).expandToInclude(rect),
-              );
+              final barRect = tester.getRect(top);
+              expect(barRect.expandToInclude(rect), barRect);
               for (final other in rects.skip(i + 1)) {
                 expect(rect.overlaps(other), isFalse);
               }
             }
+            c.setZoomFactor(1);
+            await tester.pumpAndSettle();
+            expect(find.text('2x'), findsNothing);
+            expect(tester.getRect(image), scene);
+            c.setZoomFactor(2);
+            await tester.pumpAndSettle();
             final quickRect = tester.getRect(quick);
             expect(quickRect.height, 60);
             expect(quickRect.overlaps(scene), isFalse);
@@ -1132,37 +1252,129 @@ void main() {
             } else {
               expect(quickRect.top, greaterThanOrEqualTo(scene.bottom));
             }
+            expect(
+              tester.getRect(find.text('2x').first).left,
+              greaterThanOrEqualTo(6),
+            );
+            expect(
+              tester.getRect(find.text('2x').first).right,
+              lessThanOrEqualTo(size.width - 6),
+            );
+            final first = find.byKey(ValueKey(c.quickActions.first));
+            final next = find.byKey(ValueKey(c.quickActions[1]));
+            expect(first.hitTestable(), findsOneWidget);
+            expect(
+              tester.getCenter(first).dx > tester.getCenter(next).dx,
+              turns == 2,
+            );
+            if (turns == 2) {
+              expect(
+                tester.getCenter(primary).dx,
+                greaterThan(
+                  tester.getCenter(find.text(strings.text('Settings'))).dx,
+                ),
+              );
+            }
+            expect(tester.widget<RotatedBox>(focus).quarterTurns, turns);
+            final track = tester.renderObject<RenderBox>(progress);
+            final start = track.localToGlobal(Offset(0, track.size.height / 2));
+            final end = track.localToGlobal(
+              Offset(track.size.width, track.size.height / 2),
+            );
+            final marker = find.byKey(const ValueKey('focus-peak-tick'));
+            expect(
+              (tester.getCenter(marker) - Offset.lerp(start, end, .85)!)
+                  .distance,
+              lessThan(.001),
+            );
+            expect(
+              Directionality.of(tester.element(progress)),
+              TextDirection.ltr,
+            );
             if (turns.isOdd) {
-              final bounds = tester.getRect(progress);
               final resetX = tester.getCenter(reset).dx;
               expect(
-                turns == 1 ? resetX < bounds.left : resetX > bounds.right,
+                turns == 1 ? resetX < start.dx : resetX > start.dx,
                 isTrue,
               );
               expect(
-                Directionality.of(tester.element(progress)),
-                turns == 1 ? TextDirection.ltr : TextDirection.rtl,
+                turns == 1 ? end.dx > start.dx : end.dx < start.dx,
+                isTrue,
               );
-              final tick = find
-                  .ancestor(of: progress, matching: find.byType(Stack))
-                  .first;
-              final marker = find.descendant(
-                of: tick,
-                matching: find.byType(PositionedDirectional),
+              expect(
+                turns == 1
+                    ? tester.getCenter(margin).dx > tester.getCenter(focus).dx
+                    : tester.getCenter(margin).dx < tester.getCenter(focus).dx,
+                isTrue,
               );
-              final fraction =
-                  (tester.getCenter(marker).dx - bounds.left) / bounds.width;
-              expect(fraction, closeTo(turns == 1 ? .85 : .15, .001));
-              await tester.tap(reset);
-              await tester.pump(const Duration(milliseconds: 60));
-              await tester.tap(reset);
-              await tester.pumpAndSettle();
-              expect(c.focusPeak, 0);
-              expect(c.focusRatio, 0);
-              expect(capture.pureView, isFalse);
+              expect(tester.widget<RotatedBox>(margin).quarterTurns, turns);
+              final scalePaint = find.descendant(
+                of: margin,
+                matching: find.byType(CustomPaint),
+              );
+              expect(
+                (tester.widget<CustomPaint>(scalePaint).painter
+                        as MarginColourScalePainter)
+                    .nightUi,
+                c.nightUi,
+              );
+              c.scaleHigh = 43;
+              c.frameTick.value++;
+              await tester.pump();
+              expect(
+                (tester.widget<CustomPaint>(scalePaint).painter
+                        as MarginColourScalePainter)
+                    .high,
+                43,
+              );
+            } else {
+              expect(
+                turns == 0 ? end.dx > start.dx : end.dx < start.dx,
+                isTrue,
+              );
             }
+            await tester.tap(reset);
+            await tester.pump(const Duration(milliseconds: 60));
+            await tester.tap(reset);
+            await tester.pumpAndSettle();
+            expect(c.focusPeak, 0);
+            expect(c.focusRatio, 0);
+            expect(capture.pureView, isFalse);
             expect(tester.takeException(), isNull);
           }
+
+          c.deviceUiTurns = 0;
+          c.setStreamState(connected: true);
+          await tester.pumpAndSettle();
+          final boundsBeforeEditing = tester.getRect(image);
+          await tester.tap(edit);
+          await tester.pumpAndSettle();
+          expect(tester.getRect(image), boundsBeforeEditing);
+          expect(
+            find.text(
+              strings.text(
+                'Drag the clock, colour bar or crosshair to move it.',
+              ),
+            ),
+            findsOneWidget,
+          );
+          c.deviceUiTurns = 3;
+          c.setStreamState(connected: true);
+          await tester.pumpAndSettle();
+          expect(tester.getRect(image), boundsBeforeEditing);
+          expect(
+            find.text(
+              strings.text(
+                'Drag the clock or crosshair to move it. Colour bar sits in the margin in landscape.',
+              ),
+            ),
+            findsOneWidget,
+          );
+          expect(margin.hitTestable(), findsNothing);
+          await tester.tap(find.text(strings.text('Done')));
+          await tester.pumpAndSettle();
+          expect(tester.getRect(image), boundsBeforeEditing);
+          expect(margin, findsOneWidget);
 
           final last = find.byKey(const ValueKey(QuickAction.shutter));
           expect(last.hitTestable(), findsNothing);
@@ -1194,7 +1406,10 @@ void main() {
           await tester.tap(image);
           await tester.pumpAndSettle();
           expect(capture.pureView, isTrue);
+          expect(data().pureView, isTrue);
           for (final control in [
+            top,
+            margin,
             edit,
             reset,
             progress,
@@ -1210,6 +1425,227 @@ void main() {
       );
     }
   }
+
+  testWidgets(
+    'dual camera shortcuts share state and closing survives removing both',
+    (tester) async {
+      final messenger = tester.binding.defaultBinaryMessenger;
+      messenger.setMockMethodCallHandler(
+        SystemChannels.platform,
+        (_) async => null,
+      );
+      addTearDown(
+        () => messenger.setMockMethodCallHandler(SystemChannels.platform, null),
+      );
+      SharedPreferences.setMockInitialValues({'shadingHintShown': true});
+      final c = _StreamingController();
+      final csv = CsvLogger(c);
+      final camera = _InactiveVisibleCamera();
+      final capture = CaptureService(c, csv, camera);
+      final overlay = OverlayEngine(c, camera);
+      addTearDown(() {
+        overlay.dispose();
+        capture.dispose();
+        csv.dispose();
+        camera.dispose();
+        c.dispose();
+      });
+      await tester.pumpWidget(
+        MaterialApp(
+          home: ViewerPage(controller: c, capture: capture, overlay: overlay),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      final primary = find.byKey(const ValueKey('primary-toolbar-action'));
+
+      const rear = MethodChannel('bird/rear');
+      final calls = <String>[];
+      messenger.setMockMethodCallHandler(rear, (call) async {
+        calls.add(call.method);
+        return switch (call.method) {
+          'list' => [{'id': '0', 'logical': true}],
+          'start' => {
+            'texture': 8, 'width': 1280, 'height': 720,
+            'turns': 1, 'max': 8, 'mode': '系统',
+          },
+          'stats' => {'frames': 30, 'consumed': 28},
+          _ => null,
+        };
+      });
+      addTearDown(() => messenger.setMockMethodCallHandler(rear, null));
+      expect(c.primaryToolbarAction, QuickAction.palette);
+      expect(c.quickActions, QuickAction.defaults);
+      expect(find.text('P9'), findsNothing);
+      final quick = find.byKey(const ValueKey(QuickAction.dualCamera));
+      final close = find.byKey(const ValueKey('dual-camera-close'));
+      final info = find.byKey(const ValueKey('dual-camera-info'));
+      expect(info, findsNothing);
+      Color? color(Finder key) => tester.widget<Material>(
+        find.descendant(of: key, matching: find.byType(Material)).first,
+      ).color;
+
+      Future<void> configure(String name) async {
+        await tester.tap(find.text('Settings'));
+        await tester.pumpAndSettle();
+        final title = find.text('Toolbar shortcut button');
+        await tester.ensureVisible(title);
+        await tester.pumpAndSettle();
+        await tester.tap(title);
+        await tester.pumpAndSettle();
+        final option = find.descendant(
+          of: find.byType(BottomSheet),
+          matching: find.text(name),
+        );
+        await tester.scrollUntilVisible(
+          option,
+          160,
+          scrollable: find.descendant(
+            of: find.byType(BottomSheet),
+            matching: find.byType(Scrollable),
+          ),
+        );
+        await tester.pumpAndSettle();
+        await tester.tap(option);
+        await tester.pumpAndSettle();
+        final row = find.text('Viewer shortcuts');
+        await tester.ensureVisible(row);
+        await tester.pumpAndSettle();
+        await tester.tap(row);
+        await tester.pumpAndSettle();
+        final check = find.widgetWithText(CheckboxListTile, 'Dual camera');
+        await tester.ensureVisible(check);
+        await tester.pumpAndSettle();
+        await tester.tap(check);
+        await tester.pumpAndSettle();
+        await tester.pageBack();
+        await tester.pumpAndSettle();
+        await tester.pageBack();
+        await tester.pumpAndSettle();
+      }
+
+      final guide=find.byKey(const ValueKey('dual-center-guide'));
+      final pill=find.byKey(const ValueKey('dual-zoom-pill'));
+      expect(c.dualCenterGuide,isTrue);
+      expect(guide,findsNothing);
+      final original=buildScene(c)!;
+      await configure('Dual camera');
+      expect(find.text('Dual camera'), findsOneWidget);
+      expect(find.text('Dual'), findsOneWidget);
+      const active = Color(0xFFD4A84B);
+      await tester.tap(primary);
+      await tester.pumpAndSettle();
+      expect(color(primary), active);
+      expect(color(quick), active);
+      expect(close, findsNothing);
+      expect(info, findsOneWidget);
+      await tester.tap(primary);
+      await tester.pumpAndSettle();
+      expect(color(primary), isNot(active));
+      expect(color(quick), isNot(active));
+      expect(calls.last, 'stop');
+      await tester.tap(quick);
+      await tester.pumpAndSettle();
+      expect(color(primary), active);
+      expect(guide,findsOneWidget);
+      final exported=buildScene(c)!;
+      expect(exported.image,same(original.image));
+      expect(exported.layout,same(original.layout));
+      expect(exported.crop,original.crop);
+      expect(exported.overlay,isNull);
+      expect(exported.markers.length,original.markers.length);
+      await c.setDualCenterGuide(false);
+      await tester.pump();
+      expect(guide,findsNothing);
+      await c.setDualCenterGuide(true);
+      await tester.pump(const Duration(seconds: 1));
+      await tester.pump();
+      expect(find.byKey(const ValueKey('dual-camera-pip')), findsOneWidget);
+      expect(pill,findsOneWidget);
+      expect(guide,findsOneWidget);
+      await tester.tap(find.byType(Texture));
+      await tester.pump(const Duration(milliseconds: 60));
+      await tester.tap(find.byType(Texture));
+      await tester.pumpAndSettle();
+      expect(capture.pureView, isTrue);
+      expect(primary, findsNothing);
+      expect(guide,findsOneWidget);
+      expect(pill,findsNothing);
+      expect(calls, isNot(contains('focus')));
+      expect(info, findsNothing);
+      expect(close, findsNothing);
+      await tester.tap(find.byType(Texture));
+      await tester.pump(const Duration(milliseconds: 60));
+      await tester.tap(find.byType(Texture));
+      await tester.pumpAndSettle();
+      expect(capture.pureView, isFalse);
+      expect(info, findsOneWidget);
+      tester.view.devicePixelRatio = 1;
+      tester.view.physicalSize = const Size(320, 640);
+      addTearDown(() {
+        tester.view.resetPhysicalSize();
+        tester.view.resetDevicePixelRatio();
+      });
+      for (final t in [1, 2, 3, 0]) {
+        c.deviceUiTurns = t;
+        c.setStreamState(connected: true);
+        await tester.pumpAndSettle();
+        expect(tester.takeException(), isNull);
+        expect(find.descendant(of: find.byKey(const ValueKey('top-bar')), matching: info), findsOneWidget);
+        expect(tester.getSize(info), const Size.square(36));
+        expect(tester.getRect(info).overlaps(tester.getRect(find.byType(RearProbeView))), isFalse);
+      }
+      tester.view.physicalSize = const Size(412, 915);
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const ValueKey('dual-camera-pip')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byTooltip('Arrange display'));
+      await tester.pumpAndSettle();
+      Future<void> panelTap(String text) async {
+        await tester.ensureVisible(find.text(text));
+        await tester.pumpAndSettle();
+        await tester.tap(find.text(text));
+        await tester.pumpAndSettle();
+      }
+      await panelTap('Calibrate ring');
+      expect(pill, findsOneWidget);
+      expect(tester.getSize(find.byType(Texture)).width, greaterThan(150));
+      final finger = await tester.startGesture(tester.getCenter(find.byType(Texture)));
+      await finger.moveBy(const Offset(40, 0));
+      await tester.pump();
+      await finger.moveBy(const Offset(25, 10));
+      await tester.pumpAndSettle();
+      expect(c.dualGuideIsCentered, isFalse);
+      expect(find.byWidgetPredicate((w) => w is AnimatedOpacity && w.opacity == .12), findsOneWidget);
+      await finger.up();
+      await tester.pumpAndSettle();
+      final prefs = await SharedPreferences.getInstance();
+      expect(prefs.getDouble('dualGuideX'), c.dualGuidePos.dx);
+      expect(prefs.getDouble('dualGuideY'), c.dualGuidePos.dy);
+      expect(buildScene(c)!.crop, original.crop);
+      expect(buildScene(c)!.overlay, isNull);
+      await panelTap('Centre ring');
+      expect(c.dualGuideIsCentered, isTrue);
+      await panelTap('Done');
+      expect(tester.widget<RearProbeView>(find.byType(RearProbeView)).calibratingGuide, isFalse);
+      tester.view.physicalSize = const Size(800, 600);
+      await tester.pumpAndSettle();
+      await c.setQuickActions(QuickAction.defaults);
+      await tester.pumpAndSettle();
+      await configure('Palette');
+      expect(c.primaryToolbarAction, QuickAction.palette);
+      expect(quick, findsOneWidget);
+      expect(calls.where((s) => s == 'stop'), hasLength(1));
+      expect(info, findsOneWidget);
+      await configure('Palette');
+      expect(c.quickActions, QuickAction.defaults);
+      expect(quick, findsNothing);
+      expect(calls.where((s) => s == 'stop'), hasLength(2));
+      expect(info, findsNothing);
+      expect(close, findsNothing);
+      expect(find.byType(Texture), findsNothing);
+    },
+  );
 
   testWidgets(
     'toolbar choice follows settings and emergency shutter respects readiness',
@@ -1252,9 +1688,19 @@ void main() {
           .first;
       final nextPalette = Palette
           .all[(Palette.all.indexOf(c.palette) + 1) % Palette.all.length];
+      final largeSwatch = find.descendant(
+        of: primary,
+        matching: find.byType(PaletteSwatch),
+      );
+      final compactSwatch = find.descendant(
+        of: find.byKey(const ValueKey(QuickAction.palette)),
+        matching: find.byType(PaletteSwatch),
+      );
+      expect(tester.getSize(largeSwatch), const Size(34, 14));
+      expect(tester.getSize(compactSwatch), const Size(22, 10));
       expect(
-        find.descendant(of: primary, matching: find.byType(PaletteSwatch)),
-        findsOneWidget,
+        tester.widget<PaletteSwatch>(largeSwatch).borderColor,
+        Colors.white54,
       );
       await tester.tap(primary);
       await tester.pumpAndSettle();
@@ -1267,20 +1713,25 @@ void main() {
       Future<void> choose(String name) async {
         await tester.tap(find.text('Settings'));
         await tester.pumpAndSettle();
-        expect(find.text('DISPLAY'), findsOneWidget);
         final title = find.text('Toolbar shortcut button');
-        expect(title, findsOneWidget);
         await tester.ensureVisible(title);
-        final dropdown = find.descendant(
-          of: find.widgetWithText(ListTile, 'Toolbar shortcut button'),
-          matching: find.byWidgetPredicate(
-            (w) => w is DropdownButton<QuickAction>,
+        await tester.pumpAndSettle();
+        await tester.tap(title);
+        await tester.pumpAndSettle();
+        final option = find.descendant(
+          of: find.byType(BottomSheet),
+          matching: find.text(name),
+        );
+        await tester.scrollUntilVisible(
+          option,
+          160,
+          scrollable: find.descendant(
+            of: find.byType(BottomSheet),
+            matching: find.byType(Scrollable),
           ),
         );
-        expect(dropdown, findsOneWidget);
-        await tester.tap(dropdown);
         await tester.pumpAndSettle();
-        await tester.tap(find.text(name).last);
+        await tester.tap(option);
         await tester.pumpAndSettle();
         await tester.pageBack();
         await tester.pumpAndSettle();
@@ -1609,7 +2060,7 @@ void main() {
         final expand = find.byTooltip(zh ? '展开编辑' : 'Expand editing');
         await tester.tap(collapse);
         await tester.pumpAndSettle();
-        for (final turns in [1, 2, 3]) {
+        for (final turns in [0, 1, 2, 3]) {
           controller.deviceUiTurns = turns;
           controller.setStreamState(connected: true);
           for (final dragClock in [false, true]) {
@@ -1634,10 +2085,22 @@ void main() {
                 : 6 * sceneRect.size.shortestSide / 360;
             final freeW = sceneRect.width - plate.width - 2 * margin;
             final freeH = sceneRect.height - plate.height - 2 * margin;
+            if (!dragClock && turns.isOdd) {
+              expect(data().suppressScale, isTrue);
+              await tester.dragFrom(
+                sceneRect.topLeft + plate.center,
+                const Offset(-38, -42),
+              );
+              await tester.pumpAndSettle();
+              expect(position(), start);
+              continue;
+            }
             final direction = turns == 1 ? 1.0 : -1.0;
-            final delta = turns == 2
-                ? Offset(.2 * freeW, .15 * freeH)
-                : Offset(.15 * freeW, -.2 * freeH) * direction;
+            final delta = switch (turns) {
+              0 => Offset(-.2 * freeW, -.15 * freeH),
+              2 => Offset(.2 * freeW, .15 * freeH),
+              _ => Offset(.15 * freeW, -.2 * freeH) * direction,
+            };
             await tester.dragFrom(sceneRect.topLeft + plate.center, delta);
             await tester.pumpAndSettle();
             expect(
@@ -1655,11 +2118,11 @@ void main() {
               sceneRect.topLeft + bounds(sceneRect.size, data()).center,
             );
             // Move to (.52, .52) in the UI frame, inside the centre snap zone.
-            await drag.moveBy(
-              turns == 2
-                  ? Offset(.08 * freeW, .13 * freeH)
-                  : Offset(.13 * freeW, -.08 * freeH) * direction,
-            );
+            await drag.moveBy(switch (turns) {
+              0 => Offset(-.08 * freeW, -.13 * freeH),
+              2 => Offset(.08 * freeW, .13 * freeH),
+              _ => Offset(.13 * freeW, -.08 * freeH) * direction,
+            });
             await tester.pumpAndSettle();
             expect(position(), const Offset(.5, .5));
 

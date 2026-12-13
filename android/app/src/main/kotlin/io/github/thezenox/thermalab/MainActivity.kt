@@ -16,6 +16,7 @@ import java.io.File
 import java.io.IOException
 
 class MainActivity : FlutterActivity() {
+    private var probe: RearProbe? = null
     private var resumed = false
     private lateinit var keyChannel: MethodChannel
     private var volumeKeysEnabled = false
@@ -54,6 +55,7 @@ class MainActivity : FlutterActivity() {
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
         val messenger = flutterEngine.dartExecutor.binaryMessenger
+        probe = RearProbe(this, flutterEngine) { resumed }
         keyChannel = MethodChannel(messenger, "t2s_thermal/keys")
         keyChannel.setMethodCallHandler { call, result ->
             if (call.method == "setVolumeKeysEnabled") {
@@ -187,6 +189,7 @@ class MainActivity : FlutterActivity() {
 
     override fun onPause() {
         resumed = false
+        probe?.stop()
         capturedVolumeKeys.clear()
         orientationListener?.disable()
         super.onPause()
@@ -195,6 +198,7 @@ class MainActivity : FlutterActivity() {
     override fun onDestroy() {
         orientationListener?.disable()
         orientationListener = null
+        probe?.dispose()
         encoder?.finish()
         encoder = null
         super.onDestroy()

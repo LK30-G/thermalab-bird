@@ -9,7 +9,8 @@ enum QuickAction {
   focusAssist,
   nightUi,
   highlight,
-  shutter;
+  shutter,
+  dualCamera;
 
   static const defaultPrimaryAction = QuickAction.palette;
 

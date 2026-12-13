@@ -317,7 +317,31 @@ class ProbeController extends ChangeNotifier {
   double _zoomFactor = 1;
   double get zoomFactor => _zoomFactor;
 
-  bool focusAssistEnabled = false;
+  bool focusAssistEnabled = true;
+  bool dualCenterGuide = true;
+  ui.Offset dualGuidePos = const ui.Offset(.5, .5);
+  bool get dualGuideIsCentered =>
+      (dualGuidePos.dx - .5).abs() < 1e-4 && (dualGuidePos.dy - .5).abs() < 1e-4;
+
+  static double _guideAxis(Object? value) =>
+      value is num && value.isFinite ? value.clamp(.05, .95).toDouble() : .5;
+
+  Future<void> setDualGuidePos(ui.Offset value, {bool persist = true}) async {
+    final pos = ui.Offset(_guideAxis(value.dx), _guideAxis(value.dy));
+    if (dualGuidePos != pos) {
+      dualGuidePos = pos;
+      notifyListeners();
+    }
+    if (!persist) return;
+    final prefs = await SharedPreferences.getInstance();
+    await Future.wait([
+      prefs.setDouble('dualGuideX', pos.dx),
+      prefs.setDouble('dualGuideY', pos.dy),
+    ]);
+  }
+
+  Future<void> resetDualGuidePos() => setDualGuidePos(const ui.Offset(.5, .5));
+
   final FocusAssistMeter _focusMeter = FocusAssistMeter();
   double get focusScore => _focusMeter.score;
   double get focusPeak => _focusMeter.peakScore;
@@ -337,11 +361,23 @@ class ProbeController extends ChangeNotifier {
   void cycleZoom() =>
       setZoomFactor(zoomFactor >= 3.8 ? 1 : (zoomFactor < 2 ? 2 : 4));
 
-  void setFocusAssistEnabled(bool enabled) {
+  Future<void> setDualCenterGuide(bool enabled) async {
+    if (dualCenterGuide == enabled) return;
+    dualCenterGuide = enabled;
+    notifyListeners();
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setBool('dualCenterGuide', enabled);
+  }
+
+  Future<void> setFocusAssistEnabled(bool enabled) async {
     if (focusAssistEnabled == enabled) return;
     focusAssistEnabled = enabled;
     _focusMeter.reset();
+    final saved = SharedPreferences.getInstance().then(
+      (prefs) => prefs.setBool('focusAssistEnabled', enabled),
+    );
     notifyListeners();
+    await saved;
   }
 
   void resetFocusPeak() {
@@ -453,6 +489,10 @@ class ProbeController extends ChangeNotifier {
   (int, int)? point;
   double fps = 0;
   int framesReceived = 0;
+  // Gaps in the native latest-frame queue, distinct from busy render skips.
+  int sequenceGaps = 0;
+  int skippedLiveRenders = 0;
+  Future<bool> ensureCameraPermission() => _camera.ensureCameraPermission();
   int undecodableFrames = 0;
   String lastFrameInfo = '';
 
@@ -566,6 +606,12 @@ class ProbeController extends ChangeNotifier {
   Future<void> loadPreferences() async {
     final SharedPreferences prefs = await SharedPreferences.getInstance();
     orientationMode = ScreenOrientationMode.parse(prefs.get('orientationMode'));
+    dualGuidePos = ui.Offset(
+      _guideAxis(prefs.get('dualGuideX')),
+      _guideAxis(prefs.get('dualGuideY')),
+    );
+    dualCenterGuide = prefs.getBool('dualCenterGuide') ?? true;
+    focusAssistEnabled = prefs.getBool('focusAssistEnabled') ?? true;
     appLanguage = AppLanguage.parse(prefs.get('appLanguage'));
     primaryToolbarAction = QuickAction.parsePrimary(prefs.get('primaryToolbarAction'));
     final Object? savedQuickActions = prefs.get('quickActions');
@@ -638,6 +684,10 @@ class ProbeController extends ChangeNotifier {
     'highlightSpan': highlightSpan,
     'quarterTurns': quarterTurns,
     'minSpan': minSpan,
+    'dualCenterGuide': dualCenterGuide,
+    'dualGuideX': dualGuidePos.dx,
+    'dualGuideY': dualGuidePos.dy,
+    'focusAssistEnabled': focusAssistEnabled,
     'fixedScale': fixedScale,
     'fixedMin': fixedMin,
     'fixedMax': fixedMax,
@@ -680,6 +730,12 @@ class ProbeController extends ChangeNotifier {
         if (value is! bool) return;
         volumeKeysEnabled = value;
         await prefs.setBool(key, value);
+      case 'dualCenterGuide':
+        if (value is bool) await setDualCenterGuide(value);
+        return;
+      case 'focusAssistEnabled':
+        if (value is bool) await setFocusAssistEnabled(value);
+        return;
       case 'nightUi':
         if (value is! bool) return;
         nightUi = value;
@@ -1122,6 +1178,8 @@ class ProbeController extends ChangeNotifier {
     _streamErrorClassifier.reset();
     correction = null;
     framesReceived = 0;
+    sequenceGaps = 0;
+    skippedLiveRenders = 0;
     undecodableFrames = 0;
     _lastSequence = -1;
     status = 'Not connected';
@@ -1633,6 +1691,9 @@ class ProbeController extends ChangeNotifier {
   void _poll() {
     final UvcRawFrame? raw = _camera.copyLatestRawFrame();
     if (raw == null || raw.sequence == _lastSequence) return;
+    if (_lastSequence >= 0 && raw.sequence > _lastSequence + 1) {
+      sequenceGaps += raw.sequence - _lastSequence - 1;
+    }
     _lastSequence = raw.sequence;
     framesReceived++;
     _fpsFrames++;
@@ -1856,7 +1917,7 @@ class ProbeController extends ChangeNotifier {
                 'refMean=${correction?.referenceMean.toStringAsFixed(0)} '
                 'eps=${meta.emissivity.toStringAsFixed(3)} ';
       debugPrint('[probe] stats fps=${fps.toStringAsFixed(1)} '
-          'rendered=${frameTick.value - _ticksAtLastStats} '
+          'rendered=${frameTick.value - _ticksAtLastStats} gaps=$sequenceGaps skipped=$skippedLiveRenders '
           'mean=${mean.toStringAsFixed(0)} std=${std.toStringAsFixed(1)} '
           'structure=${blockStdDev(counts, f.width, f.height).toStringAsFixed(1)} '
           'centre=${t.lookup(centerCount).toStringAsFixed(2)}C '
@@ -1871,6 +1932,7 @@ class ProbeController extends ChangeNotifier {
     final Uint16List shown = displaySource == DisplaySource.rawCounts
         ? f.counts
         : counts;
+    if (_rendering) skippedLiveRenders++;
     _render(
       shown,
       f.width,

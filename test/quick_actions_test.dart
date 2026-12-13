@@ -17,7 +17,11 @@ void main() {
   });
 
   test('primary action accepts every saved enum name and defaults safely', () {
-    expect(QuickAction.values, hasLength(11));
+    expect(QuickAction.values, hasLength(12));
+    expect(QuickAction.defaultPrimaryAction, QuickAction.palette);
+    expect(QuickAction.values.last, QuickAction.dualCamera);
+    expect(QuickAction.parsePrimary('dualCamera'), QuickAction.dualCamera);
+    expect(QuickAction.decode(['dualCamera']), [QuickAction.dualCamera]);
     for (final action in QuickAction.values) {
       expect(QuickAction.parsePrimary(action.name), action);
     }

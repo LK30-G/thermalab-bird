@@ -20,6 +20,7 @@ import '../render/thermal_enhance.dart';
 import '../render/scene_layout.dart';
 import '../render/scene_painter.dart';
 import 'edit_panel.dart';
+import 'rear_probe.dart';
 import 'night_ui.dart';
 import 'quick_actions.dart';
 import 'scene_builder.dart';
@@ -46,6 +47,50 @@ class ViewerPage extends StatefulWidget {
 class _ViewerPageState extends State<ViewerPage> with WidgetsBindingObserver {
   static const _keys = MethodChannel('t2s_thermal/keys');
 
+  late final RearProbeController _rearProbe;
+  bool _calibratingGuide = false;
+  bool _draggingDualGuide = false;
+  String? _lastRearError;
+
+  bool get _hasDualCameraShortcut =>
+      c.primaryToolbarAction == QuickAction.dualCamera ||
+      c.quickActions.contains(QuickAction.dualCamera);
+
+  void _lockGuide() {
+    if (!_calibratingGuide) return;
+    _calibratingGuide = _draggingDualGuide = false;
+    unawaited(c.setDualGuidePos(c.dualGuidePos));
+  }
+
+  void _guardRear() {
+    if (!_secondaryPage && _rearProbe.running && !_hasDualCameraShortcut) {
+      _rearProbe.stop();
+    }
+    if (!c.dualCenterGuide || !_rearProbe.rearMain) _lockGuide();
+  }
+
+  void _rearChanged() {
+    _guardRear();
+    final error = _rearProbe.error;
+    if (error == _lastRearError) return;
+    _lastRearError = error;
+    if (error != null) {
+      _toast(AppStrings.of(context).text(error == RearProbeController.releasedMessage
+          ? 'Rear camera released. Tap Dual to retry.' : error), '');
+    }
+  }
+
+  void _toggleCalibration() {
+    if (!_rearProbe.rearMain) _rearProbe.swap();
+    setState(() {
+      if (_calibratingGuide) {
+        _lockGuide();
+      } else {
+        _calibratingGuide = true;
+      }
+    });
+  }
+
   bool _pureView = false;
   bool _keysEnabled = false;
   bool _foreground = true;
@@ -58,6 +103,9 @@ class _ViewerPageState extends State<ViewerPage> with WidgetsBindingObserver {
   @override
   void initState() {
     super.initState();
+    _rearProbe = RearProbeController(controller: c);
+    c.addListener(_guardRear);
+    _rearProbe.addListener(_rearChanged);
     final binding = WidgetsBinding.instance;
     _foreground =
         binding.lifecycleState == null ||
@@ -103,6 +151,10 @@ class _ViewerPageState extends State<ViewerPage> with WidgetsBindingObserver {
     WidgetsBinding.instance.removeObserver(this);
     _setKeyCapture(false);
     _keys.setMethodCallHandler(null);
+    c.removeListener(_guardRear);
+    _rearProbe.removeListener(_rearChanged);
+    _lockGuide();
+    _rearProbe.dispose();
     capture.pureView = false;
     super.dispose();
   }
@@ -298,6 +350,7 @@ class _ViewerPageState extends State<ViewerPage> with WidgetsBindingObserver {
         capture,
         capture.csv,
         camera,
+        _rearProbe,
       ]),
       builder: (context, _) {
         _setKeyCapture(_canCaptureVolumeKeys);
@@ -306,7 +359,7 @@ class _ViewerPageState extends State<ViewerPage> with WidgetsBindingObserver {
         final bool upsideDown = uiTurns == 2;
         final bool sceneReady =
             c.streaming && c.image != null && !c.calibrationPending;
-        final bool draggingLayout = _dragElement != null && sceneReady;
+        final bool draggingLayout = (_dragElement != null && sceneReady) || _draggingDualGuide;
         if (!sceneReady) {
           _scenePointers.clear();
           _pointerStart = null;
@@ -349,10 +402,27 @@ class _ViewerPageState extends State<ViewerPage> with WidgetsBindingObserver {
                       if (!_pureView)
                         _topBar(
                           uiTurns,
-                          showFocus: sceneReady && _dragging == null,
+                          showInstruments: sceneReady && _dragging == null,
                         ),
-                      Expanded(child: viewport),
-                      if (!_pureView) _quickBar(sceneReady),
+                      Expanded(
+                        child: RearProbeView(
+                          probe: _rearProbe,
+                          showCenterGuide: c.dualCenterGuide,
+                          guidePos: c.dualGuidePos,
+                          calibratingGuide: _calibratingGuide,
+                          tapToFocusEnabled: !_editing,
+                          onGuidePosChanged: (pos) => c.setDualGuidePos(pos, persist: false),
+                          onGuidePosCommitted: (pos) => c.setDualGuidePos(pos),
+                          onGuideDraggingChanged: (dragging) =>
+                              setState(() => _draggingDualGuide = dragging),
+                          onTogglePureView: _editing ? null : _togglePureView,
+                          turns: uiTurns,
+                          controls: !_editing && !_pureView,
+                          thermal: viewport,
+                        ),
+                      ),
+                      if (!_pureView)
+                        _quickBar(sceneReady, upsideDown: upsideDown),
                       // Reserve the same space while editing.
                       if (!_pureView)
                         Visibility(
@@ -394,7 +464,11 @@ class _ViewerPageState extends State<ViewerPage> with WidgetsBindingObserver {
                                   ? math.max(0, bounds.maxWidth - 8)
                                   : bounds.maxHeight * .36,
                               controller: c,
+                              dualRunning: _rearProbe.running,
+                              calibrating: _calibratingGuide,
+                              onCalibrate: _rearProbe.firstMs == null ? null : _toggleCalibration,
                               onDone: () {
+                                _lockGuide();
                                 c.setLayout(c.layout);
                                 setState(() {
                                   _editing = false;
@@ -424,7 +498,7 @@ class _ViewerPageState extends State<ViewerPage> with WidgetsBindingObserver {
 
   Widget _editButton() => IconButton(
     tooltip: AppStrings.of(context).text('Arrange display'),
-    onPressed: c.image == null || c.calibrationPending
+    onPressed: (c.image == null || c.calibrationPending) && !_rearProbe.running
         ? null
         : () {
             setState(() => _editing = true);
@@ -433,37 +507,82 @@ class _ViewerPageState extends State<ViewerPage> with WidgetsBindingObserver {
     icon: _turnControl(const _EditLayoutIcon()),
   );
 
-  Widget _topBar(int turns, {required bool showFocus}) => Visibility(
+  Widget _topBar(int turns, {required bool showInstruments}) => Visibility(
     visible: !_editing,
     maintainSize: true,
     maintainAnimation: true,
     maintainState: true,
     child: SizedBox(
-      height: 56,
-      child: LayoutBuilder(
-        builder: (context, bounds) => Row(
-          textDirection: turns == 2 ? TextDirection.rtl : TextDirection.ltr,
-          children: [
-            ConstrainedBox(
-              constraints: BoxConstraints(maxWidth: bounds.maxWidth * .47),
-              child: FittedBox(fit: BoxFit.scaleDown, child: _badges(turns)),
-            ),
-            Expanded(
-              child: Center(
-                child: showFocus && c.focusAssistEnabled
-                    ? FittedBox(
-                        fit: BoxFit.scaleDown,
-                        child: ListenableBuilder(
-                          listenable: c.frameTick,
-                          builder: (context, _) => _focusBar(turns),
-                        ),
-                      )
-                    : null,
+      key: const ValueKey('top-bar'),
+      height: 80,
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 6),
+        child: LayoutBuilder(
+          builder: (context, bounds) => Row(
+            textDirection: turns == 2 ? TextDirection.rtl : TextDirection.ltr,
+            children: [
+              if (_rearProbe.running || _rearProbe.error != null)
+                SizedBox.square(
+                  dimension: 36,
+                  child: IconButton(
+                    key: const ValueKey('dual-camera-info'),
+                    tooltip: AppStrings.of(context).text('Diagnostics'),
+                    onPressed: () => showRearProbeDetailsDialog(context, _rearProbe, uiTurns: turns),
+                    icon: _turnControl(Icon(Icons.info_outline, size: 19,
+                      color: _rearProbe.error == null
+                          ? _night(Colors.white, const Color(0xFFEF9A9A))
+                          : _night(Colors.amber, const Color(0xFFD32F2F)))),
+                  ),
+                ),
+              ConstrainedBox(
+                constraints: BoxConstraints(maxWidth: bounds.maxWidth * .47),
+                child: FittedBox(fit: BoxFit.scaleDown, child: _badges(turns)),
               ),
-            ),
-            SizedBox.square(dimension: 48, child: _editButton()),
-          ],
+              Expanded(
+                child: Center(
+                  child: showInstruments
+                      ? FittedBox(
+                          fit: BoxFit.scaleDown,
+                          child: ListenableBuilder(
+                            listenable: c.frameTick,
+                            builder: (context, _) {
+                              final focus = c.focusAssistEnabled;
+                              final scale = turns.isOdd && c.layout.showScale;
+                              return Row(
+                                mainAxisSize: MainAxisSize.min,
+                                spacing: 6,
+                                children: [
+                                  if (turns == 3 && scale)
+                                    _marginScaleBar(turns),
+                                  if (focus) _focusBar(turns),
+                                  if (turns == 1 && scale)
+                                    _marginScaleBar(turns),
+                                ],
+                              );
+                            },
+                          ),
+                        )
+                      : null,
+                ),
+              ),
+              SizedBox.square(dimension: 48, child: _editButton()),
+            ],
+          ),
         ),
+      ),
+    ),
+  );
+
+  Widget _marginScaleBar(int turns) => RotatedBox(
+    key: const ValueKey('margin-scale-bar'),
+    quarterTurns: turns,
+    child: CustomPaint(
+      size: const Size(58, 156),
+      painter: MarginColourScalePainter(
+        palette: c.activePalette,
+        low: c.scaleLow,
+        high: c.scaleHigh,
+        nightUi: c.nightUi,
       ),
     ),
   );
@@ -503,7 +622,7 @@ class _ViewerPageState extends State<ViewerPage> with WidgetsBindingObserver {
         for (final badge in badges)
           if (turns.isOdd)
             ConstrainedBox(
-              constraints: const BoxConstraints(maxWidth: 50, maxHeight: 56),
+              constraints: const BoxConstraints(maxWidth: 50, maxHeight: 80),
               child: FittedBox(
                 fit: BoxFit.scaleDown,
                 child: RotatedBox(quarterTurns: turns, child: badge),
@@ -617,6 +736,12 @@ class _ViewerPageState extends State<ViewerPage> with WidgetsBindingObserver {
         c.highlightSpan > 0,
         c.toggleHighlight,
       ),
+      QuickAction.dualCamera => (
+        _rearProbe.busy ? strings.text('Starting…') : name,
+        Icons.switch_video_outlined,
+        _rearProbe.running,
+        _rearProbe.toggle,
+      ),
       QuickAction.shutter => (
         name,
         Icons.shutter_speed,
@@ -627,7 +752,7 @@ class _ViewerPageState extends State<ViewerPage> with WidgetsBindingObserver {
     return (
       label: label,
       icon: icon,
-      swatch: action == QuickAction.palette
+      swatch: short && action == QuickAction.palette
           ? PaletteSwatch(c.activePalette)
           : null,
       active: active,
@@ -635,7 +760,7 @@ class _ViewerPageState extends State<ViewerPage> with WidgetsBindingObserver {
     );
   }
 
-  Widget _quickBar(bool ready) {
+  Widget _quickBar(bool ready, {required bool upsideDown}) {
     if (c.quickActions.isEmpty) return const SizedBox.shrink();
     return Visibility(
       visible: !_editing,
@@ -648,10 +773,14 @@ class _ViewerPageState extends State<ViewerPage> with WidgetsBindingObserver {
           builder: (context, bounds) => SingleChildScrollView(
             key: const ValueKey('quick-actions'),
             scrollDirection: Axis.horizontal,
+            reverse: upsideDown,
             child: ConstrainedBox(
               constraints: BoxConstraints(minWidth: bounds.maxWidth),
               child: Row(
                 mainAxisAlignment: MainAxisAlignment.center,
+                textDirection: upsideDown
+                    ? TextDirection.rtl
+                    : TextDirection.ltr,
                 spacing: 5,
                 children: [
                   for (final action in c.quickActions)
@@ -714,6 +843,7 @@ class _ViewerPageState extends State<ViewerPage> with WidgetsBindingObserver {
       highlightedPointId: _dragging?.id,
       editing: _editing,
       pureView: _pureView,
+      suppressScale: c.effectiveUiTurns.isOdd,
     );
     if (data == null) return const CircularProgressIndicator();
 
@@ -821,6 +951,7 @@ class _ViewerPageState extends State<ViewerPage> with WidgetsBindingObserver {
                       clockRect(size, data).inflate(14).contains(at)) {
                     hit = 'clock';
                   } else if (data.layout.showScale &&
+                      !data.suppressScale &&
                       scaleRect(size, data).inflate(14).contains(at)) {
                     hit = 'scale';
                   }
@@ -1008,31 +1139,55 @@ class _ViewerPageState extends State<ViewerPage> with WidgetsBindingObserver {
         : ratio >= .70
         ? _night(Colors.amber, const Color(0xFFB71C1C))
         : _night(Colors.deepOrangeAccent, const Color(0xFF7F1D1D));
-    final direction = turns == 3 ? TextDirection.rtl : TextDirection.ltr;
+    const trackLength = 84.0;
+    final ink = _night(Colors.white, instrumentNightInk);
+    final border = _night(Colors.white38, instrumentNightBorder);
+    final vertical = turns.isOdd;
     final track = Directionality(
-      textDirection: direction,
+      textDirection: TextDirection.ltr,
       child: SizedBox(
-        width: turns.isOdd ? 92 : 84,
-        height: 7,
+        width: trackLength,
+        height: instrumentTrackWidth,
         child: Stack(
+          clipBehavior: Clip.none,
           fit: StackFit.expand,
           children: [
             LinearProgressIndicator(
               value: ratio,
               color: color,
               backgroundColor: _night(Colors.white24, const Color(0xFF4A1010)),
+              borderRadius: BorderRadius.zero,
+              trackGap: 0,
+              stopIndicatorRadius: 0,
               semanticsLabel: AppStrings.of(context).text('Focus assist'),
             ),
-            PositionedDirectional(
-              end: (turns.isOdd ? 92 : 84) * .15 - .5,
-              width: 1,
-              top: 0,
-              bottom: 0,
-              child: ColoredBox(
-                color: _night(Colors.white, const Color(0xFFEF9A9A)),
+            DecoratedBox(
+              decoration: BoxDecoration(
+                border: Border.all(width: instrumentStroke, color: border),
               ),
             ),
+            Positioned(
+              key: const ValueKey('focus-peak-tick'),
+              left: trackLength * .85 - .5,
+              width: 1,
+              top: -2,
+              bottom: -2,
+              child: ColoredBox(color: ink),
+            ),
           ],
+        ),
+      ),
+    );
+    final percent = SizedBox(
+      width: 34,
+      child: Text(
+        '${(ratio * 100).round()}%',
+        textAlign: TextAlign.center,
+        style: TextStyle(
+          color: ink,
+          fontSize: 10.5,
+          fontWeight: FontWeight.w500,
+          fontFeatures: const [FontFeature.tabularFigures()],
         ),
       ),
     );
@@ -1048,21 +1203,35 @@ class _ViewerPageState extends State<ViewerPage> with WidgetsBindingObserver {
       icon: const Icon(Icons.restart_alt),
     );
     return RotatedBox(
-      quarterTurns: turns == 2 ? 2 : 0,
-      child: Material(
-        color: Colors.black54,
-        borderRadius: BorderRadius.circular(6),
-        child: Row(
-          textDirection: direction,
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            if (turns.isOdd) _turnControl(reset),
-            if (!turns.isOdd) const SizedBox(width: 8),
-            track,
-            if (!turns.isOdd) reset,
-            if (turns.isOdd) const SizedBox(width: 8),
-          ],
+      key: const ValueKey('focus-bar'),
+      quarterTurns: turns,
+      child: DecoratedBox(
+        decoration: BoxDecoration(
+          color: instrumentPlateColor,
+          borderRadius: BorderRadius.circular(instrumentRadius),
+          border: Border.all(width: instrumentStroke, color: border),
         ),
+        child: vertical
+            ? SizedBox(
+                width: 50,
+                height: 144,
+                child: Column(
+                  mainAxisAlignment: MainAxisAlignment.spaceEvenly,
+                  children: [
+                    percent,
+                    RotatedBox(quarterTurns: 3, child: track),
+                    reset,
+                  ],
+                ),
+              )
+            : Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 4),
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  spacing: 4,
+                  children: [percent, track, reset],
+                ),
+              ),
       ),
     );
   }
@@ -1094,7 +1263,10 @@ class _ViewerPageState extends State<ViewerPage> with WidgetsBindingObserver {
     } finally {
       await c.applyViewerOrientation();
       _secondaryPage = false;
-      if (mounted) _setKeyCapture(_canCaptureVolumeKeys);
+      if (mounted) {
+        _guardRear();
+        _setKeyCapture(_canCaptureVolumeKeys);
+      }
     }
   }
 
@@ -1157,7 +1329,14 @@ class _ViewerPageState extends State<ViewerPage> with WidgetsBindingObserver {
       _ToolButton(
         key: const ValueKey('primary-toolbar-action'),
         icon: primary.icon,
-        swatch: primary.swatch,
+        swatch: c.primaryToolbarAction == QuickAction.palette
+            ? PaletteSwatch(
+                c.activePalette,
+                width: 34,
+                height: 14,
+                borderColor: _night(Colors.white54, instrumentNightBorder),
+              )
+            : null,
         label: primary.label,
         active: primary.active,
         onPressed: primary.tap,
