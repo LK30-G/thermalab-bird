@@ -25,19 +25,36 @@ jobs:
           distribution: temurin
           java-version: '21'
 
-      - uses: android-actions/setup-android@v3
-
       - uses: subosito/flutter-action@v2
         with:
           channel: stable
           flutter-version: '3.50.2'
           cache: true
 
-      - name: Install Android SDK 36 and NDK 27.0.12077973
+      - name: Install Android SDK and native build tools
+        shell: bash
         run: |
-          sdkmanager "platforms;android-36" \
-                     "build-tools;36.0.0" \
-                     "ndk;27.0.12077973" > /dev/null
+          SDKMANAGER="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
+          if [[ ! -x "$SDKMANAGER" ]]; then
+            for candidate in "$ANDROID_HOME"/cmdline-tools/*/bin/sdkmanager; do
+              if [[ -x "$candidate" ]]; then
+                SDKMANAGER="$candidate"
+                break
+              fi
+            done
+          fi
+          if [[ ! -x "$SDKMANAGER" ]]; then
+            echo "::error::No executable sdkmanager under $ANDROID_HOME/cmdline-tools"
+            exit 1
+          fi
+
+          yes | "$SDKMANAGER" --licenses > /dev/null 2>&1 || true
+          # App and flutter_ffi_uvc pin NDK 27. Flutter 3.50.2 defaults to NDK 28.
+          "$SDKMANAGER" "platforms;android-36" \
+                        "build-tools;36.0.0" \
+                        "ndk;27.0.12077973" \
+                        "ndk;28.2.13676358" \
+                        "cmake;3.22.1"
 
       - name: Install dependencies
         run: flutter pub get
