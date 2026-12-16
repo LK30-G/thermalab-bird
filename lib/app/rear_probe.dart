@@ -8,8 +8,9 @@ import 'package:flutter/services.dart';
 import '../probe/probe_controller.dart';
 import 'app_strings.dart';
 import 'night_ui.dart';
+import 'rear_lens.dart';
 
-typedef RearProbeData = Map<Object?, Object?>;
+export 'rear_lens.dart' show RearProbeData;
 
 List<int> probeZoomSteps(num maximum) => maximum >= 10
     ? [1, 3, 6, 10]
@@ -29,6 +30,36 @@ class RearProbeController extends ChangeNotifier {
   RearProbeData? get info => _info;
   RearProbeData? get lens => _lens;
   int get zoom => _zoom;
+  RearLensCatalog? _catalog;
+  RearProbeData? _pinned;
+  final _verified = <int, RearProbeData>{};
+  final _outcomes = <int, String>{};
+  final _failures = <int, String>{};
+  RearZoomStatus _status = RearZoomStatus.unknown;
+  int _zoomSerial = 0;
+  bool get canTestLenses => active && _catalog != null;
+  bool canTest(int target) {
+    final catalog = _catalog;
+    return active &&
+        catalog != null &&
+        (target <= catalog.maximum || catalog.candidates(target).isNotEmpty);
+  }
+
+  String get zoomMode {
+    if (_pinned == null && _info?['mode'] == '数字') {
+      return RearZoomStatus.digital.label;
+    }
+    if (!telephotoSteps.contains(zoom)) return 'System';
+    return _status.label;
+  }
+
+  List<int> get zoomSteps {
+    final max = _catalog?.maximum ?? _info?['max'] as num? ?? 1;
+    final steps = {...probeZoomSteps(max), ..._verified.keys, zoom};
+    if (steps.contains(10) && zoom != 8) steps.remove(8);
+    return steps.toList()..sort();
+  }
+
   int get evMin => _info?['evMin'] as int? ?? 0;
   int get evMax => _info?['evMax'] as int? ?? 0;
   double get evStep => (_info?['evStep'] as num?)?.toDouble() ?? 0;
@@ -96,7 +127,7 @@ class RearProbeController extends ChangeNotifier {
         notifyListeners();
         _log('first texture use ${_first}ms');
       } else if (call.method == 'failed' && call.arguments['texture'] == id) {
-        stop('${call.arguments}');
+        _failed('${call.arguments}');
       }
     });
   }
@@ -164,8 +195,26 @@ class RearProbeController extends ChangeNotifier {
     super.dispose();
   }
 
-  Future<void> start({RearProbeData? selected, bool reduced = false}) async {
+  Future<void> start({RearProbeData? selected, bool reduced = false}) {
+    _catalog = null;
+    _verified.clear();
+    _outcomes.clear();
+    _failures.clear();
+    _mainRear = true;
+    _low = reduced;
+    return _open(selected: selected);
+  }
+
+  // Re-open only the RGB texture. The thermal controller stays connected.
+  Future<void> _open({
+    RearProbeData? selected,
+    RearProbeData? pinned,
+    int target = 1,
+  }) async {
     _release();
+    _pinned = pinned;
+    _zoom = target;
+    _status = RearZoomStatus.unknown;
     final token = _generation;
     final tapAt = _clock.elapsedMilliseconds;
 
@@ -174,38 +223,40 @@ class RearProbeController extends ChangeNotifier {
     _summary = _evidence = '';
     _firstUv = null;
     _first = _swapMs = null;
-    _zoom = 1;
-    _low = reduced;
-    _mainRear = true;
     notifyListeners();
     try {
-      final granted = await controller.ensureCameraPermission();
-      if (token != _generation) return;
-      if (!granted) {
-        return stop('Camera permission denied');
+      final catalog = _catalog;
+      if (catalog == null) {
+        final granted = await controller.ensureCameraPermission();
+        if (token != _generation) return;
+        if (!granted) return stop('Camera permission denied');
       }
       _started = _clock.elapsedMilliseconds;
-      _log('permission ${_started - tapAt}ms');
+      if (catalog == null) _log('permission ${_started - tapAt}ms');
       _firstDeadline = Timer(const Duration(seconds: 8), () {
         if (token == _generation && _first == null) {
           _log('首帧超时 $evidence');
-          stop('First frame timeout');
+          _failed('First frame timeout');
         }
       });
-      final devices = await _channel.invokeListMethod<RearProbeData>('list');
-      if (token != _generation) return;
-      _inventory = List.unmodifiable(
-        (devices ?? <RearProbeData>[]).map(
-          (d) => Map<Object?, Object?>.unmodifiable(d),
-        ),
-      );
-      if (_inventory.isEmpty) return stop('No rear camera available');
-      _lens = selected != null
-          ? Map.unmodifiable(selected)
-          : _inventory.firstWhere(
-              (e) => e['logical'] == true && e['physical'] == null,
-              orElse: () => _inventory.first,
-            );
+      if (catalog == null) {
+        final devices = await _channel.invokeListMethod<RearProbeData>('list');
+        if (token != _generation) return;
+        _inventory = List.unmodifiable(
+          (devices ?? <RearProbeData>[]).map(
+            (d) => Map<Object?, Object?>.unmodifiable(d),
+          ),
+        );
+        if (_inventory.isEmpty) return stop('No rear camera available');
+        _lens = selected != null
+            ? Map.unmodifiable(selected)
+            : _inventory.firstWhere(
+                (e) => e['logical'] == true && e['physical'] == null,
+                orElse: () => _inventory.first,
+              );
+      } else {
+        _lens = pinned ?? catalog.base;
+      }
       _log(
         'request $label low=$_low T2 baseline fps=${controller.fps} gaps=${controller.sequenceGaps} skip=${controller.skippedLiveRenders}',
       );
@@ -213,19 +264,55 @@ class RearProbeController extends ChangeNotifier {
         'id': _lens!['id'],
         'physical': _lens!['physical'],
         'low': _low,
+        'trial': pinned != null,
+        'zoom': pinned == null ? target : 1,
       });
       if (token != _generation) return;
-      if (data == null) return stop('Preview unavailable');
+      if (data == null) return _failed('Preview unavailable');
       _log('texture allocated $data');
 
       _info = Map.unmodifiable(data);
+      if (selected == null) {
+        _catalog ??= RearLensCatalog(
+          _lens!,
+          _inventory,
+          data['max'] as num? ?? 1,
+        );
+      }
       _busy = false;
       WidgetsBinding.instance.addTimingsCallback(_timings);
       _sample(token);
       notifyListeners();
     } catch (e) {
-      if (token == _generation) stop(e.toString());
+      if (token == _generation) _failed(e.toString());
     }
+  }
+
+  void _failed(String reason) {
+    final catalog = _catalog;
+    if (catalog == null || _zoom == 1) return stop(reason);
+    final z = _zoom;
+    _verified.remove(z);
+    _outcomes[z] = 'Unavailable';
+    _failures[z] = '$label $reason';
+    // Some modules are advertised both standalone and as a logical child.
+    // Retry only that same hardware ID via the other supported route.
+    if (_pinned != null && _pinned!['physical'] == null) {
+      final child = catalog
+          .candidates(z)
+          .where((d) => d['physical'] == _pinned!['id'])
+          .firstOrNull;
+      if (child != null) {
+        _log('${z}x $label failed: $reason; trying matching logical child');
+        unawaited(_open(pinned: child, target: z));
+        return;
+      }
+    }
+    // A failed pin may try the original route once. If that also fails,
+    // restore the baseline; a 1x failure stops instead of retrying forever.
+    final fallback = _pinned != null && z <= catalog.maximum ? z : 1;
+    _log('${z}x $label failed: $reason; returning to base ${fallback}x');
+    unawaited(_open(target: fallback));
   }
 
   String get label => "${_lens?['id']}/${_lens?['physical'] ?? 'auto'}";
@@ -240,16 +327,18 @@ class RearProbeController extends ChangeNotifier {
         gaps = c.sequenceGaps,
         skipped = c.skippedLiveRenders;
     bool polling = false;
+    int stale = 0, matches = 0;
     _timer = Timer.periodic(const Duration(seconds: 1), (_) async {
       if (polling) return;
       polling = true;
+      final serial = _zoomSerial;
       try {
         final data = await _channel.invokeMapMethod<Object?, Object?>('stats');
-        if (token != _generation) return;
+        if (token != _generation || serial != _zoomSerial) return;
         if (data == null) return stop(releasedMessage);
         final now = _clock.elapsedMilliseconds;
         final n = data['frames'] as int, u = data['consumed'] as int;
-        final dt = now - last;
+        final dt = math.max(1, now - last);
         String fps(int delta) => (delta * 1000 / dt).toStringAsFixed(1);
         final t = c.frameTick.value;
         if (received > c.framesReceived ||
@@ -270,8 +359,9 @@ class RearProbeController extends ChangeNotifier {
         _actualEv = data['ev'] as int?;
         _afState = data['afState'] as int?;
         _evidence =
-            'open=${data["opened"]} session=${data["configured"]} '
+            'open=${data["opened"]} id=${data["openedId"]} session=${data["configured"]} '
             'active=${data["active"] ?? "?"} mm=${data["mm"]} physical=${data["physicalResults"]} '
+            'requestZoom=${data["requestZoom"]} boundMm=${data["boundMm"]} '
             'ev=$_actualEv requested=$_evIndex afState=$_afState '
             'ratio=${data["ratio"]} crop=${data["crop"]} fail=${data["failures"]} lost=${data["lost"]}';
         _log(
@@ -283,6 +373,34 @@ class RearProbeController extends ChangeNotifier {
           _first = now - _started;
           _log('first texture upper bound ${_first}ms');
         }
+        final moving = n > frames && u > used;
+        if (_pinned != null && _first != null && !moving) {
+          if (++stale >= 3) return _failed('Pinned preview stopped advancing');
+        } else {
+          stale = 0;
+        }
+        final previousStatus = _status;
+        final catalog = _catalog;
+        if (catalog != null) {
+          if (zoom == 1 && moving) catalog.observeBase(data);
+          if (telephotoSteps.contains(zoom)) {
+            _status = moving
+                ? catalog.classify(zoom, _pinned, data)
+                : RearZoomStatus.unknown;
+            if (_pinned != null) {
+              matches = _status == RearZoomStatus.physical ? matches + 1 : 0;
+              if (matches < 2) _status = RearZoomStatus.unknown;
+              if (_status == RearZoomStatus.physical) {
+                _verified[zoom] = _pinned!;
+              } else {
+                _verified.remove(zoom);
+              }
+            }
+            _outcomes[zoom] =
+                '$zoomMode $label ${_info?["width"]}x${_info?["height"]} '
+                'frames=$n consumed=$u moving=$moving $evidence';
+          }
+        }
         frames = n;
         used = u;
         gaps = c.sequenceGaps;
@@ -291,9 +409,11 @@ class RearProbeController extends ChangeNotifier {
         received = c.framesReceived;
         last = now;
         statsTick.value++;
-        if (firstReady) notifyListeners();
+        if (firstReady || _status != previousStatus) notifyListeners();
       } catch (e) {
-        if (token == _generation) stop(e.toString());
+        if (token == _generation && serial == _zoomSerial) {
+          _failed(e.toString());
+        }
       } finally {
         polling = false;
       }
@@ -341,18 +461,52 @@ class RearProbeController extends ChangeNotifier {
     notifyListeners();
   }
 
+  Future<void> changeResolution() {
+    if (!canTestLenses) return start(selected: lens, reduced: !low);
+    _low = !low;
+    return _open(pinned: _pinned, target: zoom);
+  }
+
+  /// Explicit diagnostic action. Normal zoom taps never select an unverified
+  /// physical camera. A trial runs at that camera's own 1x, not 3x/10x again.
+  Future<void> tryLens(int z) async {
+    final catalog = _catalog;
+    if (!active || catalog == null || !telephotoSteps.contains(z)) return;
+    final candidate = catalog.candidates(z).firstOrNull;
+    _failures.remove(z);
+    _outcomes[z] = 'Unverified';
+    if (candidate != null) {
+      _log(
+        'trial ${z}x approx=${catalog.relativeZoom(candidate)?.toStringAsFixed(2)}',
+      );
+      return _open(pinned: candidate, target: z);
+    }
+    if (z <= catalog.maximum) return setZoom(z);
+    _outcomes[z] = 'Unavailable: no eligible public lens or system zoom';
+    _log('${z}x ${_outcomes[z]}');
+    statsTick.value++;
+  }
+
   Future<void> setZoom(int z) async {
     if (!active) return;
-    final token = _generation;
+    final pinned = _verified[z];
+    if (pinned != null || _pinned != null) {
+      if (z == _zoom) return;
+      return _open(pinned: pinned, target: z);
+    }
+    final token = _generation, serial = ++_zoomSerial;
     try {
       await _channel.invokeMethod<void>('zoom', z);
-      if (token == _generation) {
+      if (token == _generation && serial == _zoomSerial) {
         _zoom = z;
+        _status = _info?['mode'] == '数字'
+            ? RearZoomStatus.digital
+            : RearZoomStatus.unknown;
         _error = null;
         notifyListeners();
       }
     } catch (e) {
-      if (token == _generation) {
+      if (token == _generation && serial == _zoomSerial) {
         _log(e.toString());
         _error = e.toString();
         notifyListeners();
@@ -384,6 +538,8 @@ class RearProbeController extends ChangeNotifier {
     'T2 render fps / busy skips / queue gaps (interval); RGB capture / texture fps',
     'fail / lost = Camera2 totals; first = texture use; swap = submit + raster estimate',
     'AF 0 off, 1 auto, 2 macro, 3 continuous video, 4 continuous picture, 5 EDOF',
+    for (final z in telephotoSteps)
+      '${z}x: ${_outcomes[z] ?? (canTestLenses && !canTest(z) ? "Unavailable" : "Unverified")} ${_failures[z] ?? ""}',
     ...inventory.map((d) => d.toString()),
     ...history.reversed,
   ].join('\n');
@@ -403,16 +559,50 @@ Future<void> showRearProbeDetailsDialog(
     builder: (ctx) => SimpleDialog(
       title: Text(AppStrings.of(ctx).text('Dual camera diagnostics')),
       children: [
+        if (probe.canTestLenses)
+          for (final z in telephotoSteps)
+            ValueListenableBuilder(
+              valueListenable: probe.statsTick,
+              builder: (_, _, _) {
+                final available = probe.canTest(z);
+                return SimpleDialogOption(
+                  onPressed: !available
+                      ? null
+                      : () {
+                          Navigator.pop(ctx);
+                          unawaited(probe.tryLens(z));
+                        },
+                  child: Text(
+                    '${AppStrings.of(ctx).text(available ? "Test lens" : "Unavailable")} $z×',
+                  ),
+                );
+              },
+            ),
+        if (probe.active && (!probe.canTestLenses || probe.zoom != 1))
+          SimpleDialogOption(
+            onPressed: () {
+              Navigator.pop(ctx);
+              unawaited(
+                probe.canTestLenses
+                    ? probe.setZoom(1)
+                    : probe.start(reduced: low),
+              );
+            },
+            child: Text(AppStrings.of(ctx).text('Return to 1×')),
+          ),
         for (final d in inventory)
           SimpleDialogOption(
             onPressed: () => Navigator.pop(ctx, (d, low)),
             child: Text(
-              "${d['id']} / ${d['physical'] ?? 'auto'}   ${d['mm']} mm  ${d['zoom'] ?? '—'}",
+              "${d['id']} / ${d['physical'] ?? 'auto'}   ${d['mm']} mm  f/${d['apertures'] ?? '?'}  ${d['zoom'] ?? '—'}",
             ),
           ),
         if (lens != null)
           SimpleDialogOption(
-            onPressed: () => Navigator.pop(ctx, (lens, !low)),
+            onPressed: () {
+              Navigator.pop(ctx);
+              unawaited(probe.changeResolution());
+            },
             child: Text(
               AppStrings.of(ctx).text(low ? 'Try 720p / 30' : 'Try 480p / 15'),
             ),
@@ -712,15 +902,15 @@ class _RearProbeViewState extends State<RearProbeView>
           if (data != null &&
               probe.firstMs != null &&
               (widget.controls || widget.calibratingGuide))
-            _zoomPill(data, l),
+            _zoomPill(l),
           if (probe.evIndex != 0 && !_visible) _badge(l),
         ],
       );
     },
   );
 
-  Widget _zoomPill(RearProbeData data, AppStrings l) {
-    final mode = l.text(data['mode'] == '系统' ? 'System' : 'Digital');
+  Widget _zoomPill(AppStrings l) {
+    final mode = l.text(probe.zoomMode);
     return Align(
       alignment: _inverted ? Alignment.topCenter : Alignment.bottomCenter,
       child: Padding(
@@ -734,7 +924,7 @@ class _RearProbeViewState extends State<RearProbeView>
             mainAxisSize: MainAxisSize.min,
             textDirection: _inverted ? TextDirection.rtl : TextDirection.ltr,
             children: [
-              for (final z in probeZoomSteps(data['max'] as num))
+              for (final z in probe.zoomSteps)
                 Semantics(
                   button: true,
                   selected: probe.zoom == z,

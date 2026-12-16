@@ -21,7 +21,9 @@ preview uses Android’s public Camera2 API. Tap the inset to swap views.
 - With the visible view in front, tap a subject to focus. On supported phones,
   adjust exposure by up to ±2 EV. The controls fade after one second.
 - The floating zoom selector offers 1×, 3×, 6× and 8× as supported by the
-  camera. Phones supporting 10× use that in place of 8×.
+  camera. Phones supporting 10× use that in place of 8×. These are requests,
+  not proof of optical zoom. To check 3× and 10× separately, use **ⓘ →
+  Test lens** in Dual mode. [Field test and result labels](docs/rear-lens-probe.md).
 - To mark where the thermal crosshair points, open **Edit → Calibrate ring**
   and drag the ring over the same landmark in the visible view. Tap **Done**
   to lock it. The app saves the position and adjusts the ring as you zoom.

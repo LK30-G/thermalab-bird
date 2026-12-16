@@ -209,6 +209,8 @@ void main() {
       );
       await tester.pumpAndSettle();
       expect(find.textContaining('afState=1'), findsOneWidget);
+      expect(find.text('Test lens 3×'), findsOneWidget);
+      expect(find.text('Unavailable 10×'), findsOneWidget);
       for (int i = 0; i < 3; i++) {
         await tester.pump(const Duration(seconds: 1));
         await tester.pump();

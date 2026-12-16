@@ -68,9 +68,19 @@ class RearProbe(
                         check(foreground()) { "Not in foreground" }
                         check(activity.checkSelfPermission(Manifest.permission.CAMERA) ==
                             PackageManager.PERMISSION_GRANTED) { "CAMERA permission denied" }
-                        val run = Run(call.argument<String>("id")!!, call.argument("physical"),
-                            call.argument<Boolean>("low") == true)
+                        val id = requireNotNull(call.argument<String>("id"))
+                        val physical = call.argument<String>("physical")
+                        require(id in manager.cameraIdList) { "Camera is not publicly listed" }
+                        val parent = manager.getCameraCharacteristics(id)
+                        require(parent[C.LENS_FACING] == C.LENS_FACING_BACK)
+                        require(physical == null ||
+                            (Build.VERSION.SDK_INT >= 28 && physical in parent.physicalCameraIds)) {
+                            "Camera is not a member of this logical camera"
+                        }
+                        val run = Run(id, physical, parent, call.argument<Boolean>("low") == true,
+                            call.argument<Boolean>("trial") == true)
                         current = run
+                        run.zoom(call.argument<Int>("zoom") ?: 1)
                         run.start()
                         result.success(run.info())
                     }
@@ -103,18 +113,32 @@ class RearProbe(
     private fun sizes(c: C) = c[C.SCALER_STREAM_CONFIGURATION_MAP]
         ?.getOutputSizes(SurfaceTexture::class.java)?.toList().orEmpty()
 
+    private fun previewSize(c: C, low: Boolean, strict: Boolean) = sizes(c).let { options ->
+        val i = rearPreviewIndex(IntArray(options.size) { options[it].width },
+            IntArray(options.size) { options[it].height }, low, strict)
+        options.getOrNull(i)
+    }
+
     private fun inventory() = buildList<Map<String, Any?>> {
         for (id in manager.cameraIdList) {
-            val parent = manager.getCameraCharacteristics(id)
+            val parent = runCatching { manager.getCameraCharacteristics(id) }.getOrNull() ?: continue
             if (parent[C.LENS_FACING] != C.LENS_FACING_BACK) continue
             val children = if (Build.VERSION.SDK_INT >= 28) parent.physicalCameraIds else emptySet()
             for (physical in listOf(null) + children) {
-                val c = runCatching { manager.getCameraCharacteristics(physical ?: id) }.getOrNull()
+                val c = if (physical == null) parent else
+                    runCatching { manager.getCameraCharacteristics(physical) }.getOrNull()
+                val focalLengths = c?.get(C.LENS_INFO_AVAILABLE_FOCAL_LENGTHS)
+                val sensor = c?.get(C.SENSOR_INFO_PHYSICAL_SIZE)
                 val range = if (Build.VERSION.SDK_INT >= 30) c?.get(C.CONTROL_ZOOM_RATIO_RANGE) else null
                 add(mapOf(
                     "id" to id, "physical" to physical, "logical" to children.isNotEmpty(),
                     "sizes" to c?.let { sizes(it).joinToString() },
-                    "mm" to c?.get(C.LENS_INFO_AVAILABLE_FOCAL_LENGTHS)?.joinToString(),
+                    "jpegSizes" to c?.get(C.SCALER_STREAM_CONFIGURATION_MAP)
+                        ?.getOutputSizes(android.graphics.ImageFormat.JPEG)?.joinToString(),
+                    "standard" to (c != null && previewSize(c, false, true) != null),
+                    "mm" to focalLengths?.joinToString(), "fixedMm" to focalLengths?.singleOrNull(),
+                    "sensorWidth" to sensor?.width, "sensorHeight" to sensor?.height,
+                    "apertures" to c?.get(C.LENS_INFO_AVAILABLE_APERTURES)?.joinToString(),
                     "af" to c?.get(C.CONTROL_AF_AVAILABLE_MODES)?.joinToString(),
                     "zoom" to range?.toString(), "digitalMax" to c?.get(C.SCALER_AVAILABLE_MAX_DIGITAL_ZOOM),
                     "fps" to c?.get(C.CONTROL_AE_AVAILABLE_TARGET_FPS_RANGES)?.joinToString(),
@@ -123,12 +147,12 @@ class RearProbe(
         }
     }
 
-    private inner class Run(val id: String, val physical: String?, val low: Boolean) {
-        val parent = manager.getCameraCharacteristics(id)
+    private inner class Run(
+        val id: String, val physical: String?, val parent: C, val low: Boolean, trial: Boolean,
+    ) {
         val lens = physical?.let { manager.getCameraCharacteristics(it) } ?: parent
-        val size = sizes(lens).minBy { s ->
-            kotlin.math.abs(s.width - if (low) 640 else 1280) +
-                kotlin.math.abs(s.height - if (low) 480 else 720)
+        val size = requireNotNull(previewSize(lens, low, trial || physical != null)) {
+            "No compatible SurfaceTexture preview size for $id / $physical"
         }
         val ratio = if (Build.VERSION.SDK_INT >= 30 && physical == null)
             parent[C.CONTROL_ZOOM_RATIO_RANGE] else null
@@ -165,19 +189,24 @@ class RearProbe(
         var lost = 0L
         var active: String? = null
         var focal: Float? = null
+        private var boundMm: Float? = null
+        private var requestZoom: Int? = null
         var actualRatio: Float? = null
         var crop: String? = null
         var physicalResults = ""
 
         fun info() = mapOf("texture" to texture.id(), "width" to size.width,
             "height" to size.height, "turns" to (orientation / 90),
+            "model" to Build.MODEL, "build" to Build.DISPLAY, "sdk" to Build.VERSION.SDK_INT,
             "evMin" to evMin, "evMax" to evMax, "evStep" to evStep,
             "afRegions" to maxAfRegions, "aeRegions" to maxAeRegions,
             "max" to max, "mode" to if (isLogical && physical == null && ratio != null) "系统" else "数字")
 
         fun stats() = mapOf("uv" to firstUv, "opened" to (device != null), "configured" to (session != null),
+            "openedId" to device?.id,
             "ev" to actualEv, "afState" to afState, "frames" to frames, "failures" to failures, "lost" to lost,
             "consumed" to consumed.get(), "active" to active, "mm" to focal,
+            "requestZoom" to requestZoom, "boundMm" to boundMm,
             "ratio" to actualRatio, "crop" to crop, "physicalResults" to physicalResults)
 
         fun fail(reason: String) {
@@ -246,6 +275,7 @@ class RearProbe(
 
         private val capture = object : CameraCaptureSession.CaptureCallback() {
             override fun onCaptureCompleted(s: CameraCaptureSession, r: CaptureRequest, t: TotalCaptureResult) {
+                requestZoom = r.tag as? Int
                 frames++
                 actualEv = t[CaptureResult.CONTROL_AE_EXPOSURE_COMPENSATION]
                 afState = t[CaptureResult.CONTROL_AF_STATE]
@@ -254,7 +284,10 @@ class RearProbe(
                 if (Build.VERSION.SDK_INT >= 29)
                     active = t[CaptureResult.LOGICAL_MULTI_CAMERA_ACTIVE_PHYSICAL_ID]
                 if (Build.VERSION.SDK_INT >= 28) {
-                    physicalResults = t.physicalCameraResults.entries.joinToString {
+                    // ACTIVE_PHYSICAL_ID describes logical output, not a pinned stream.
+                    val results = t.physicalCameraResults
+                    boundMm = physical?.let { results[it]?.get(CaptureResult.LENS_FOCAL_LENGTH) }
+                    physicalResults = results.entries.joinToString {
                         it.key + "=" + it.value[CaptureResult.LENS_FOCAL_LENGTH]
                     }
                 }
@@ -335,6 +368,7 @@ class RearProbe(
         private fun preview(): CaptureRequest.Builder {
             val zoom = pendingZoom
             val request = checkNotNull(device).createCaptureRequest(CameraDevice.TEMPLATE_PREVIEW)
+            request.setTag(zoom)
             request.addTarget(checkNotNull(surface))
             if (evMin < evMax) request.set(CaptureRequest.CONTROL_AE_EXPOSURE_COMPENSATION, evIndex)
             if (afHold && hasAutoAf) {
