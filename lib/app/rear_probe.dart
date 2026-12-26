@@ -8,6 +8,7 @@ import 'package:flutter/services.dart';
 import '../probe/probe_controller.dart';
 import 'app_strings.dart';
 import 'night_ui.dart';
+import 'ui_tokens.dart';
 
 typedef RearProbeData = Map<Object?, Object?>;
 
@@ -605,7 +606,7 @@ class _RearProbeViewState extends State<RearProbeView>
   bool get _inverted => widget.turns == 2;
   Color get _ink => nightColor(context, Colors.white, const Color(0xFFEF9A9A));
   Color get _accent =>
-      nightColor(context, Colors.amber, const Color(0xFFD32F2F));
+      nightColor(context, amber, const Color(0xFFD32F2F));
   BoxDecoration get _pill => BoxDecoration(
     color: nightColor(
       context,

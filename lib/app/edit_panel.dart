@@ -13,7 +13,7 @@ import 'app_strings.dart';
 const Color _gold = amber;
 const BorderRadius _radius = chipRadius;
 
-enum EditPanelDock { top, left, right }
+enum EditPanelDock { bottom, left, right }
 
 /// Edit mode controls: every display setting with a live preview in the
 /// image below. Clock and colour bar are moved by dragging them there.
@@ -27,7 +27,7 @@ class EditPanel extends StatefulWidget {
     this.onCalibrate,
     required this.maxHeight,
     this.maxWidth,
-    this.dock = EditPanelDock.top,
+    this.dock = EditPanelDock.bottom,
   });
 
   final double maxHeight;
@@ -62,14 +62,14 @@ class _EditPanelState extends State<EditPanel> {
     void layout(SceneLayout v) => c.setLayout(v, persist: false);
 
     final bool left = widget.dock == EditPanelDock.left;
-    final bool side = widget.dock != EditPanelDock.top;
+    final bool side = widget.dock != EditPanelDock.bottom;
     final Widget collapseBtn = IconButton(
       tooltip: AppStrings.of(
         context,
       ).text(_collapsed ? 'Expand editing' : 'Collapse editing'),
       onPressed: () => setState(() => _collapsed = !_collapsed),
       icon: Icon(switch (widget.dock) {
-        EditPanelDock.top => _collapsed ? Icons.expand_more : Icons.expand_less,
+        EditPanelDock.bottom => _collapsed ? Icons.expand_less : Icons.expand_more,
         EditPanelDock.left =>
           _collapsed ? Icons.chevron_right : Icons.chevron_left,
         EditPanelDock.right =>
@@ -137,9 +137,11 @@ class _EditPanelState extends State<EditPanel> {
                 crossAxisAlignment: WrapCrossAlignment.center,
                 children: [collapseBtn, doneBtn],
               ),
+            if (!_collapsed) const SizedBox(height: 4),
             if (!_collapsed)
               Flexible(
-                child: SingleChildScrollView(
+                child: ClipRect(child: SingleChildScrollView(
+                  clipBehavior: Clip.hardEdge,
                   padding: const EdgeInsets.fromLTRB(4, 0, 4, 8),
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -214,7 +216,8 @@ class _EditPanelState extends State<EditPanel> {
                                 layout(l.copyWith(showHottest: !l.showHottest)),
                           ),
                           _Toggle(
-                            icon: Icons.details,
+                            icon: Icons.change_history,
+                            flipIcon: true,
                             label: AppStrings.of(context).text('Min'),
                             on: l.showColdest,
                             onTap: () =>
@@ -478,7 +481,7 @@ class _EditPanelState extends State<EditPanel> {
                       Align(alignment: Alignment.centerLeft, child: resetBtn),
                     ],
                   ),
-                ),
+                )),
               ),
           ],
         ),
@@ -624,6 +627,7 @@ class _Toggle extends StatelessWidget {
     required this.on,
     required this.onTap,
     this.icon,
+    this.flipIcon = false,
     this.swatch,
   });
 
@@ -631,6 +635,7 @@ class _Toggle extends StatelessWidget {
   final bool on;
   final VoidCallback? onTap;
   final IconData? icon;
+  final bool flipIcon;
   final Palette? swatch;
 
   @override
@@ -663,7 +668,7 @@ class _Toggle extends StatelessWidget {
             mainAxisSize: MainAxisSize.min,
             children: <Widget>[
               if (icon != null) ...<Widget>[
-                Icon(icon, size: 16, color: fg),
+                Transform.flip(flipY: flipIcon, child: Icon(icon, size: 16, color: fg)),
                 const SizedBox(width: 6),
               ],
               if (swatch != null) ...<Widget>[

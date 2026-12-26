@@ -490,7 +490,7 @@ class _ViewerPageState extends State<ViewerPage> with WidgetsBindingObserver {
                               dock: switch (uiTurns) {
                                 1 => EditPanelDock.left,
                                 3 => EditPanelDock.right,
-                                _ => EditPanelDock.top,
+                                _ => EditPanelDock.bottom,
                               },
                               maxWidth: sideways
                                   ? (bounds.maxHeight * .36).clamp(0.0, 360.0)
@@ -502,15 +502,7 @@ class _ViewerPageState extends State<ViewerPage> with WidgetsBindingObserver {
                               dualRunning: _rearProbe.running,
                               calibrating: _calibratingGuide,
                               onCalibrate: _rearProbe.firstMs == null ? null : _toggleCalibration,
-                              onDone: () {
-                                ScaffoldMessenger.of(context).removeCurrentSnackBar();
-                                _lockGuide();
-                                c.setLayout(c.layout);
-                                setState(() {
-                                  _editing = false;
-                                  _dragElement = null;
-                                });
-                              },
+                              onDone: _finishEditing,
                             ),
                           ),
                         ),
@@ -522,14 +514,29 @@ class _ViewerPageState extends State<ViewerPage> with WidgetsBindingObserver {
           ),
         );
         return PopScope(
-          canPop: !_pureView,
+          canPop: !_pureView && !_editing,
           onPopInvokedWithResult: (didPop, _) {
-            if (!didPop && _pureView) _togglePureView();
+            if (didPop) return;
+            if (_editing) {
+              _finishEditing();
+            } else if (_pureView) {
+              _togglePureView();
+            }
           },
           child: page,
         );
       },
     );
+  }
+
+  void _finishEditing() {
+    ScaffoldMessenger.of(context).removeCurrentSnackBar();
+    _lockGuide();
+    unawaited(c.setLayout(c.layout));
+    setState(() {
+      _editing = false;
+      _dragElement = null;
+    });
   }
 
   Widget _editButton() => IconButton(
@@ -1651,7 +1658,7 @@ class _ToolButton extends StatelessWidget {
           borderRadius: radius,
           onTap: onPressed,
           child: Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 4),
+            padding: EdgeInsets.symmetric(horizontal: compact ? 2 : 4),
             child: Column(
               mainAxisAlignment: MainAxisAlignment.center,
               children: [

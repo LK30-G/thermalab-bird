@@ -244,7 +244,7 @@ void main() {
         expect(chinese.text(en), zh);
       }
       expect(english.text('Hi {0}%', [15]), 'Hi 15%');
-      expect(chinese.text('Hi {0}%', [15]), '高亮 15%');
+      expect(chinese.text('Hi {0}%', [15]), '高亮15%');
     },
   );
 

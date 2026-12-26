@@ -259,7 +259,7 @@ class AppStrings {
     'Orientation': '方向',
     'Focus': '对焦',
     'Night UI': '夜观',
-    'Hi {0}%': '高亮 {0}%',
+    'Hi {0}%': '高亮{0}%',
     'Palette, rotation, mirroring, labels, layout': '调色板、旋转、镜像、标签和布局',
     'Tap the edit button at the top right of the main screen: all changes show live in the image.':
         '点按主界面右上方的编辑按钮，调整会实时显示在热像画面上。',

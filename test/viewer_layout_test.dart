@@ -882,6 +882,17 @@ void main() {
     expect(toggles.last, isFalse);
     await key('volume_up');
     expect(c.zoomFactor, 1);
+    final nextClock = !c.layout.showClock;
+    await c.setLayout(c.layout.copyWith(showClock: nextClock), persist: false);
+    await tester.pump();
+    await tester.binding.handlePopRoute();
+    await tester.pumpAndSettle();
+    expect(find.byType(EditPanel), findsNothing);
+    expect(image, findsOneWidget);
+    final saved = await SharedPreferences.getInstance();
+    expect(jsonDecode(saved.getString('layout')!)['showClock'], nextClock);
+    await tester.tap(find.byTooltip('Arrange display'));
+    await tester.pumpAndSettle();
     await tester.tap(find.text('Done'));
     await tester.pumpAndSettle();
     expect(toggles.last, isTrue);
@@ -2055,7 +2066,7 @@ void main() {
       expect(data().palette, isNot(same(controller.palette)));
       expect(
         tester.widget<EditPanel>(find.byType(EditPanel)).dock,
-        landscape ? EditPanelDock.left : EditPanelDock.top,
+        landscape ? EditPanelDock.left : EditPanelDock.bottom,
       );
 
       await tester.ensureVisible(highlightSlider);
@@ -2307,9 +2318,9 @@ void main() {
       final expand = find.byTooltip(zh ? '展开编辑' : 'Expand editing');
       final done = find.widgetWithText(FilledButton, zh ? '完成' : 'Done');
       for (final (turns, dock, closeIcon, openIcon) in [
-        (0, EditPanelDock.top, Icons.expand_less, Icons.expand_more),
+        (0, EditPanelDock.bottom, Icons.expand_more, Icons.expand_less),
         (1, EditPanelDock.left, Icons.chevron_left, Icons.chevron_right),
-        (2, EditPanelDock.top, Icons.expand_less, Icons.expand_more),
+        (2, EditPanelDock.bottom, Icons.expand_more, Icons.expand_less),
         (3, EditPanelDock.right, Icons.chevron_right, Icons.chevron_left),
       ]) {
         controller.deviceUiTurns = turns;
