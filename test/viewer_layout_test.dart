@@ -844,6 +844,9 @@ void main() {
 
     await doubleTapImage();
     expect(capture.pureView, isTrue);
+    expect(find.text('Double-tap or Back to exit'), findsOneWidget);
+    await tester.pump(const Duration(milliseconds: 1500));
+    expect(find.text('Double-tap or Back to exit'), findsNothing);
     expect(image, findsOneWidget);
     expect(quickBar, findsNothing);
     expect(find.byTooltip('Arrange display'), findsNothing);
@@ -1298,7 +1301,8 @@ void main() {
             );
             expect(reset, findsNothing);
             expect(tester.getSize(top).height, 80);
-            expect(data().suppressScale, turns.isOdd);
+            expect(data().suppressScale, isTrue);
+            expect(find.byKey(const ValueKey('portrait-scale')), turns.isEven ? findsOneWidget : findsNothing);
             expect(margin, turns.isOdd ? findsOneWidget : findsNothing);
             expect(buildScene(c)!.suppressScale, isFalse);
 
@@ -1388,7 +1392,7 @@ void main() {
                 ),
               );
             }
-            expect(tester.widget<RotatedBox>(focus).quarterTurns, turns);
+            expect(tester.widget<RotatedBox>(focus).quarterTurns, turns.isEven ? 0 : turns);
             final track = tester.renderObject<RenderBox>(progress);
             final start = track.localToGlobal(Offset(0, track.size.height / 2));
             final end = track.localToGlobal(
@@ -1446,6 +1450,8 @@ void main() {
                 isTrue,
               );
             }
+            final resetRect = tester.getRect(reset);
+            expect(resetRect.shortestSide, greaterThanOrEqualTo(44));
             await tester.tap(reset);
             await tester.pump(const Duration(milliseconds: 60));
             await tester.tap(reset);
@@ -1466,7 +1472,7 @@ void main() {
           expect(
             find.text(
               strings.text(
-                'Drag the clock, colour bar or crosshair to move it.',
+                'Drag the clock or crosshair to move it.',
               ),
             ),
             findsOneWidget,
@@ -1601,6 +1607,11 @@ void main() {
       Future<void> configure(String name) async {
         await tester.tap(find.text('Settings'));
         await tester.pumpAndSettle();
+        final row = find.text('Viewer shortcuts');
+        await tester.ensureVisible(row);
+        await tester.pumpAndSettle();
+        await tester.tap(row);
+        await tester.pumpAndSettle();
         final title = find.text('Toolbar shortcut button');
         await tester.ensureVisible(title);
         await tester.pumpAndSettle();
@@ -1621,11 +1632,6 @@ void main() {
         await tester.pumpAndSettle();
         await tester.tap(option);
         await tester.pumpAndSettle();
-        final row = find.text('Viewer shortcuts');
-        await tester.ensureVisible(row);
-        await tester.pumpAndSettle();
-        await tester.tap(row);
-        await tester.pumpAndSettle();
         final check = find.widgetWithText(CheckboxListTile, 'Dual camera');
         await tester.ensureVisible(check);
         await tester.pumpAndSettle();
@@ -1645,13 +1651,13 @@ void main() {
       await configure('Dual camera');
       expect(find.text('Dual camera'), findsOneWidget);
       expect(find.text('Dual'), findsOneWidget);
-      const active = Color(0xFFD4A84B);
+      final active = const Color(0xFFD4A84B).withValues(alpha: .13);
       await tester.tap(primary);
       await tester.pumpAndSettle();
       expect(color(primary), active);
       expect(color(quick), active);
       expect(close, findsNothing);
-      expect(info, findsOneWidget);
+      expect(info, findsNothing);
       await tester.tap(primary);
       await tester.pumpAndSettle();
       expect(color(primary), isNot(active));
@@ -1677,22 +1683,22 @@ void main() {
       expect(pill,findsOneWidget);
       expect(guide,findsOneWidget);
       await tester.tap(find.byType(Texture));
-      await tester.pump(const Duration(milliseconds: 60));
-      await tester.tap(find.byType(Texture));
+      await tester.pump();
+      expect(calls, contains('focus'));
+      expect(capture.pureView, isFalse);
+      await tester.tap(find.byKey(const ValueKey('dual-pure')));
       await tester.pumpAndSettle();
       expect(capture.pureView, isTrue);
       expect(primary, findsNothing);
       expect(guide,findsOneWidget);
       expect(pill,findsNothing);
-      expect(calls, isNot(contains('focus')));
+      expect(calls.where((v) => v == 'focus'), hasLength(1));
       expect(info, findsNothing);
       expect(close, findsNothing);
-      await tester.tap(find.byType(Texture));
-      await tester.pump(const Duration(milliseconds: 60));
-      await tester.tap(find.byType(Texture));
+      await tester.tap(find.byKey(const ValueKey('dual-pure')));
       await tester.pumpAndSettle();
       expect(capture.pureView, isFalse);
-      expect(info, findsOneWidget);
+      expect(info, findsNothing);
       tester.view.devicePixelRatio = 1;
       tester.view.physicalSize = const Size(320, 640);
       addTearDown(() {
@@ -1704,9 +1710,7 @@ void main() {
         c.setStreamState(connected: true);
         await tester.pumpAndSettle();
         expect(tester.takeException(), isNull);
-        expect(find.descendant(of: find.byKey(const ValueKey('top-bar')), matching: info), findsOneWidget);
-        expect(tester.getSize(info), const Size.square(36));
-        expect(tester.getRect(info).overlaps(tester.getRect(find.byType(RearProbeView))), isFalse);
+        expect(info, findsNothing);
       }
       tester.view.physicalSize = const Size(412, 915);
       await tester.pumpAndSettle();
@@ -1749,7 +1753,7 @@ void main() {
       expect(c.primaryToolbarAction, QuickAction.palette);
       expect(quick, findsOneWidget);
       expect(calls.where((s) => s == 'stop'), hasLength(1));
-      expect(info, findsOneWidget);
+      expect(info, findsNothing);
       await configure('Palette');
       expect(c.quickActions, QuickAction.defaults);
       expect(quick, findsNothing);
@@ -1826,6 +1830,11 @@ void main() {
       Future<void> choose(String name) async {
         await tester.tap(find.text('Settings'));
         await tester.pumpAndSettle();
+        final row = find.text('Viewer shortcuts');
+        await tester.ensureVisible(row);
+        await tester.pumpAndSettle();
+        await tester.tap(row);
+        await tester.pumpAndSettle();
         final title = find.text('Toolbar shortcut button');
         await tester.ensureVisible(title);
         await tester.pumpAndSettle();
@@ -1848,6 +1857,8 @@ void main() {
         await tester.pumpAndSettle();
         await tester.pageBack();
         await tester.pumpAndSettle();
+        await tester.pageBack();
+        await tester.pumpAndSettle();
       }
 
       await choose('Highlight');
@@ -1864,7 +1875,7 @@ void main() {
       );
       expect(
         tester.widget<Material>(primarySurface).color,
-        const Color(0xFFD4A84B),
+        const Color(0xFFD4A84B).withValues(alpha: .13),
       );
       await tester.tap(primary);
       await tester.pumpAndSettle();
@@ -2168,6 +2179,7 @@ void main() {
         }
       }
       if (landscape) {
+        await controller.setMarginScale(false);
         final layoutBeforeOverlayDrags = controller.layout;
         final collapse = find.byTooltip(zh ? '收起编辑' : 'Collapse editing');
         final expand = find.byTooltip(zh ? '展开编辑' : 'Expand editing');
@@ -2310,7 +2322,7 @@ void main() {
         await tester.pumpAndSettle();
         final surface = tester.getRect(panelSurface);
         expect(tester.widget<EditPanel>(panel).dock, dock);
-        if (turns == 2) {
+        if (turns == 0) {
           expect(surface.bottom, greaterThan(sceneRect.bottom));
           expect(surface.bottom, closeTo(size.height - 4, .001));
         } else {

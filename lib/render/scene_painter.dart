@@ -995,3 +995,31 @@ Future<ui.Image> renderScene(SceneData data, Size size) async {
     ownOverlay?.dispose();
   }
 }
+
+class PortraitScalePainter extends CustomPainter {
+  const PortraitScalePainter(this.palette, this.low, this.high, this.night);
+  final Palette palette;
+  final double low, high;
+  final bool night;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final rect = Rect.fromLTWH(4, 18, size.width - 8, 5);
+    canvas.drawRRect(RRect.fromRectAndRadius(rect, const Radius.circular(3)),
+      Paint()..shader = ui.Gradient.linear(rect.centerRight, rect.centerLeft,
+        colourScaleStops(palette), [for (int i = 0; i < 16; i++) i / 15]));
+    for (final t in [0.0, .5, 1.0]) {
+      final label = TextPainter(
+        textDirection: TextDirection.ltr,
+        text: TextSpan(text: '${(low + (high - low) * t).toStringAsFixed(1)}°',
+          style: TextStyle(fontSize: 11, color: night ? instrumentNightInk : Colors.white70)),
+      )..layout();
+      label.paint(canvas, Offset((size.width - label.width) * t, 0));
+      label.dispose();
+    }
+  }
+
+  @override
+  bool shouldRepaint(PortraitScalePainter old) => old.palette != palette ||
+      old.low != low || old.high != high || old.night != night;
+}

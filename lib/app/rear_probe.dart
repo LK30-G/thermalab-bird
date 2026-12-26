@@ -532,8 +532,17 @@ class _RearProbeViewState extends State<RearProbeView>
   Widget _pip(Widget child) => GestureDetector(
     key: const ValueKey('dual-camera-pip'),
     behavior: HitTestBehavior.opaque,
-    onTap: probe.swap,
-    child: IgnorePointer(child: child),
+    onTap: () {
+      HapticFeedback.selectionClick();
+      probe.swap();
+    },
+    child: DecoratedBox(
+      position: DecorationPosition.foreground,
+      decoration: BoxDecoration(borderRadius: BorderRadius.circular(10),
+        border: Border.all(color: _ink.withValues(alpha: .6))),
+      child: ClipRRect(borderRadius: BorderRadius.circular(10),
+        child: IgnorePointer(child: child)),
+    ),
   );
 
   Timer? _fade;
@@ -652,7 +661,6 @@ class _RearProbeViewState extends State<RearProbeView>
             ? LayoutBuilder(
                 builder: (context, bounds) => GestureDetector(
                   behavior: HitTestBehavior.opaque,
-                  onDoubleTap: calibrating ? null : widget.onTogglePureView,
                   onTapUp: calibrating || !widget.tapToFocusEnabled
                       ? null
                       : (d) => _focus(d.localPosition, bounds.biggest),
@@ -700,6 +708,15 @@ class _RearProbeViewState extends State<RearProbeView>
         fit: StackFit.expand,
         children: [
           if (rear) _texture(data!) else widget.thermal,
+          if (rear && widget.onTogglePureView != null && !widget.calibratingGuide)
+            Align(alignment: _inverted ? Alignment.bottomRight : Alignment.topLeft,
+              child: RotatedBox(quarterTurns: widget.turns, child: IconButton(
+                key: const ValueKey('dual-pure'),
+                tooltip: l.text(widget.controls ? 'Pure view' : 'Exit pure view'),
+                style: IconButton.styleFrom(backgroundColor: Colors.black45, foregroundColor: _ink),
+                icon: Icon(widget.controls ? Icons.fullscreen : Icons.fullscreen_exit),
+                onPressed: widget.onTogglePureView,
+              ))),
           if (rear && _point != null) _focusLayer(data!, _point!, l),
           if (rear)
             _small(_pip(widget.thermal))
@@ -724,13 +741,14 @@ class _RearProbeViewState extends State<RearProbeView>
     return Align(
       alignment: _inverted ? Alignment.topCenter : Alignment.bottomCenter,
       child: Padding(
-        padding: const EdgeInsets.symmetric(vertical: 8),
+        padding: const EdgeInsets.symmetric(vertical: 12),
         child: Container(
-          key: const ValueKey('dual-zoom-pill'),
-          decoration: _pill,
-          height: 29,
+          height: 48,
           padding: const EdgeInsets.symmetric(horizontal: 3),
-          child: Row(
+          child: Stack(alignment: Alignment.center, children: [
+            Positioned.fill(top: 4, bottom: 4, child: DecoratedBox(
+              key: const ValueKey('dual-zoom-pill'), decoration: _pill)),
+            Row(
             mainAxisSize: MainAxisSize.min,
             textDirection: _inverted ? TextDirection.rtl : TextDirection.ltr,
             children: [
@@ -742,7 +760,8 @@ class _RearProbeViewState extends State<RearProbeView>
                     behavior: HitTestBehavior.opaque,
                     onTap: () => probe.setZoom(z),
                     child: Container(
-                      width: 36,
+                      width: 48,
+                      margin: const EdgeInsets.symmetric(vertical: 5),
                       alignment: Alignment.center,
                       decoration: BoxDecoration(
                         borderRadius: BorderRadius.circular(18),
@@ -780,7 +799,7 @@ class _RearProbeViewState extends State<RearProbeView>
                   ),
                 ),
             ],
-          ),
+          ),]),
         ),
       ),
     );

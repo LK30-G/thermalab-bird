@@ -178,9 +178,12 @@ void main() {
       ];
       const short = {
         QuickAction.dualCamera: ('Dual', '双摄'),
-        QuickAction.orientation: ('Orientation', '方向'),
+        QuickAction.plateauHe: ('Sky', '抗天空'),
+        QuickAction.crosshair: ('Aim', '准星'),
+        QuickAction.highlight: ('Heat', '高亮'),
+        QuickAction.orientation: ('Turn', '方向'),
         QuickAction.focusAssist: ('Focus', '对焦'),
-        QuickAction.nightUi: ('Night UI', '夜观'),
+        QuickAction.nightUi: ('Night', '夜观'),
       };
       expect(QuickAction.values, hasLength(names.length));
       for (final action in QuickAction.values) {

@@ -1,15 +1,17 @@
+import 'dart:async';
 import 'package:flutter/material.dart';
 
 import '../probe/probe_controller.dart';
 import '../render/palette.dart';
 import 'night_ui.dart';
+import 'ui_tokens.dart';
 import '../render/geometry.dart';
 import '../render/scene_layout.dart';
 import '../render/thermal_enhance.dart';
 import 'app_strings.dart';
 
-const Color _gold = Color(0xFFD4A84B);
-const BorderRadius _radius = BorderRadius.all(Radius.circular(6));
+const Color _gold = amber;
+const BorderRadius _radius = chipRadius;
 
 enum EditPanelDock { top, left, right }
 
@@ -44,6 +46,14 @@ class EditPanel extends StatefulWidget {
 
 class _EditPanelState extends State<EditPanel> {
   bool _collapsed = false;
+  int _step = 1;
+  Timer? _repeat;
+
+  @override
+  void dispose() {
+    _repeat?.cancel();
+    super.dispose();
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -79,12 +89,13 @@ class _EditPanelState extends State<EditPanel> {
       children: [collapseBtn, doneBtn],
     );
     final Widget resetBtn = TextButton(
-      onPressed: () => layout(
-        const SceneLayout().copyWith(
+      onPressed: () {
+        layout(const SceneLayout().copyWith(
           showCrosshair: l.showCrosshair,
           crosshairPos: l.crosshairPos,
-        ),
-      ),
+        ));
+        offerUndo(context, 'Reset layout', () => c.setLayout(l));
+      },
       child: Text(AppStrings.of(context).text('Reset layout')),
     );
 
@@ -98,7 +109,7 @@ class _EditPanelState extends State<EditPanel> {
         padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
         decoration: BoxDecoration(
           color: nightColor(context, const Color(0xD9161619), Colors.black87),
-          borderRadius: const BorderRadius.all(Radius.circular(10)),
+          borderRadius: panelRadius,
           border: Border.all(
             color: nightColor(
               context,
@@ -124,7 +135,7 @@ class _EditPanelState extends State<EditPanel> {
               Wrap(
                 alignment: WrapAlignment.spaceBetween,
                 crossAxisAlignment: WrapCrossAlignment.center,
-                children: [collapseBtn, if (!_collapsed) resetBtn, doneBtn],
+                children: [collapseBtn, doneBtn],
               ),
             if (!_collapsed)
               Flexible(
@@ -133,12 +144,11 @@ class _EditPanelState extends State<EditPanel> {
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.stretch,
                     children: [
-                      if (side)
-                        Align(alignment: Alignment.centerLeft, child: resetBtn),
                       Text(
                         AppStrings.of(context).text(
                           side
                               ? 'Drag the clock or crosshair to move it. Colour bar sits in the margin in landscape.'
+                              : c.marginScale ? 'Drag the clock or crosshair to move it.'
                               : 'Drag the clock, colour bar or crosshair to move it.',
                         ),
                         style: TextStyle(
@@ -193,6 +203,9 @@ class _EditPanelState extends State<EditPanel> {
                             onTap: () =>
                                 layout(l.copyWith(showScale: !l.showScale)),
                           ),
+                          if (!side && l.showScale)
+                            _Toggle(label: AppStrings.of(context).text('Portrait scale in margin'),
+                              on: c.marginScale, onTap: () => c.setMarginScale(!c.marginScale)),
                           _Toggle(
                             icon: Icons.change_history,
                             label: AppStrings.of(context).text('Max'),
@@ -456,6 +469,7 @@ class _EditPanelState extends State<EditPanel> {
                             ),
                         ],
                       ),
+                      Align(alignment: Alignment.centerLeft, child: resetBtn),
                     ],
                   ),
                 ),
@@ -516,31 +530,41 @@ class _EditPanelState extends State<EditPanel> {
             c.layout.copyWith(showCrosshairTemp: !c.layout.showCrosshairTemp),
           ),
         ),
-        for (final (String arrow, String direction, int x, int y) in const [
-          ('↑', 'Up', 0, -1),
-          ('↓', 'Down', 0, 1),
-          ('←', 'Left', -1, 0),
-          ('→', 'Right', 1, 0),
-        ])
-          Tooltip(
-            message: strings.text(direction),
-            child: OutlinedButton(
-              style: OutlinedButton.styleFrom(
-                minimumSize: const Size(36, 36),
-                padding: EdgeInsets.zero,
-                tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-              ),
-              onPressed: width == 0 || height == 0 ? null : () => nudge(x, y),
-              child: Text(arrow),
-            ),
-          ),
+        SizedBox.square(dimension: 144, child: Stack(children: [
+          for (final (arrow, direction, x, y) in const [
+            ('↑', 'Up', 0, -1), ('↓', 'Down', 0, 1),
+            ('←', 'Left', -1, 0), ('→', 'Right', 1, 0),
+          ])
+            Align(alignment: Alignment(x.toDouble(), y.toDouble()),
+              child: GestureDetector(
+                onLongPressStart: width == 0 || height == 0 ? null : (_) {
+                  _repeat?.cancel();
+                  _repeat = Timer.periodic(const Duration(milliseconds: 95),
+                    (_) => nudge(x * _step, y * _step));
+                },
+                onLongPressEnd: (_) => _repeat?.cancel(),
+                onLongPressCancel: () => _repeat?.cancel(),
+                child: SizedBox.square(dimension: 48, child: OutlinedButton(
+                  style: OutlinedButton.styleFrom(padding: EdgeInsets.zero),
+                  onPressed: width == 0 || height == 0 ? null : () => nudge(x * _step, y * _step),
+                  child: Text(arrow, semanticsLabel: strings.text(direction)),
+                )),
+              )),
+          Center(child: SizedBox.square(dimension: 48, child: TextButton(
+            style: TextButton.styleFrom(padding: EdgeInsets.zero),
+            onPressed: () => setState(() => _step = _step == 1 ? 5 : 1),
+            child: Text('$_step px'),
+          ))),
+        ])),
         Text(
           'ΔX ${signed((pos.dx - .5) * width)}, ΔY ${signed((pos.dy - .5) * height)} px',
         ),
         TextButton(
-          onPressed: () => c.setLayout(
-            c.layout.copyWith(crosshairPos: const Offset(.5, .5)),
-          ),
+          onPressed: () {
+            c.setLayout(c.layout.copyWith(crosshairPos: const Offset(.5, .5)));
+            offerUndo(context, 'Centre crosshair',
+              () => c.setLayout(c.layout.copyWith(crosshairPos: pos)));
+          },
           child: Text(strings.text('Centre crosshair')),
         ),
       ],

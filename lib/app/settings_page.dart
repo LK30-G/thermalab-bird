@@ -13,6 +13,8 @@ import '../probe/probe_page.dart';
 import '../t2s/t2s_frame.dart' show CameraFamily;
 import 'app_strings.dart';
 import 'night_ui.dart';
+import 'rear_probe.dart';
+import 'ui_tokens.dart';
 import 'overlay_calibration_page.dart';
 import 'quick_actions.dart';
 
@@ -22,8 +24,10 @@ class SettingsPage extends StatelessWidget {
     required this.controller,
     required this.capture,
     required this.overlay,
+    this.rear,
   });
 
+  final RearProbeController? rear;
   final ProbeController controller;
   final CaptureService capture;
   final OverlayEngine overlay;
@@ -36,7 +40,7 @@ class SettingsPage extends StatelessWidget {
       builder: (context, _) {
         final l = AppStrings.of(context);
         void openDevice() =>
-            _openSettings(context, _DeviceCalibrationPage(c, overlay));
+            _openSettings(context, _DeviceCalibrationPage(c, overlay, rear));
         final range =
             '${c.fixedMin.toStringAsFixed(0)} … '
             '${c.fixedMax.toStringAsFixed(0)} °C';
@@ -56,7 +60,7 @@ class SettingsPage extends StatelessWidget {
           children: [
             _SettingsGroup(children: [_CameraStatus(c, onTap: openDevice)]),
             _SettingsGroup(
-              title: l.text('Viewing & controls'),
+              title: l.text('View & display'),
               icon: Icons.tune,
               children: [
                 _ChoiceRow<ScreenOrientationMode>(
@@ -80,28 +84,33 @@ class SettingsPage extends StatelessWidget {
                   value: c.focusAssistEnabled,
                   onChanged: c.setFocusAssistEnabled,
                 ),
-                SwitchListTile(
-                  title: Text(l.text('Visible alignment ring')),
-                  subtitle: Text(
-                    l.text(
-                      'Visible preview only. Drag in the viewer editor to calibrate. Never saved to photos or video.',
-                    ),
+                Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+                  SwitchListTile(
+                    title: Text(l.text('Visible alignment ring')),
+                    value: c.dualCenterGuide,
+                    onChanged: c.setDualCenterGuide,
                   ),
-                  value: c.dualCenterGuide,
-                  onChanged: c.setDualCenterGuide,
-                ),
-                if (c.dualCenterGuide)
-                  ListTile(
-                    dense: true,
-                    title: Text(l.text('Alignment ring position')),
-                    subtitle: Text(l.text(c.dualGuideIsCentered
-                        ? 'Centered · Open dual camera and tap Edit to calibrate'
-                        : 'Calibrated · Open dual camera and tap Edit to adjust')),
-                    trailing: c.dualGuideIsCentered ? null : TextButton(
-                      onPressed: c.resetDualGuidePos,
-                      child: Text(l.text('Reset')),
-                    ),
-                  ),
+                  if (c.dualCenterGuide)
+                    Padding(padding: const EdgeInsets.fromLTRB(16, 0, 16, 12),
+                      child: Row(children: [
+                        Expanded(child: Text(l.text(c.dualGuideIsCentered
+                          ? 'Centered · Open dual camera and tap Edit to calibrate'
+                          : 'Calibrated · Open dual camera and tap Edit to adjust'),
+                          style: Theme.of(context).textTheme.bodySmall)),
+                        if (!c.dualGuideIsCentered) TextButton(
+                          onPressed: c.resetDualGuidePos, child: Text(l.text('Reset'))),
+                      ])),
+                ]),
+                SwitchListTile(title: Text(l.text('Portrait scale in margin')),
+                  value: c.marginScale, onChanged: c.setMarginScale),
+                SwitchListTile(title: Text(l.text('Immersive pure view')),
+                  value: c.immersivePure, onChanged: c.setImmersivePure),
+              ],
+            ),
+            _SettingsGroup(
+              title: l.text('Keys & shortcuts'),
+              icon: Icons.touch_app_outlined,
+              children: [
                 SwitchListTile(
                   title: Text(l.text('Volume key shortcuts')),
                   subtitle: Text(
@@ -109,13 +118,6 @@ class SettingsPage extends StatelessWidget {
                   ),
                   value: c.volumeKeysEnabled,
                   onChanged: (v) => c.applySetting('volumeKeysEnabled', v),
-                ),
-                _ChoiceRow<QuickAction>(
-                  title: l.text('Toolbar shortcut button'),
-                  value: c.primaryToolbarAction,
-                  options: QuickAction.values,
-                  label: l.quickActionName,
-                  onChanged: c.setPrimaryToolbarAction,
                 ),
                 ListTile(
                   title: Text(l.text('Viewer shortcuts')),
@@ -128,7 +130,7 @@ class SettingsPage extends StatelessWidget {
               ],
             ),
             _SettingsGroup(
-              title: l.text('Image & temperature'),
+              title: l.text('Temperature & data'),
               icon: Icons.thermostat,
               children: [
                 SwitchListTile(
@@ -183,32 +185,6 @@ class SettingsPage extends StatelessWidget {
                   ),
                 ),
                 ListTile(
-                  leading: const Icon(Icons.edit_note),
-                  title: Text(l.text('Appearance & enhancement')),
-                  subtitle: Text(
-                    l.text(
-                      'Adjust palette, highlight band, super-resolution, sharpening, DDE, anti-sky, label outline and layout via the top-right edit button on the main screen.',
-                    ),
-                  ),
-                ),
-              ],
-            ),
-            _SettingsGroup(
-              title: l.text('Hardware & sharing'),
-              icon: Icons.devices_other,
-              children: [
-                ListTile(
-                  title: Text(l.text('Device & calibration')),
-                  subtitle: Text(
-                    l.text('Auto shutter {0} · Shading {1}', [
-                      l.text(c.autoShutter ? 'on' : 'off'),
-                      l.text(c.flatField != null ? 'calibrated' : 'not set'),
-                    ]),
-                  ),
-                  trailing: const Icon(Icons.chevron_right),
-                  onTap: openDevice,
-                ),
-                ListTile(
                   title: Text(l.text('Recording & sharing')),
                   subtitle: capture.streaming
                       ? _ViewerCount(
@@ -225,7 +201,7 @@ class SettingsPage extends StatelessWidget {
               ],
             ),
             _SettingsGroup(
-              title: l.text('General'),
+              title: l.text('Appearance & general'),
               icon: Icons.settings_outlined,
               children: [
                 _ChoiceRow<AppLanguage>(
@@ -304,44 +280,42 @@ class _AppIconTileState extends State<_AppIconTile> {
 
   Future<void> choose() async {
     final l = AppStrings.of(context);
-    final id = await showDialog<String>(
-      context: context,
-      builder: (context) => AlertDialog(
-        title: Text(l.text('App icon')),
-        content: SizedBox(
-          width: 280,
-          child: GridView.count(
-            shrinkWrap: true,
-            crossAxisCount: 2,
-            mainAxisSpacing: 8,
-            crossAxisSpacing: 8,
+    final id = await showModalBottomSheet<String>(
+      context: context, showDragHandle: true, useSafeArea: true,
+      isScrollControlled: true,
+      constraints: const BoxConstraints(maxWidth: 420),
+      builder: (context) => SafeArea(child: ListView(
+        shrinkWrap: true, padding: const EdgeInsets.fromLTRB(20, 0, 20, 24),
+        children: [
+          Text(l.text('App icon'), style: Theme.of(context).textTheme.titleLarge),
+          const SizedBox(height: 8),
+          Text(l.text('Launcher refresh may take a few seconds.')),
+          const SizedBox(height: 16),
+          GridView.count(shrinkWrap: true, primary: false,
+            physics: const NeverScrollableScrollPhysics(),
+            crossAxisCount: 2, mainAxisSpacing: 12, crossAxisSpacing: 12,
             children: [
               for (final entry in names.entries)
-                Material(
-                  color: current == entry.key
-                      ? Theme.of(context).colorScheme.secondaryContainer
-                      : Colors.transparent,
-                  borderRadius: BorderRadius.circular(16),
-                  clipBehavior: Clip.antiAlias,
-                  child: InkWell(
+                Material(borderRadius: cardRadius,
+                  color: current == entry.key ? Theme.of(context).colorScheme.secondaryContainer
+                      : Theme.of(context).colorScheme.surfaceContainerHigh,
+                  child: InkWell(borderRadius: cardRadius,
                     onTap: () => Navigator.pop(context, entry.key),
-                    child: Semantics(
-                      selected: current == entry.key,
-                      child: Padding(
-                        padding: const EdgeInsets.all(8),
-                        child: Column(children: [
-                          Expanded(child: FittedBox(child: preview(entry.key, 88))),
-                          const SizedBox(height: 6),
-                          FittedBox(child: Text(l.text(entry.value))),
-                        ]),
-                      ),
-                    ),
-                  ),
-                ),
-            ],
-          ),
-        ),
-      ),
+                    child: Semantics(selected: current == entry.key,
+                      child: Stack(fit: StackFit.expand, children: [
+                        Padding(padding: const EdgeInsets.all(12),
+                          child: Column(children: [
+                            Expanded(child: FittedBox(child: preview(entry.key, 88))),
+                            const SizedBox(height: 6),
+                            FittedBox(child: Text(l.text(entry.value))),
+                          ])),
+                        if (current == entry.key) Positioned(right: 8, top: 8,
+                          child: Icon(Icons.check_circle, color: Theme.of(context).colorScheme.primary)),
+                      ])),
+                  )),
+            ]),
+        ],
+      )),
     );
     if (!mounted || id == null || id == current) return;
     setState(() => changing = true);
@@ -375,50 +349,63 @@ class _ViewerShortcutsPage extends StatelessWidget {
     listenable: c,
     builder: (context, _) {
       final l = AppStrings.of(context);
+      final actions = [...c.quickActions,
+        ...QuickAction.values.where((a) => !c.quickActions.contains(a))];
       return _SettingsScaffold(
         title: l.text('Viewer shortcuts'),
         actions: [
-          TextButton(
-            onPressed: () => c.setQuickActions(QuickAction.defaults),
-            child: Text(l.text('Reset defaults')),
-          ),
+          TextButton(onPressed: () {
+            final previous = c.quickActions;
+            final primary = c.primaryToolbarAction;
+            c.setQuickActions(QuickAction.defaults);
+            c.setPrimaryToolbarAction(QuickAction.defaultPrimaryAction);
+            offerUndo(context, 'Reset defaults', () {
+              c.setQuickActions(previous);
+              c.setPrimaryToolbarAction(primary);
+            });
+          }, child: Text(l.text('Reset defaults'))),
         ],
         children: [
-          Padding(
-            padding: const EdgeInsets.fromLTRB(6, 4, 6, 14),
-            child: Text(
-              l.text(
-                'Shown in the margin bar next to the shutter; scrolls when full.',
-              ),
-            ),
-          ),
-          _SettingsGroup(
-            children: [
-              for (final action in QuickAction.values)
-                CheckboxListTile(
-                  secondary: Icon(switch (action) {
-                    QuickAction.palette => Icons.palette_outlined,
-                    QuickAction.enhanceMode => Icons.auto_awesome,
-                    QuickAction.plateauHe => Icons.cloud_outlined,
-                    QuickAction.crosshair => Icons.my_location,
-                    QuickAction.orientation => Icons.screen_rotation,
-                    QuickAction.fixedScale => Icons.lock_outline,
-                    QuickAction.zoom => Icons.zoom_in,
-                    QuickAction.focusAssist => Icons.center_focus_strong,
-                    QuickAction.nightUi => Icons.dark_mode_outlined,
-                    QuickAction.highlight => Icons.thermostat,
-                    QuickAction.shutter => Icons.camera_alt_outlined,
-                    QuickAction.dualCamera => Icons.switch_video_outlined,
-                  }),
+          _SettingsGroup(children: [
+                _ChoiceRow<QuickAction>(
+                  title: l.text('Toolbar shortcut button'),
+                  value: c.primaryToolbarAction,
+                  options: QuickAction.values,
+                  label: l.quickActionName,
+                  onChanged: c.setPrimaryToolbarAction,
+                ),
+          ]),
+          _SettingsGroup(children: [
+            ReorderableListView.builder(
+              shrinkWrap: true, primary: false,
+              physics: const NeverScrollableScrollPhysics(),
+              buildDefaultDragHandles: false,
+              itemCount: actions.length,
+              onReorderItem: (from, to) {
+                final order = [...actions];
+                order.insert(to, order.removeAt(from));
+                c.setQuickActions(order.where(c.quickActions.contains).toList());
+              },
+              itemBuilder: (context, index) {
+                final action = actions[index];
+                final selected = c.quickActions.contains(action);
+                return CheckboxListTile(key: ValueKey(action),
+                  secondary: Row(mainAxisSize: MainAxisSize.min, children: [
+                    if (selected) ReorderableDragStartListener(index: index,
+                      child: const SizedBox.square(dimension: 48, child: Icon(Icons.drag_handle))),
+                    Icon(action.icon),
+                  ]),
                   title: Text(l.quickActionName(action)),
-                  value: c.quickActions.contains(action),
+                  subtitle: action == c.primaryToolbarAction ? Text(l.text('Primary button')) : null,
+                  value: selected,
                   onChanged: (checked) => c.setQuickActions([
                     ...c.quickActions.where((value) => value != action),
                     if (checked == true) action,
                   ]),
-                ),
-            ],
-          ),
+                );
+              },
+            ),
+          ]),
         ],
       );
     },
@@ -468,7 +455,8 @@ class _CameraStatus extends StatelessWidget {
 }
 
 class _DeviceCalibrationPage extends StatelessWidget {
-  const _DeviceCalibrationPage(this.c, this.overlay);
+  const _DeviceCalibrationPage(this.c, this.overlay, this.rear);
+  final RearProbeController? rear;
 
   final ProbeController c;
   final OverlayEngine overlay;
@@ -483,11 +471,6 @@ class _DeviceCalibrationPage extends StatelessWidget {
       return _SettingsScaffold(
         title: l.text('Device & calibration'),
         children: [
-          _SettingsGroup(
-            title: l.text('Camera status'),
-            icon: Icons.videocam_outlined,
-            children: [_CameraStatus(c)],
-          ),
           _SettingsGroup(
             title: l.text('Shutter & lens shading'),
             icon: Icons.camera_outlined,
@@ -600,6 +583,11 @@ class _DeviceCalibrationPage extends StatelessWidget {
             title: l.text('Advanced diagnostics'),
             icon: Icons.monitor_heart_outlined,
             children: [
+              if (rear != null)
+                ListTile(
+                  title: Text(l.text('Dual camera diagnostics')),
+                  onTap: () => showRearProbeDetailsDialog(context, rear!, uiTurns: c.effectiveUiTurns),
+                ),
               ListTile(
                 title: Text(l.text('Diagnostics')),
                 subtitle: Text(
@@ -689,7 +677,7 @@ class _RecordingSharingPage extends StatelessWidget {
                   }
                 },
               ),
-              SwitchListTile(
+              if (capture.streaming) SwitchListTile(
                 title: Text(l.text('Require access PIN')),
                 subtitle: Text(
                   l.text(
@@ -841,7 +829,7 @@ class _SettingsScaffold extends StatelessWidget {
           constraints: const BoxConstraints(maxWidth: _settingsWidth),
           child: ListView(
             padding: const EdgeInsets.fromLTRB(16, 12, 16, 28),
-            children: children,
+            children: [Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: children)],
           ),
         ),
       ),
@@ -891,7 +879,7 @@ class _SettingsGroup extends StatelessWidget {
               scheme.surfaceContainer,
             ),
             shape: RoundedRectangleBorder(
-              borderRadius: BorderRadius.circular(16),
+              borderRadius: cardRadius,
               side: BorderSide(
                 color: nightColor(
                   context,
@@ -951,7 +939,7 @@ class _ChoiceRow<T> extends StatelessWidget {
         context: context,
         constraints: const BoxConstraints(maxWidth: _settingsWidth),
         shape: const RoundedRectangleBorder(
-          borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
+          borderRadius: sheetRadius,
         ),
         isScrollControlled: true,
         useSafeArea: true,

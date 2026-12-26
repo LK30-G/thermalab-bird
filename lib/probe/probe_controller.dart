@@ -388,6 +388,21 @@ class ProbeController extends ChangeNotifier {
   double _zoomFactor = 1;
   double get zoomFactor => _zoomFactor;
 
+  bool marginScale = true;
+  bool immersivePure = false;
+
+  Future<void> setMarginScale(bool enabled) async {
+    marginScale = enabled;
+    notifyListeners();
+    await (await SharedPreferences.getInstance()).setBool('marginScale', enabled);
+  }
+
+  Future<void> setImmersivePure(bool enabled) async {
+    immersivePure = enabled;
+    notifyListeners();
+    await (await SharedPreferences.getInstance()).setBool('immersivePure', enabled);
+  }
+
   bool focusAssistEnabled = true;
   bool dualCenterGuide = true;
   ui.Offset dualGuidePos = const ui.Offset(.5, .5);
@@ -466,6 +481,7 @@ class ProbeController extends ChangeNotifier {
         streaming &&
         !busy &&
         canTriggerShutter) {
+      HapticFeedback.selectionClick();
       await runShutterCorrection();
     }
   }
@@ -712,6 +728,8 @@ class ProbeController extends ChangeNotifier {
       _guideAxis(prefs.get('dualGuideY')),
     );
     dualCenterGuide = prefs.getBool('dualCenterGuide') ?? true;
+    marginScale = prefs.getBool('marginScale') ?? true;
+    immersivePure = prefs.getBool('immersivePure') ?? false;
     focusAssistEnabled = prefs.getBool('focusAssistEnabled') ?? true;
     appLanguage = AppLanguage.parse(prefs.get('appLanguage'));
     primaryToolbarAction = QuickAction.parsePrimary(prefs.get('primaryToolbarAction'));

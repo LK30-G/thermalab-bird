@@ -43,28 +43,9 @@ class AppStrings {
     AppLanguage.en => 'English',
   };
 
-  String quickActionName(QuickAction action) => text(switch (action) {
-    QuickAction.palette => 'Palette',
-    QuickAction.enhanceMode => 'Enhance',
-    QuickAction.plateauHe => 'Anti-sky',
-    QuickAction.crosshair => 'Crosshair',
-    QuickAction.orientation => 'Screen orientation',
-    QuickAction.fixedScale => 'AE lock',
-    QuickAction.zoom => 'Zoom',
-    QuickAction.focusAssist => 'Focus assist',
-    QuickAction.nightUi => 'Night vision UI',
-    QuickAction.highlight => 'Highlight',
-    QuickAction.shutter => 'Shutter',
-    QuickAction.dualCamera => 'Dual camera',
-  });
+  String quickActionName(QuickAction action) => text(action.metadata.name);
 
-  String quickActionShortName(QuickAction action) => switch (action) {
-    QuickAction.orientation => text('Orientation'),
-    QuickAction.focusAssist => text('Focus'),
-    QuickAction.nightUi => text('Night UI'),
-    QuickAction.dualCamera => text('Dual'),
-    _ => quickActionName(action),
-  };
+  String quickActionShortName(QuickAction action) => text(action.metadata.short);
 
   String orientationName(String mode, {bool short = false}) =>
       text(switch (mode) {
@@ -269,7 +250,7 @@ class AppStrings {
     'Display': '显示',
     'Language': '语言',
     'Screen orientation': '屏幕方向',
-    'Viewer shortcuts': '主界面快捷栏',
+    'Viewer shortcuts': '主界面快捷操作',
     'Toolbar shortcut button': '拍照键旁快捷按钮',
     'Shown in the margin bar next to the shutter; scrolls when full.':
         '显示在拍照区旁的黑边栏中，超出时可滑动。',
@@ -383,6 +364,25 @@ class AppStrings {
     'Ironbow owl': '铁红萌鸮',
     'Forest owl': '森系萌鸮',
     'Could not change app icon': '无法切换应用图标',
+    'View & display': '取景与显示',
+    'Keys & shortcuts': '按键与快捷操作',
+    'Temperature & data': '测温与数据',
+    'Appearance & general': '外观与通用',
+    'Portrait scale in margin': '竖屏温标外置',
+    'Immersive pure view': '纯屏隐藏系统栏',
+    'Double-tap or Back to exit': '双击 / 返回退出',
+    'Tap exit or Back': '轻触退出按钮 / 返回退出',
+    'Pure view': '纯屏',
+    'Exit pure view': '退出纯屏',
+    'Undo': '撤销',
+    'Primary button': '已设为主按钮',
+    'Launcher refresh may take a few seconds.': '桌面图标刷新可能需要几秒。',
+    'Sky': '抗天空',
+    'Aim': '准星',
+    'Drag the clock or crosshair to move it.': '拖动时钟或准星即可移动。',
+    'Turn': '方向',
+    'Night': '夜观',
+    'Heat': '高亮',
     'About': '关于',
     'Point the camera at a surface that has the same temperature everywhere: a plain wall, a closed door, or a sheet of paper held a few centimetres in front of the lens (blurry is fine). Keep it filling the whole picture and hold still for about three seconds.':
         '将热像仪对准温度均匀的平墙、关闭的门，或放在镜头前几厘米的纸张。让表面填满整个画面（模糊也可以），保持静止约三秒。',
