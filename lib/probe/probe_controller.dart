@@ -663,6 +663,7 @@ class ProbeController extends ChangeNotifier {
 
   /// The shutter takes a moment to open again; frames in that window still
   /// show the shutter and are not displayed.
+  DateTime? _v1ReadyAt;
   final Stopwatch _shutterReleased = Stopwatch();
 
   /// Sensor temperature change that triggers a new shutter correction.
@@ -1300,7 +1301,7 @@ class ProbeController extends ChangeNotifier {
     if (settings.revision == HardwareRevision.v2) {
       await runShutterCorrection();
     } else {
-      if (!coldPreview || autoShutter) triggerShutter();
+      if (!coldPreview || autoShutter) triggerShutter(startup: true);
       if (!_isCurrent(gen) || !streaming) return;
       _correctionAttempted = true;
       notifyListeners();
@@ -1417,6 +1418,7 @@ class ProbeController extends ChangeNotifier {
     _pollTimer?.cancel();
     _pollTimer = null;
     _shutterHoldToken = 0;
+    _v1ReadyAt = null;
     _shutterReleased.stop();
     _coldGuard.reset();
     _coldHeld = 0;
@@ -1487,7 +1489,7 @@ class ProbeController extends ChangeNotifier {
     }
   }
 
-  void triggerShutter() {
+  void triggerShutter({bool startup = false}) {
     final gen = _connectGen;
     final failed = coldShutterFailed;
     final sent = _coldGuard.tryShutter(
@@ -1496,6 +1498,7 @@ class ProbeController extends ChangeNotifier {
       () => _isCurrent(gen) && streaming,
     );
     if (sent) {
+      if (startup) _v1ReadyAt = _now().add(const Duration(milliseconds: 1200));
       if (coldPreview) {
         _shutterReleased
           ..reset()
@@ -1829,29 +1832,32 @@ class ProbeController extends ChangeNotifier {
     notifyListeners();
   }
 
-  String get _calibrationKey {
+  String get _calibrationKey => _calibrationFor(resolvedSerial.serial);
+  String _calibrationFor(String serial) {
     final UvcUsbDevice? d = device;
     final String unit = d == null
         ? 'unknown'
-        : '${usbId(d.vendorId, d.productId)}.${d.serialNumber}';
+        : '${usbId(d.vendorId, d.productId)}.$serial';
     return 'calibration.$unit.${settings.revision.name}.'
         '${settings.shutterSource.name}';
   }
 
-  String get _flatFieldKey {
+  String get _flatFieldKey => _flatFieldFor(resolvedSerial.serial);
+  String _flatFieldFor(String serial) {
     final UvcUsbDevice? d = device;
     return d == null
         ? 'flatField.unknown'
-        : 'flatField.${usbId(d.vendorId, d.productId)}.${d.serialNumber}';
+        : 'flatField.${usbId(d.vendorId, d.productId)}.$serial';
   }
 
   Future<void> _loadFlatField() async {
     final int gen = _connectGen;
     final SharedPreferences prefs = await SharedPreferences.getInstance();
     if (!_isCurrent(gen)) return;
-    final String? json = prefs.getString(_flatFieldKey);
+    final String? json = prefs.getString(_flatFieldKey) ??
+        prefs.getString(_flatFieldFor(''));
     flatField = null;
-    if (json == null) return;
+    if (json == null || json.isEmpty) return;
     final Map<String, dynamic> m = jsonDecode(json) as Map<String, dynamic>;
     flatField = FlatField.fromCoefficients(
       (m['w'] as num).toInt(),
@@ -1864,7 +1870,8 @@ class ProbeController extends ChangeNotifier {
   Future<void> resetFlatField() async {
     flatField = null;
     final SharedPreferences prefs = await SharedPreferences.getInstance();
-    await prefs.remove(_flatFieldKey);
+    // A per-device tombstone prevents resurrecting a shared legacy map.
+    await prefs.setString(_flatFieldKey, '');
     log('Lens shading correction removed');
   }
 
@@ -1952,7 +1959,8 @@ class ProbeController extends ChangeNotifier {
     if (!_isCurrent(gen)) return;
     final SharedPreferences prefs = await SharedPreferences.getInstance();
     if (!_isCurrent(gen)) return;
-    final String? json = prefs.getString(_calibrationKey);
+    final String? json = prefs.getString(_calibrationKey) ??
+        prefs.getString(_calibrationFor(''));
     double shutterOffset = 0;
     double userOffset = 0;
     if (json != null) {
@@ -2096,8 +2104,13 @@ class ProbeController extends ChangeNotifier {
       return;
     }
     _consecutiveStreamErrors = 0;
+    if (_v1ReadyAt != null && _now().isBefore(_v1ReadyAt!)) return;
+    _v1ReadyAt = null;
     if (!_acceptColdFrame(decoded)) return;
+    final firstSerial = resolvedSerial.isEmpty &&
+        (decoded.meta?.serialNumber.isNotEmpty ?? false);
     frame = decoded;
+    if (firstSerial) unawaited(_loadCalibration());
     _process(decoded);
   }
 
@@ -2222,7 +2235,8 @@ class ProbeController extends ChangeNotifier {
         ff.width == f.width &&
         ff.height == f.height;
     final bool useCorrection =
-        settings.revision == HardwareRevision.v2 && correction != null;
+        settings.revision == HardwareRevision.v2 && correction != null &&
+        correction!.width == f.width && correction!.height == f.height;
     if ((useCorrection || useFlatField) && _processedScratch.length != n) {
       _processedScratch = Uint16List(n);
     }
@@ -2262,6 +2276,9 @@ class ProbeController extends ChangeNotifier {
             ),
           );
 
+    final bool relative = coldPreview;
+    final bool showTemp = !relative && displaySource == DisplaySource.temperature;
+    int valid = 0;
     int minC = 1 << 30;
     int maxC = -1;
     int minI = 0;
@@ -2271,9 +2288,11 @@ class ProbeController extends ChangeNotifier {
     final histogram = _histogram..fillRange(0, kTableSize, 0);
     for (int i = 0; i < n; i++) {
       final int v = counts[i].clamp(0, kTableSize - 1);
-      histogram[v]++;
       sum += v;
       sumSq += v.toDouble() * v;
+      if (!relative && !t.values[v].isFinite) continue;
+      histogram[v]++;
+      valid++;
       if (v < minC) {
         minC = v;
         minI = i;
@@ -2289,10 +2308,12 @@ class ProbeController extends ChangeNotifier {
     // Robust display range: 0.5% / 99.5% in linear mode; 0.1% / 99.9% when
     // Plateau HE is enabled so small hot wildlife targets are not clipped
     // while large cold-sky regions are compressed by the plateau curve.
-    final bool relative = coldPreview;
+    if (valid == 0) {
+      minC = maxC = counts.first;
+    }
     final bool usePlateau = plateauHe && !fixedScale && !relative;
-    final int lowCount = _percentile(histogram, n, usePlateau ? 0.001 : 0.005);
-    final int highCount = _percentile(histogram, n, usePlateau ? 0.999 : 0.995);
+    final int lowCount = _percentile(histogram, valid, usePlateau ? 0.001 : 0.005);
+    final int highCount = _percentile(histogram, valid, usePlateau ? 0.999 : 0.995);
 
     final (int, int) center = (f.width ~/ 2, f.height ~/ 2);
     final int centerCount = _spotCount(counts, f.width, f.height, center);
@@ -2302,11 +2323,8 @@ class ProbeController extends ChangeNotifier {
       pointCount = _spotCount(counts, f.width, f.height, point!);
     }
 
-    final bool showTemp =
-        !relative && displaySource == DisplaySource.temperature &&
-        !t.lookup(centerCount).isNaN;
-    double low = t.lookup(lowCount);
-    double high = t.lookup(highCount);
+    double low = valid == 0 ? 0 : t.lookup(lowCount);
+    double high = valid == 0 ? minSpan : t.lookup(highCount);
     if (low > high) (low, high) = (high, low);
     final double rawSpan = high - low;
     if (relative) {
@@ -2409,6 +2427,11 @@ class ProbeController extends ChangeNotifier {
     final Uint16List shown = displaySource == DisplaySource.rawCounts
         ? f.counts
         : counts;
+    // Keep decoding metadata for startup, but never display unsettled V1 frames.
+    if (_v1ReadyAt != null || (!relative && family == CameraFamily.xtherm &&
+        settings.revision == HardwareRevision.v1 && !_correctionAttempted)) {
+      return;
+    }
     if (_rendering) skippedLiveRenders++;
     _render(
       shown,
@@ -2439,11 +2462,11 @@ class ProbeController extends ChangeNotifier {
     final (int, int) newHot = (maxIndex % width, maxIndex ~/ width);
     final (int, int) newCold = (minIndex % width, minIndex ~/ width);
     final (int, int)? hot = _hotTarget;
-    if (hot == null || tempAt(newHot) - tempAt(hot) > markerHysteresis) {
+    if (hot == null || tempAt(hot).isNaN || tempAt(newHot) - tempAt(hot) > markerHysteresis) {
       _hotTarget = newHot;
     }
     final (int, int)? cold = _coldTarget;
-    if (cold == null || tempAt(cold) - tempAt(newCold) > markerHysteresis) {
+    if (cold == null || tempAt(cold).isNaN || tempAt(cold) - tempAt(newCold) > markerHysteresis) {
       _coldTarget = newCold;
     }
     hotMarker = _glide(hotMarker, _hotTarget!);
@@ -2459,7 +2482,7 @@ class ProbeController extends ChangeNotifier {
   }
 
   int _percentile(Uint32List histogram, int total, double q) {
-    final int target = (total * q).round();
+    final int target = math.min(total - 1, (total * q).round());
     int acc = 0;
     for (int i = 0; i < histogram.length; i++) {
       acc += histogram[i];

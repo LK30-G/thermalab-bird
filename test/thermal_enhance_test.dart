@@ -39,6 +39,22 @@ double _stdDev(List<double> values) {
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
+  test('colour scale has one stop per 17 palette steps', () {
+    final stops = colourScaleStops(Palette.whiteHot);
+    expect(stops.length, 16);
+    for (var i = 0; i < stops.length; i++) {
+      expect(stops[i].toARGB32() & 255, 255 - 17 * i);
+    }
+  });
+
+  test('missing support does not pull a flat edge towards the scene mean', () {
+    final temps = Float32List.fromList([10, 10, 10, double.nan, double.nan, 70, 70]);
+    final (base, detail) = GuidedDdeFilter(radius: 1).decompose(temps, 7, 1);
+    expect(base[2], closeTo(10, .0001));
+    expect(detail[2], closeTo(0, .0001));
+    expect(base[3], isNaN);
+  });
+
   group('16-bit scalar packing', () {
     test('round-trips endpoints, midpoint, and clamps out-of-range values', () {
       expect(unpackScalar16(packScalar16(0.0)), closeTo(0.0, 1e-6));
@@ -154,9 +170,8 @@ void main() {
         <int>[for (int i = 0; i < 400; i++) i < 40 ? 100 : 200],
       );
 
-      final Float32List c1 = Float32List.fromList(
-        eq.updateFromCounts(counts: darkScene, loCount: 100, hiCount: 200),
-      );
+      final c1 = eq.updateFromCounts(counts: darkScene, loCount: 100, hiCount: 200);
+      final snapshot = Float32List.fromList(c1);
       final Float32List c2 = Float32List.fromList(
         eq.updateFromCounts(counts: brightScene, loCount: 100, hiCount: 200),
       );
@@ -166,6 +181,7 @@ void main() {
         fresh.updateFromCounts(counts: brightScene, loCount: 100, hiCount: 200),
       );
 
+      expect(c1, snapshot);
       final double midC1 = c1[128];
       final double midC2 = c2[128];
       final double midTarget = target[128];

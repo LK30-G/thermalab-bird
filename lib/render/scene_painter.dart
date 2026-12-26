@@ -810,6 +810,10 @@ class MarginColourScalePainter extends CustomPainter {
       nightUi != oldDelegate.nightUi;
 }
 
+List<Color> colourScaleStops(Palette palette) => [
+  for (int i = 255; i >= 0; i -= 17) Color(_rgbaToArgb(palette.rgba[i])),
+];
+
 void _paintColourScale(
   Canvas canvas,
   _ScaleGeometry g,
@@ -840,10 +844,7 @@ void _paintColourScale(
     );
   }
 
-  final List<Color> colors = <Color>[
-    for (int i = 255; i >= 0; i -= 17) Color(_rgbaToArgb(palette.rgba[i])),
-    Color(_rgbaToArgb(palette.rgba[0])),
-  ];
+  final colors = colourScaleStops(palette);
   canvas.drawRect(
     bar,
     Paint()
