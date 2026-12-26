@@ -4,6 +4,8 @@
 
 # thermaLab Bird
 
+**English** | [简体中文](README.zh-CN.md)
+
 thermaLab Bird is a GPL-3.0 fork of [thezenox/thermaLab](https://github.com/thezenox/thermaLab)
 for finding birds at night and observing wildlife in the field with an Android
 phone and a USB-C thermal camera. It supports the InfiRay T2S+, P2 Pro,
