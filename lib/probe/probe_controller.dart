@@ -566,6 +566,7 @@ class ProbeController extends ChangeNotifier {
   bool get coldShutterFailed => _coldGuard.shutterFailed;
   bool get coldPreview => _coldGuard.active;
   int _coldHeld = 0;
+  double _p85Temp = double.nan;
   final GuidedDdeFilter _ddeFilter = GuidedDdeFilter();
   Float32List _tempScratch = Float32List(0);
   Float32List _normScratch = Float32List(0);
@@ -2329,6 +2330,9 @@ class ProbeController extends ChangeNotifier {
     if (valid == 0) {
       minC = maxC = counts.first;
     }
+    _p85Temp = showTemp && valid > 0
+        ? t.lookup(_percentile(histogram, valid, .85))
+        : double.nan;
     final bool usePlateau = plateauHe && !fixedScale && !relative;
     final int lowCount = _percentile(histogram, valid, usePlateau ? 0.001 : 0.005);
     final int highCount = _percentile(histogram, valid, usePlateau ? 0.999 : 0.995);
@@ -2547,7 +2551,8 @@ class ProbeController extends ChangeNotifier {
     final scalarPixels = buildScalar ? _scalarScratch : null;
     if (byTemperature) {
       final double span = math.max(hi - lo, 0.5);
-      final bool useDde = enhanceMode == EnhanceMode.v2 && ddeStrength > 0.001;
+      final bird = enhanceMode == EnhanceMode.bird;
+      final useDde = (bird || enhanceMode == EnhanceMode.v2) && ddeStrength > .001;
       if (useDde) {
         final int n = w * h;
         if (_tempScratch.length < n) {
@@ -2559,16 +2564,30 @@ class ProbeController extends ChangeNotifier {
         for (int i = 0; i < n; i++) {
           temps[i] = t.values[counts[i].clamp(0, kTableSize - 1)];
         }
-        _ddeFilter.enhanceToNormalized(
-          temps: temps,
-          width: w,
-          height: h,
-          loTemp: lo,
-          hiTemp: hi,
-          strength: ddeStrength,
-          toneCurve: toneCurve,
-          outNormalized: norms,
-        );
+        if (bird) {
+          _ddeFilter.enhanceBirdToNormalized(
+            warmRefTemp: _p85Temp,
+            temps: temps,
+            width: w,
+            height: h,
+            loTemp: lo,
+            hiTemp: hi,
+            strength: ddeStrength,
+            toneCurve: toneCurve,
+            outNormalized: norms,
+          );
+        } else {
+          _ddeFilter.enhanceToNormalized(
+            temps: temps,
+            width: w,
+            height: h,
+            loTemp: lo,
+            hiTemp: hi,
+            strength: ddeStrength,
+            toneCurve: toneCurve,
+            outNormalized: norms,
+          );
+        }
         for (int i = 0; i < n; i++) {
           final double norm = norms[i];
           if (norm.isNaN) {

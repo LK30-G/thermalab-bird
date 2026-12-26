@@ -39,6 +39,90 @@ double _stdDev(List<double> values) {
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
+  group('Bird enhancement', () {
+    const w = 64, h = 48;
+    final filter = GuidedDdeFilter();
+    Float32List render(Float32List input) {
+      final out = Float32List(w * h);
+      filter.enhanceBirdToNormalized(
+        temps: input, width: w, height: h, loTemp: -20, hiTemp: 35,
+        strength: .6, warmRefTemp: 11, outNormalized: out,
+      );
+      return out;
+    }
+
+    test('empty canopy and thin branches against night sky stay neutral', () {
+      final temps = Float32List(w * h)..fillRange(0, w * h, 11);
+      temps.fillRange(0, w * 24, -20);
+      for (int y = 4; y < 24; y++) {
+        temps[y * w + 30] = 11;
+      }
+      final out = render(temps);
+      var error = 0.0;
+      for (int i = 0; i < out.length; i++) {
+        error = math.max(error, (out[i] * 55 - 20 - temps[i]).abs());
+      }
+      expect(error, lessThan(.031));
+      // ignore: avoid_print
+      print('Branch max display-equivalent error: $error');
+    });
+
+    test('3x3 warm target gains contrast despite a hotter distractor', () {
+      final temps = Float32List(w * h)..fillRange(0, w * h, 11);
+      temps.fillRange(0, w * 10, -20);
+      final target = <int>[];
+      for (int y = 24; y < 27; y++) {
+        for (int x = 24; x < 27; x++) {
+          target.add(y * w + x);
+          temps[y * w + x] = 16;
+          temps[y * w + x + 24] = 35;
+        }
+      }
+      final out = render(temps);
+      final contrast = target.map((i) => out[i]).reduce((a,b) => a+b) / 9 - out[25*w+8];
+      final gain = contrast / (5 / 55);
+      // ignore: avoid_print
+      print('Target contrast gain: $gain');
+      expect(gain, greaterThanOrEqualTo(1.5));
+    });
+
+    test('invalid regions remain isolated and input bytes stay intact', () {
+      final temps = Float32List(w*h)..fillRange(0, w*h, 11);
+      temps.fillRange(0, w * 12, double.nan);
+      final before = Uint8List.fromList(temps.buffer.asUint8List());
+      final out = render(temps);
+      expect(temps.buffer.asUint8List(), before);
+      expect(out.take(w*12), everyElement(isNaN));
+      expect(out.skip(w*12), everyElement(closeTo(31/55, 1e-6)));
+    });
+
+    test('dual plateau preserves a 15-pixel tail and strict ordering', () {
+      final counts = Uint16List.fromList([
+        for (var i = 0; i < 49000; i++) i % 80 + 20,
+        for (var i = 0; i < 15; i++) 220 + i,
+      ]);
+      Float32List curve(PlateauEqualizer eq) =>
+          eq.updateFromCounts(counts: counts, loCount: 0, hiCount: 255);
+      final old = curve(PlateauEqualizer(plateauFactor: 4, lowerPlateauFactor: 0, maxHeBlend: .45));
+      final dual = curve(PlateauEqualizer());
+      for (int i = 1; i < dual.length; i++) {
+        expect(dual[i], greaterThan(dual[i-1]));
+      }
+      double tail(Float32List c) => c[234] - c[219];
+      // ignore: avoid_print
+      print('Tail share: ${tail(old)} -> ${tail(dual)}');
+      expect(tail(dual), greaterThan(tail(old)));
+      expect(tail(dual), greaterThan(tail(curve(PlateauEqualizer(lowerPlateauFactor: 0)))));
+    });
+
+    test('Bird preference survives reload', () async {
+      SharedPreferences.setMockInitialValues({});
+      final prefs = await SharedPreferences.getInstance();
+      await ThermalEnhanceConfig.fromPrefs(prefs).copyWith(enhanceMode: EnhanceMode.bird).saveToPrefs(prefs);
+      expect(ThermalEnhanceConfig.fromPrefs(prefs).enhanceMode, EnhanceMode.bird);
+    });
+  });
+
   test('colour scale has one stop per 17 palette steps', () {
     final stops = colourScaleStops(Palette.whiteHot);
     expect(stops.length, 16);
@@ -371,7 +455,7 @@ void main() {
       );
 
       try {
-        for (final EnhanceMode mode in <EnhanceMode>[EnhanceMode.v1, EnhanceMode.v2]) {
+        for (final EnhanceMode mode in <EnhanceMode>[EnhanceMode.v1, EnhanceMode.v2, EnhanceMode.bird]) {
           for (final bool mirror in <bool>[false, true]) {
             for (int turns = 0; turns < 4; turns++) {
               final SceneData data = SceneData(

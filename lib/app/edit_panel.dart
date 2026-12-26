@@ -341,6 +341,11 @@ class _EditPanelState extends State<EditPanel> {
                             onTap: () => c.setEnhanceMode(EnhanceMode.v2),
                           ),
                           _Toggle(
+                            label: AppStrings.of(context).text('Bird'),
+                            on: c.enhanceMode == EnhanceMode.bird,
+                            onTap: () => c.setEnhanceMode(EnhanceMode.bird),
+                          ),
+                          _Toggle(
                             icon: Icons.filter_hdr,
                             label: AppStrings.of(context).text('Anti-sky'),
                             on: c.plateauHe,
@@ -401,7 +406,7 @@ class _EditPanelState extends State<EditPanel> {
                             ],
                           ),
                         ),
-                      if (c.enhanceMode == EnhanceMode.v2)
+                      if (c.enhanceMode == EnhanceMode.v2 || c.enhanceMode == EnhanceMode.bird)
                         Padding(
                           padding: const EdgeInsets.only(top: 2),
                           child: Row(
@@ -409,7 +414,8 @@ class _EditPanelState extends State<EditPanel> {
                               SizedBox(
                                 width: 108,
                                 child: Text(
-                                  AppStrings.of(context).text('Detail {0}%', [
+                                  AppStrings.of(context).text(c.enhanceMode == EnhanceMode.bird
+                                      ? 'Target boost {0}%' : 'Detail {0}%', [
                                     (c.ddeStrength * 100).round(),
                                   ]),
                                   style: TextStyle(

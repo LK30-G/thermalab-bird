@@ -11,6 +11,13 @@ void main() {
   final AppStrings english = AppStrings.forLocale(en);
   final AppStrings chinese = AppStrings.forLocale(const Locale('zh', 'CN'));
 
+  test('bird enhancement labels and boost use the active language', () {
+    expect(english.text('Bird'), 'Bird');
+    expect(chinese.text('Bird'), '观鸟');
+    expect(english.text('Target boost {0}%', [60]), 'Target boost 60%');
+    expect(chinese.text('Target boost {0}%', [60]), '热斑增强 60%');
+  });
+
   test('all translations are populated and preserve numbered placeholders', () {
     final pattern = RegExp(r'\{\d+\}');
     Set<String> slots(String text) =>

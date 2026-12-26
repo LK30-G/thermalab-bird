@@ -706,6 +706,7 @@ class _ViewerPageState extends State<ViewerPage> with WidgetsBindingObserver {
       QuickAction.enhanceMode => (
         c.enhanceMode == EnhanceMode.off
             ? strings.text('Off')
+            : c.enhanceMode == EnhanceMode.bird ? strings.text('Bird')
             : c.enhanceMode.name.toUpperCase(),
         c.enhanceEnabled,
         () => c.setEnhanceMode(

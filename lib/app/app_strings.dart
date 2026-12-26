@@ -234,6 +234,8 @@ class AppStrings {
     'Highlight': '高亮带',
     'Highlight {0}%': '高亮带 {0}%',
     'Sharpness {0}%': '锐化 {0}%',
+    'Bird': '观鸟',
+    'Target boost {0}%': '热斑增强 {0}%',
     'Detail {0}%': '细节 {0}%',
     'Label outline': '标签描边',
     'Shadow': '阴影',

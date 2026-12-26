@@ -230,7 +230,7 @@ void main() {
       }
       await _tap(tester, 'About');
       expect(find.byType(AboutDialog), findsOneWidget);
-      expect(find.text('1.12.0'), findsOneWidget);
+      expect(find.text('1.13.0'), findsOneWidget);
       expect(find.text('GNU General Public License v3.0'), findsOneWidget);
     },
   );
