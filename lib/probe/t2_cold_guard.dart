@@ -15,8 +15,13 @@ class T2ColdGuard {
   int _stable = 0;
   bool _sawLow = false;
   bool _sent = false;
+  bool _sending = false;
+  int _epoch = 0;
+  bool shutterFailed = false;
 
   void reset({bool disconnected = true}) {
+    _epoch++;
+    shutterFailed = false;
     _reference = null;
     _lastHigh = null;
     if (disconnected) _lastShutter = null;
@@ -25,7 +30,22 @@ class T2ColdGuard {
     _sent = false;
   }
 
-  void shutterSent(Duration now) => _lastShutter = now;
+  // UVC control transfers are synchronous, but logging can re-enter listeners.
+  bool tryShutter(Duration now, bool Function() send, bool Function() current) {
+    if (_sending || !current()) return false;
+    final epoch = _epoch;
+    _sending = true;
+    _lastShutter = now;
+    try {
+      final ok = send();
+      if (epoch != _epoch || !current()) return false;
+      shutterFailed = active && !ok;
+      if (active && _stable >= _stableFrames) _sent = ok;
+      return ok;
+    } finally {
+      _sending = false;
+    }
+  }
 
   ColdAction update({
     required int fpaRaw,
@@ -41,6 +61,10 @@ class T2ColdGuard {
     final extreme = low || high;
     if (!active && (fpaRaw < coldStart || !extreme)) return ColdAction.normal;
 
+    if (active && (shutterRaw < 2400 || shutterRaw > 3600)) {
+      _stable = 0;
+      return ColdAction.relative;
+    }
     if (extreme) {
       _stable = 0;
       _reference = shutterRaw;
@@ -60,10 +84,10 @@ class T2ColdGuard {
           return ColdAction.normal;
         }
         if (allowShutter &&
+            !_sending &&
             !_sent &&
             (_lastShutter == null ||
                 now - _lastShutter! >= const Duration(seconds: 10))) {
-          _sent = true;
           return ColdAction.shutter;
         }
       }

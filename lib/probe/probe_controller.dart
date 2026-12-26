@@ -547,6 +547,7 @@ class ProbeController extends ChangeNotifier {
   ui.Image? paletteLutImage;
   final PlateauEqualizer _plateau = PlateauEqualizer();
   final _coldGuard = T2ColdGuard();
+  bool get coldShutterFailed => _coldGuard.shutterFailed;
   bool get coldPreview => _coldGuard.active;
   int _coldHeld = 0;
   final GuidedDdeFilter _ddeFilter = GuidedDdeFilter();
@@ -1264,7 +1265,7 @@ class ProbeController extends ChangeNotifier {
     if (settings.revision == HardwareRevision.v2) {
       await runShutterCorrection();
     } else {
-      triggerShutter();
+      if (!coldPreview || autoShutter) triggerShutter();
       if (!_isCurrent(gen) || !streaming) return;
       _correctionAttempted = true;
       notifyListeners();
@@ -1451,13 +1452,23 @@ class ProbeController extends ChangeNotifier {
   }
 
   void triggerShutter() {
-    if (sendCommand(T2sCommand.shutter, 'shutter')) {
-      _coldGuard.shutterSent(_connectedFor.elapsed);
+    final gen = _connectGen;
+    final failed = coldShutterFailed;
+    final sent = _coldGuard.tryShutter(
+      _connectedFor.elapsed,
+      () => sendCommand(T2sCommand.shutter, 'shutter'),
+      () => _isCurrent(gen) && streaming,
+    );
+    if (sent) {
       if (coldPreview) {
         _shutterReleased
           ..reset()
           ..start();
       }
+    }
+    if (_isCurrent(gen) && failed != coldShutterFailed) {
+      _overlayChanged();
+      notifyListeners();
     }
   }
 
@@ -2111,8 +2122,7 @@ class ProbeController extends ChangeNotifier {
       return false;
     }
     if (action == ColdAction.shutter) {
-      log('T2 cold recovery: one shutter after stable frames');
-      triggerShutter();
+      if (autoShutter && !busy) triggerShutter();
       return false;
     }
     return true;

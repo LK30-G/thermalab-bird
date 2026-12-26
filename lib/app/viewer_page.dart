@@ -605,7 +605,9 @@ class _ViewerPageState extends State<ViewerPage> with WidgetsBindingObserver {
       if (c.coldPreview)
         _Badge(
           color: _night(const Color(0xFF155165), const Color(0xFF7F1D1D)),
-          text: AppStrings.of(context).text('Cold preview · temperatures paused'),
+          text: AppStrings.of(context).text(c.coldShutterFailed
+              ? 'Temperatures paused · retry shutter'
+              : 'Cold preview · temperatures paused'),
         ),
       if (c.zoomFactor != 1)
         _Badge(

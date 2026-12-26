@@ -61,7 +61,8 @@ void main() {
         expect(push(4500, raw: 9916), ColdAction.relative);
       }
       expect(push(4500, raw: 9916), ColdAction.shutter);
-      // A failed transfer or unchanged register must not create a shutter loop.
+      guard.tryShutter(Duration(milliseconds: time), () => true, () => true);
+      // An unchanged register after success must not create a shutter loop.
       for (int i = 0; i < 500; i++) {
         expect(push(4500, raw: 9914), ColdAction.relative);
       }
@@ -75,7 +76,7 @@ void main() {
     () {
       for (final auto in [false, true]) {
         push(1750);
-        guard.shutterSent(Duration(milliseconds: time));
+        guard.tryShutter(Duration(milliseconds: time), () => true, () => true);
         for (int i = 0; i < (auto ? 30 : 400); i++) {
           expect(push(4380, raw: 9900, auto: auto), ColdAction.relative);
         }
@@ -86,6 +87,49 @@ void main() {
       }
     },
   );
+
+  test('failure is paced, rejects reentry and permits manual recovery', () {
+    push(1700);
+    for (int i = 0; i < 15; i++) {
+      push(4500, raw: 9900);
+    }
+    bool attempt(bool ok) => guard.tryShutter(Duration(milliseconds: time), () {
+      expect(guard.tryShutter(Duration.zero, () => true, () => true), isFalse);
+      return ok;
+    }, () => true);
+    expect(attempt(false), isFalse);
+    expect(guard.shutterFailed, isTrue);
+    for (int i = 0; i < 249; i++) {
+      expect(push(4500, raw: 9900), ColdAction.relative);
+    }
+    expect(push(4500, raw: 9900), ColdAction.shutter);
+    expect(attempt(false), isFalse);
+    time += 11000;
+    expect(push(4500, raw: 9900, auto: false), ColdAction.relative);
+    expect(attempt(true), isTrue);
+    expect(guard.shutterFailed, isFalse);
+    expect(push(4500, raw: 9900, shutter: 0), ColdAction.relative);
+    for (int i = 0; i < 14; i++) {
+      expect(push(4500, raw: 9900, shutter: 2950), ColdAction.relative);
+    }
+    expect(push(4500, raw: 9900, shutter: 2950), ColdAction.normal);
+  });
+
+  test('disconnect during transfer cannot confirm a new session', () {
+    push(1700);
+    expect(
+      guard.tryShutter(Duration.zero, () {
+        guard.reset();
+        push(1700);
+        return true;
+      }, () => true),
+      isFalse,
+    );
+    for (int i = 0; i < 14; i++) {
+      push(4500, raw: 9900);
+    }
+    expect(push(4500, raw: 9900), ColdAction.shutter);
+  });
 
   test('disconnect drops phase, pending correction and frame holds', () {
     push(1610);
