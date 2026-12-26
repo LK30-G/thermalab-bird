@@ -560,7 +560,7 @@ class _ViewerPageState extends State<ViewerPage> with WidgetsBindingObserver {
                             ]),
                             builder: (context, _) {
                               final focus = c.focusAssistEnabled;
-                              final scale = turns.isOdd && c.layout.showScale;
+                              final scale = turns.isOdd && c.layout.showScale && !c.coldPreview;
                               return Row(
                                 mainAxisSize: MainAxisSize.min,
                                 spacing: 6,
@@ -602,6 +602,13 @@ class _ViewerPageState extends State<ViewerPage> with WidgetsBindingObserver {
 
   Widget _badges(int turns) {
     final badges = <Widget>[
+      if (c.coldPreview)
+        _Badge(
+          color: _night(const Color(0xFF155165), const Color(0xFF7F1D1D)),
+          text: AppStrings.of(context).text(c.coldShutterFailed
+              ? 'Temperatures paused · retry shutter'
+              : 'Cold preview · temperatures paused'),
+        ),
       if (c.zoomFactor != 1)
         _Badge(
           color: _night(Colors.black54, const Color(0xFF4A1010)),
@@ -858,7 +865,7 @@ class _ViewerPageState extends State<ViewerPage> with WidgetsBindingObserver {
         child: const _Calibrating(),
       );
     }
-    if (!_shadingHintChecked && c.streaming && c.image != null) {
+    if (!_shadingHintChecked && c.streaming && c.image != null && !c.coldPreview) {
       _shadingHintChecked = true;
       WidgetsBinding.instance.addPostFrameCallback(
         (_) => _maybeShowShadingHint(),
