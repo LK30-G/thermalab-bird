@@ -12,8 +12,6 @@ plugins {
 // keystore. Without it, release builds fall back to the debug key.
 val keystoreProperties = Properties()
 val keystorePropertiesFile = rootProject.file("key.properties")
-// Optional on-device trial alongside a differently signed production APK.
-val coldTrial = providers.gradleProperty("birdColdTest").orNull == "true"
 if (keystorePropertiesFile.exists()) {
     keystoreProperties.load(FileInputStream(keystorePropertiesFile))
 }
@@ -30,8 +28,6 @@ android {
 
     defaultConfig {
         applicationId = "io.github.lk30g.thermalab_bird"
-        if (coldTrial) applicationIdSuffix = ".coldtest"
-        manifestPlaceholders["birdLabel"] = if (coldTrial) "Bird 防闪测试" else "thermaLab Bird"
         // You can update the following values to match your application needs.
         // For more information, see: https://flutter.dev/to/review-gradle-config.
         minSdk = 24
