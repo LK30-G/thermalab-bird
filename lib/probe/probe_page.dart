@@ -172,6 +172,8 @@ class _ProbePageState extends State<ProbePage> {
                     c.undecodableFrames,
                   ]),
                 ),
+              if (c.coldPreview)
+                Text(AppStrings.of(context).text('Cold preview · temperatures paused')),
               if (c.lastFrameInfo.isNotEmpty) Text(c.lastFrameInfo),
               if (c.busy) const LinearProgressIndicator(),
             ],
@@ -307,7 +309,7 @@ class _ProbePageState extends State<ProbePage> {
     final FrameStats? s = c.stats;
     if (s == null) return const SizedBox.shrink();
     String t(double? v) =>
-        v == null ? '–' : (v.isNaN ? 'NaN' : '${v.toStringAsFixed(1)} °C');
+        v == null || c.coldPreview ? '–' : (v.isNaN ? 'NaN' : '${v.toStringAsFixed(1)} °C');
     Widget cell(String label, String value, String sub) => Expanded(
       child: Column(
         children: <Widget>[
@@ -500,7 +502,7 @@ class _ProbePageState extends State<ProbePage> {
           onSelected: c.setAutoShutter,
         ),
         FilledButton.tonal(
-          onPressed: idle ? _askCalibration : null,
+          onPressed: idle && !c.coldPreview ? _askCalibration : null,
           child: Text(
             c.point == null
                 ? AppStrings.of(context).text('Calibrate centre…')

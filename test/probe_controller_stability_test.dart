@@ -107,6 +107,30 @@ class _Camera implements UvcCamera {
     );
   }
 
+  void publishT2(int seq, int count, {int fpa = 10040, int shutter = 2866}) {
+    final bytes = buildFrame(
+      imageValue: count,
+      fpaRaw: fpa,
+      shutterRaw: shutter,
+      cal00: 6000,
+      cal01: 0.2347,
+      cal02: 31.179,
+      cal04: 0.0082,
+      cal05: 0.675,
+    );
+    // Small hot target and one outlier: neither should move the background.
+    final words = ByteData.sublistView(bytes);
+    words.setUint16(0, 16000, Endian.little);
+    words.setUint16(2, count + 50, Endian.little);
+    raw = UvcRawFrame(
+      frameFormat: 3,
+      width: 256,
+      height: 196,
+      bytes: bytes,
+      sequence: seq,
+    );
+  }
+
   @override
   void setControl(UvcControlId controlId, int value) {
     commands.add(value);
@@ -141,6 +165,68 @@ void main() {
         shutterSettleTimeout: failShutter ? Duration.zero : ms(800),
         shutterCollectTimeout: failShutter ? Duration.zero : ms(500),
       );
+
+  testWidgets('cold V1 holds phase, suppresses readings and recovers', (
+    tester,
+  ) async {
+    final c = controller(tester);
+    addTearDown(c.dispose);
+    c.fixedScale = true;
+    c.plateauHe = true;
+    camera.publishT2(1, 1741);
+    final opening = c.connect(device(1, v1: true));
+    await tester.pump();
+    await tester.pump(ms(80));
+    expect(c.coldPreview, isTrue);
+    expect(c.stats!.centerTemp, isNaN);
+    expect(c.temperatureAt(0, 0), isNull);
+    expect(c.temperatureGrid(), isNull);
+    expect(c.scaleLow, 1741 - 80);
+    expect(c.scaleHigh, 1741 + 80);
+    expect(c.frame!.counts.first, 16000);
+    expect(await c.calibrateFlatField(), 'Cold preview · temperatures paused');
+    camera.publishT2(2, 9613);
+    await tester.pump(ms(40));
+    final good = c.frame;
+    expect(c.stats!.centerCount, 9613);
+    camera.publishT2(3, 1741);
+    await tester.pump(ms(40));
+    expect(c.frame, same(good));
+    expect(c.framesReceived, 3);
+    await tester.pump(ms(50));
+    await opening;
+    expect(camera.commands, [T2sCommand.rawMode, T2sCommand.shutter]);
+    await c.disconnect();
+    expect(c.coldPreview, isFalse);
+    expect(c.frame, isNull);
+    camera.publishT2(1, 5530, fpa: 9700, shutter: 2942);
+    final reconnect = c.connect(device(1, v1: true));
+    await tester.pump();
+    await tester.pump(ms(210));
+    await reconnect;
+    expect(c.coldPreview, isFalse);
+    expect(c.temperatureAt(0, 0), isNotNull);
+    expect(c.temperatureGrid(), isNotNull);
+    expect(c.scaleLow, c.fixedMin);
+    expect(c.scaleHigh, c.fixedMax);
+  });
+
+  testWidgets('same VID/PID on V2 does not engage the cold guard', (
+    tester,
+  ) async {
+    final c = controller(tester);
+    // V2 encodes its shutter register differently from DV-DP09.
+    camera.publishT2(1, 1741, shutter: 400);
+    final opening = c.connect(device(1));
+    await tester.pump();
+    await tester.pump(ms(120));
+    expect(c.settings.revision, HardwareRevision.v2);
+    expect(c.coldPreview, isFalse);
+    await c.disconnect();
+    await tester.pump(ms(100));
+    await opening;
+    c.dispose();
+  });
 
   for (final preview in [false, true]) {
     testWidgets(

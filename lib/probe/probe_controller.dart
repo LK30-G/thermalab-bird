@@ -26,6 +26,7 @@ import '../t2s/t2s_frame.dart';
 import '../t2s/temperature_model.dart';
 import '../t2s/tiny1c_commands.dart';
 import 'probe_diagnostics.dart';
+import 't2_cold_guard.dart';
 
 /// USB IDs of cameras known to be T2S+ V2 units.
 final Set<String> kKnownV2UsbIds = <String>{
@@ -470,7 +471,7 @@ class ProbeController extends ChangeNotifier {
   }
 
   Future<void> lockCurrentScale() async {
-    if (fixedScale) return;
+    if (fixedScale || coldPreview) return;
     fixedMin = scaleLow.isFinite ? scaleLow : fixedMin;
     fixedMax = scaleHigh.isFinite
         ? math.max(scaleHigh, fixedMin + 1)
@@ -545,6 +546,9 @@ class ProbeController extends ChangeNotifier {
   ui.Image? scalarImage;
   ui.Image? paletteLutImage;
   final PlateauEqualizer _plateau = PlateauEqualizer();
+  final _coldGuard = T2ColdGuard();
+  bool get coldPreview => _coldGuard.active;
+  int _coldHeld = 0;
   final GuidedDdeFilter _ddeFilter = GuidedDdeFilter();
   Float32List _tempScratch = Float32List(0);
   Float32List _normScratch = Float32List(0);
@@ -594,6 +598,7 @@ class ProbeController extends ChangeNotifier {
 
   Timer? _pollTimer;
   int _ticksAtLastStats = 0;
+  int _lastStatsFrame = 0;
   int _lastSequence = -1;
   final Stopwatch _fpsWatch = Stopwatch();
   int _fpsFrames = 0;
@@ -1023,6 +1028,7 @@ class ProbeController extends ChangeNotifier {
 
   /// Temperature of the 3x3 neighbourhood around a sensor pixel.
   double? temperatureAt(int x, int y) {
+    if (coldPreview) return null;
     final T2sFrame? f = frame;
     final Uint16List? counts = processedCounts;
     final TemperatureTable? t = table;
@@ -1034,6 +1040,7 @@ class ProbeController extends ChangeNotifier {
   /// orientation), -32768 where the model has no value. Used by the web
   /// viewer, which colours the image itself.
   Int16List? temperatureGrid() {
+    if (coldPreview) return null;
     final Uint16List? counts = processedCounts;
     final TemperatureTable? t = table;
     if (counts == null || t == null) return null;
@@ -1374,6 +1381,10 @@ class ProbeController extends ChangeNotifier {
     _pollTimer = null;
     _shutterHoldToken = 0;
     _shutterReleased.stop();
+    _coldGuard.reset();
+    _coldHeld = 0;
+    _lastStatsFrame = 0;
+    _ticksAtLastStats = frameTick.value;
     _renderDirty = false;
     streamStalled = false;
     calibrationError = null;
@@ -1439,7 +1450,16 @@ class ProbeController extends ChangeNotifier {
     }
   }
 
-  void triggerShutter() => sendCommand(T2sCommand.shutter, 'shutter');
+  void triggerShutter() {
+    if (sendCommand(T2sCommand.shutter, 'shutter')) {
+      _coldGuard.shutterSent(_connectedFor.elapsed);
+      if (coldPreview) {
+        _shutterReleased
+          ..reset()
+          ..start();
+      }
+    }
+  }
 
   void setRange(MeasurementRange range) {
     if (family == CameraFamily.tiny1c) {
@@ -1805,6 +1825,7 @@ class ProbeController extends ChangeNotifier {
   /// the user.
   Future<String> calibrateFlatField() async {
     if (_disposed || !streaming || frame == null) return 'No camera image';
+    if (coldPreview) return 'Cold preview · temperatures paused';
     if (busy) return 'Camera is busy';
     final int gen = _connectGen;
     if (settings.revision == HardwareRevision.v2) {
@@ -1828,6 +1849,7 @@ class ProbeController extends ChangeNotifier {
           sw.elapsed < const Duration(seconds: 6)) {
         await Future<void>.delayed(const Duration(milliseconds: 40));
         if (!_isCurrent(gen) || !streaming) return 'Camera disconnected';
+        if (coldPreview) return 'Cold preview · temperatures paused';
         final Uint16List? c = _preFlatCounts;
         if (c == null || identical(c, last)) continue;
         last = c;
@@ -1914,6 +1936,7 @@ class ProbeController extends ChangeNotifier {
   /// One-point calibration: makes the measured spot (tap point, else the
   /// centre) read [knownCelsius].
   Future<void> calibrateTo(double knownCelsius) async {
+    if (coldPreview) return;
     final T2sFrame? f = frame;
     final Uint16List? counts = processedCounts;
     if (f == null || counts == null) return;
@@ -2026,8 +2049,73 @@ class ProbeController extends ChangeNotifier {
       return;
     }
     _consecutiveStreamErrors = 0;
+    if (!_acceptColdFrame(decoded)) return;
     frame = decoded;
     _process(decoded);
+  }
+
+  // Decide before replacing frame/table/stats, so a held frame is coherent
+  // even if the user changes palette or takes a snapshot between UVC polls.
+  bool _acceptColdFrame(T2sFrame f) {
+    final meta = f.meta;
+    final wasCold = coldPreview;
+    if (meta == null || f.width != 256 || f.height != 192 ||
+        knownModel?.usbId != '1514:0001' ||
+        knownModel?.revision != HardwareRevision.v1 ||
+        settings.revision != HardwareRevision.v1 ||
+        settings.range != MeasurementRange.normal) {
+      if (wasCold) {
+        _coldGuard.reset();
+        _overlayChanged();
+      }
+      return true;
+    }
+    if (!wasCold && (meta.fpaRaw < T2ColdGuard.coldStart ||
+        meta.shutterRaw < 2400 || meta.shutterRaw > 3600)) {
+      return true;
+    }
+    if (wasCold && _shutterReleased.isRunning &&
+        _shutterReleased.elapsed < const Duration(milliseconds: 800)) {
+      return false;
+    }
+    // Approximate the whole-scene mean on a strided grid, never a single
+    // pixel (a moving bird must not switch the phase).
+    int sum = 0, n = 0;
+    for (int i = 0; i < f.counts.length; i += 61) {
+      sum += f.counts[i];
+      n++;
+    }
+    final mean = sum / n;
+    final action = _coldGuard.update(
+      fpaRaw: meta.fpaRaw,
+      shutterRaw: meta.shutterRaw,
+      mean: mean,
+      now: _connectedFor.elapsed,
+      allowShutter: _correctionAttempted && autoShutter && !busy,
+    );
+    if (coldPreview != wasCold) {
+      _plateau.reset();
+      _lastToneCurve = null;
+      _hotTarget = _coldTarget = null;
+      hotMarker = coldMarker = null;
+      _overlayChanged();
+      log('T2 cold preview ${coldPreview ? "on" : "off"} '
+          'raw=${meta.fpaRaw} mean=${mean.round()} held=$_coldHeld');
+    }
+    if (const bool.fromEnvironment('BIRD_COLD_TRACE') && coldPreview) {
+      debugPrint('[probe] cold seq=$_lastSequence raw=${meta.fpaRaw} '
+          'shutter=${meta.shutterRaw} mean=${mean.round()} action=${action.name}');
+    }
+    if (action == ColdAction.hold) {
+      _coldHeld++;
+      return false;
+    }
+    if (action == ColdAction.shutter) {
+      log('T2 cold recovery: one shutter after stable frames');
+      triggerShutter();
+      return false;
+    }
+    return true;
   }
 
   /// Count-to-°C table for a frame: the radiometric model for Xtherm
@@ -2155,7 +2243,8 @@ class ProbeController extends ChangeNotifier {
     // Robust display range: 0.5% / 99.5% in linear mode; 0.1% / 99.9% when
     // Plateau HE is enabled so small hot wildlife targets are not clipped
     // while large cold-sky regions are compressed by the plateau curve.
-    final bool usePlateau = plateauHe && !fixedScale;
+    final bool relative = coldPreview;
+    final bool usePlateau = plateauHe && !fixedScale && !relative;
     final int lowCount = _percentile(histogram, n, usePlateau ? 0.001 : 0.005);
     final int highCount = _percentile(histogram, n, usePlateau ? 0.999 : 0.995);
 
@@ -2168,13 +2257,20 @@ class ProbeController extends ChangeNotifier {
     }
 
     final bool showTemp =
-        displaySource == DisplaySource.temperature &&
+        !relative && displaySource == DisplaySource.temperature &&
         !t.lookup(centerCount).isNaN;
     double low = t.lookup(lowCount);
     double high = t.lookup(highCount);
     if (low > high) (low, high) = (high, low);
     final double rawSpan = high - low;
-    if (fixedScale && fixedMax > fixedMin) {
+    if (relative) {
+      // Never pass a cold phase through the folded part of the temperature
+      // curve. Centre on the scene, reject outliers and cap noise gain.
+      final mid = _percentile(histogram, n, .5);
+      final half = math.max(80.0, math.max(mid - lowCount, highCount - mid).toDouble());
+      low = mid - half;
+      high = mid + half;
+    } else if (fixedScale && fixedMax > fixedMin) {
       low = fixedMin;
       high = fixedMax;
     } else if (high - low < minSpan) {
@@ -2217,23 +2313,24 @@ class ProbeController extends ChangeNotifier {
       meanCount: mean,
       stdDev: std,
       centerCount: centerCount,
-      minTemp: t.lookup(minC),
-      maxTemp: t.lookup(maxC),
-      centerTemp: t.lookup(centerCount),
-      centerTempAlt: centerAlt,
-      pointTempAlt: pointCount == null
+      minTemp: relative ? double.nan : t.lookup(minC),
+      maxTemp: relative ? double.nan : t.lookup(maxC),
+      centerTemp: relative ? double.nan : t.lookup(centerCount),
+      centerTempAlt: relative ? double.nan : centerAlt,
+      pointTempAlt: relative || pointCount == null
           ? null
           : alt?.evaluate(pointCount) ?? t.lookup(pointCount),
       pointCount: pointCount,
-      pointTemp: pointCount == null ? null : t.lookup(pointCount),
+      pointTemp: relative || pointCount == null ? null : t.lookup(pointCount),
       hottest: (maxI % f.width, maxI ~/ f.width),
       coldest: (minI % f.width, minI ~/ f.width),
       nanCount: t.nanCount,
-      scaleLow: showTemp ? low : lowCount.toDouble(),
-      scaleHigh: showTemp ? high : highCount.toDouble(),
+      scaleLow: showTemp || relative ? low : lowCount.toDouble(),
+      scaleHigh: showTemp || relative ? high : highCount.toDouble(),
     );
 
-    if (framesReceived % 75 == 0) {
+    if (framesReceived - _lastStatsFrame >= 75) {
+      _lastStatsFrame = framesReceived;
       final int ticksNow = frameTick.value;
       final T2sMetadata? meta = f.meta;
       final String detail = meta == null
@@ -2248,6 +2345,7 @@ class ProbeController extends ChangeNotifier {
       debugPrint(
         '[probe] stats fps=${fps.toStringAsFixed(1)} '
         'rendered=${frameTick.value - _ticksAtLastStats} gaps=$sequenceGaps skipped=$skippedLiveRenders '
+        'cold=$relative held=$_coldHeld '
         'mean=${mean.toStringAsFixed(0)} std=${std.toStringAsFixed(1)} '
         'structure=${blockStdDev(counts, f.width, f.height).toStringAsFixed(1)} '
         'centre=${t.lookup(centerCount).toStringAsFixed(2)}C '
@@ -2286,7 +2384,10 @@ class ProbeController extends ChangeNotifier {
     int maxIndex,
     int minIndex,
   ) {
-    double tempAt((int, int) p) => t.lookup(counts[p.$2 * width + p.$1]);
+    double tempAt((int, int) p) {
+      final v = counts[p.$2 * width + p.$1];
+      return coldPreview ? v.toDouble() : t.lookup(v);
+    }
     final (int, int) newHot = (maxIndex % width, maxIndex ~/ width);
     final (int, int) newCold = (minIndex % width, minIndex ~/ width);
     final (int, int)? hot = _hotTarget;
@@ -2415,11 +2516,13 @@ class ProbeController extends ChangeNotifier {
       }
     } else {
       // Plain counts, auto-ranged over this frame.
-      int loC = 1 << 30;
-      int hiC = -1;
-      for (final int v in counts) {
-        loC = math.min(loC, v);
-        hiC = math.max(hiC, v);
+      int loC = coldPreview ? lo.round() : 1 << 30;
+      int hiC = coldPreview ? hi.round() : -1;
+      if (!coldPreview) {
+        for (final int v in counts) {
+          loC = math.min(loC, v);
+          hiC = math.max(hiC, v);
+        }
       }
       final double span = math.max(1, hiC - loC).toDouble();
       for (int i = 0; i < w * h; i++) {
@@ -2542,6 +2645,8 @@ class ProbeController extends ChangeNotifier {
       'camera': cameraName,
       'metadata': f?.meta?.toJson(),
       'fpaTemp': f?.profile == null ? null : f?.meta?.fpaTemp(f.profile!),
+      'coldPreview': coldPreview,
+      'coldHeldFrames': _coldHeld,
       'model': f == null || t == null
           ? null
           : <String, Object?>{
@@ -2559,10 +2664,10 @@ class ProbeController extends ChangeNotifier {
               'meanCount': s.meanCount,
               'stdDev': s.stdDev,
               'centerCount': s.centerCount,
-              'centerTemp': s.centerTemp,
-              'centerTempAlt': s.centerTempAlt,
-              'minTemp': s.minTemp,
-              'maxTemp': s.maxTemp,
+              'centerTemp': s.centerTemp.isFinite ? s.centerTemp : null,
+              'centerTempAlt': s.centerTempAlt.isFinite ? s.centerTempAlt : null,
+              'minTemp': s.minTemp.isFinite ? s.minTemp : null,
+              'maxTemp': s.maxTemp.isFinite ? s.maxTemp : null,
               'point': point == null ? null : <int>[point!.$1, point!.$2],
               'pointTemp': s.pointTemp,
               'pointTempAlt': s.pointTempAlt,

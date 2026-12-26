@@ -281,6 +281,7 @@ class AppStrings {
     'Tap the edit button at the top right of the main screen: all changes show live in the image.':
         '点按主界面右上方的编辑按钮，调整会实时显示在热像画面上。',
     'Fixed temperature scale': '固定温标',
+    'Cold preview · temperatures paused': '低温防闪 · 暂停测温',
     'Off: the scale follows the scene': '关闭时，温标随当前画面调整',
     'Minimum colour span': '最小色彩温差',
     'The scale never gets narrower than {0} °C, so evenly warm scenes stay calm instead of showing sensor noise.':

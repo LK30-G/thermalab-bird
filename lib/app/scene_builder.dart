@@ -66,7 +66,7 @@ SceneData? buildScene(
     uiTurns: c.effectiveUiTurns,
     zoomFactor: c.zoomFactor,
     pureView: pureView,
-    suppressScale: suppressScale,
+    suppressScale: suppressScale || c.coldPreview,
     nightUi: c.nightUi,
     crosshairTemp: layout.showCrosshair && layout.showCrosshairTemp
         ? c.temperatureAt(
