@@ -284,7 +284,7 @@ class PlateauEqualizer {
     final Float32List? prev = _emaCurve;
     if (prev == null || prev.length != bins) {
       _emaCurve = Float32List.fromList(instant);
-      return _emaCurve!;
+      return instant;
     }
     final double a = emaAlpha.clamp(0.01, 1.0);
     final double inv = 1.0 - a;
@@ -293,7 +293,7 @@ class PlateauEqualizer {
     }
     prev[0] = 0.0;
     prev[bins - 1] = 1.0;
-    return prev;
+    return Float32List.fromList(prev);
   }
 
   /// Evaluates a [bins]-entry curve at normalised position [t] in `[0.0, 1.0]`
@@ -428,6 +428,17 @@ class GuidedDdeFilter {
       sq[i] = c * c;
     }
 
+    // Reuse the output buffers until reconstruction. Both passes share
+    // the same support and must divide by the valid fraction of the box.
+    final masked = countValid != n;
+    if (masked) {
+      for (int i = 0; i < n; i++) {
+        _base[i] = temps[i].isNaN ? 0 : 1;
+      }
+      _boxFilterPair(_base, _base, _tmp1, _tmp2, _detail, _base,
+          width, height, radius);
+    }
+
     // Pass 1: fused separable box filter of I and I².
     _boxFilterPair(
       centered,
@@ -447,8 +458,13 @@ class GuidedDdeFilter {
     final Float32List a = _a;
     final Float32List b = _b;
     for (int i = 0; i < n; i++) {
-      final double mi = meanI[i];
-      final double variance = math.max(0.0, meanII[i] - mi * mi);
+      if (masked && temps[i].isNaN) {
+        a[i] = b[i] = 0;
+        continue;
+      }
+      final weight = masked ? 1.0 / _detail[i] : 1.0;
+      final double mi = meanI[i] * weight;
+      final double variance = math.max(0.0, meanII[i] * weight - mi * mi);
       final double ai = variance / (variance + eps);
       a[i] = ai;
       b[i] = (1.0 - ai) * mi;
@@ -477,7 +493,8 @@ class GuidedDdeFilter {
         base[i] = double.nan;
         detail[i] = 0.0;
       } else {
-        final double bi = meanA[i] * centered[i] + meanB[i] + frameMean;
+        final double bi = (meanA[i] * centered[i] + meanB[i]) /
+                (masked ? detail[i] : 1.0) + frameMean;
         base[i] = bi;
         detail[i] = v - bi;
       }

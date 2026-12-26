@@ -93,10 +93,12 @@ class _Recording extends CaptureService {
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
   late ProbeController c;
+  var now = DateTime(2026);
   setUp(() {
     SharedPreferences.setMockInitialValues({});
     c = ProbeController(
       camera: _Camera(),
+      now: () => now,
       rawModeDelay: Duration.zero,
       settleDelay: const Duration(milliseconds: 40),
     );
@@ -108,6 +110,8 @@ void main() {
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 40));
     await opening;
+    // Performance measurements start after the V1 power-on transient.
+    now = now.add(const Duration(milliseconds: 1200));
   }
 
   testWidgets(

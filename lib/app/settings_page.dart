@@ -235,9 +235,10 @@ class SettingsPage extends StatelessWidget {
                   label: l.languageName,
                   onChanged: c.setAppLanguage,
                 ),
+                const _AppIconTile(),
                 AboutListTile(
                   applicationName: 'thermaLab Bird',
-                  applicationVersion: '1.11.1',
+                  applicationVersion: '1.12.0',
                   applicationLegalese: 'GNU General Public License v3.0',
                   child: Text(l.text('About')),
                 ),
@@ -246,6 +247,116 @@ class SettingsPage extends StatelessWidget {
           ],
         );
       },
+    );
+  }
+}
+
+class _AppIconTile extends StatefulWidget {
+  const _AppIconTile();
+
+  @override
+  State<_AppIconTile> createState() => _AppIconTileState();
+}
+
+class _AppIconTileState extends State<_AppIconTile> {
+  static const channel = MethodChannel('t2s_thermal/icon');
+  static const names = {
+    'ironbow': 'Ironbow',
+    'lens': 'Dual lens',
+    'scops_ironbow': 'Ironbow owl',
+    'scops_forest': 'Forest owl',
+  };
+  String current = 'ironbow';
+  bool changing = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _sync();
+  }
+
+  Future<void> _sync([String? id]) async {
+    try {
+      final value = await channel.invokeMethod<String>(
+        id == null ? 'getIcon' : 'setIcon', id,
+      );
+      if (mounted && value != null && names.containsKey(value)) {
+        setState(() => current = value);
+      }
+    } on MissingPluginException {
+      // No Android launcher on other platforms.
+    } on PlatformException {
+      if (mounted && id != null) {
+        ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+          content: Text(AppStrings.of(context).text('Could not change app icon')),
+        ));
+      }
+    } finally {
+      if (mounted && changing) setState(() => changing = false);
+    }
+  }
+
+  Widget preview(String id, double size) => ClipRRect(
+    borderRadius: BorderRadius.circular(size * .24),
+    child: Image.asset('assets/icon/$id.png', width: size, height: size,
+      cacheWidth: (size * MediaQuery.devicePixelRatioOf(context)).ceil()),
+  );
+
+  Future<void> choose() async {
+    final l = AppStrings.of(context);
+    final id = await showDialog<String>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: Text(l.text('App icon')),
+        content: SizedBox(
+          width: 280,
+          child: GridView.count(
+            shrinkWrap: true,
+            crossAxisCount: 2,
+            mainAxisSpacing: 8,
+            crossAxisSpacing: 8,
+            children: [
+              for (final entry in names.entries)
+                Material(
+                  color: current == entry.key
+                      ? Theme.of(context).colorScheme.secondaryContainer
+                      : Colors.transparent,
+                  borderRadius: BorderRadius.circular(16),
+                  clipBehavior: Clip.antiAlias,
+                  child: InkWell(
+                    onTap: () => Navigator.pop(context, entry.key),
+                    child: Semantics(
+                      selected: current == entry.key,
+                      child: Padding(
+                        padding: const EdgeInsets.all(8),
+                        child: Column(children: [
+                          Expanded(child: FittedBox(child: preview(entry.key, 88))),
+                          const SizedBox(height: 6),
+                          FittedBox(child: Text(l.text(entry.value))),
+                        ]),
+                      ),
+                    ),
+                  ),
+                ),
+            ],
+          ),
+        ),
+      ),
+    );
+    if (!mounted || id == null || id == current) return;
+    setState(() => changing = true);
+    await _sync(id);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final l = AppStrings.of(context);
+    return ListTile(
+      leading: preview(current, 40),
+      title: Text(l.text('App icon')),
+      subtitle: Text(l.text(names[current]!)),
+      trailing: const Icon(Icons.chevron_right),
+      onTap: changing ? null : choose,
     );
   }
 }

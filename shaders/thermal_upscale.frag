@@ -57,6 +57,10 @@ float decodeScalar16(vec4 c) {
   return (c.r * 256.0 + c.g) / 257.0;
 }
 
+float decodeOrFill(float fallback, vec4 tap) {
+  return tap.b >= 0.5 ? decodeScalar16(tap) : fallback;
+}
+
 vec4 catmullRomWeights(float t) {
   float t2 = t * t;
   float t3 = t2 * t;
@@ -117,20 +121,23 @@ void main() {
   vec4 nearestTexel = f.y < 0.5 ? (f.x < 0.5 ? t11 : t21) : (f.x < 0.5 ? t12 : t22);
   bool validPixel = nearestTexel.b >= 0.5;
 
-  float s11 = decodeScalar16(t11);
-  float s21 = decodeScalar16(t21);
-  float s12 = decodeScalar16(t12);
-  float s22 = decodeScalar16(t22);
+  // Extend the nearest valid centre into missing taps, including the
+  // outer cubic ring. The original nearest validity still masks output.
+  float fallback = decodeScalar16(nearestTexel);
+  float s11 = decodeOrFill(fallback, t11);
+  float s21 = decodeOrFill(fallback, t21);
+  float s12 = decodeOrFill(fallback, t12);
+  float s22 = decodeOrFill(fallback, t22);
 
   // Remaining 8 taps of the 12-tap diamond/cross footprint (also used by RCAS).
-  float s10 = decodeScalar16(sampleRawTexel(base + vec2( 0.0, -1.0)));
-  float s20 = decodeScalar16(sampleRawTexel(base + vec2( 1.0, -1.0)));
-  float s01 = decodeScalar16(sampleRawTexel(base + vec2(-1.0,  0.0)));
-  float s31 = decodeScalar16(sampleRawTexel(base + vec2( 2.0,  0.0)));
-  float s02 = decodeScalar16(sampleRawTexel(base + vec2(-1.0,  1.0)));
-  float s32 = decodeScalar16(sampleRawTexel(base + vec2( 2.0,  1.0)));
-  float s13 = decodeScalar16(sampleRawTexel(base + vec2( 0.0,  2.0)));
-  float s23 = decodeScalar16(sampleRawTexel(base + vec2( 1.0,  2.0)));
+  float s10 = decodeOrFill(fallback, sampleRawTexel(base + vec2( 0.0, -1.0)));
+  float s20 = decodeOrFill(fallback, sampleRawTexel(base + vec2( 1.0, -1.0)));
+  float s01 = decodeOrFill(fallback, sampleRawTexel(base + vec2(-1.0,  0.0)));
+  float s31 = decodeOrFill(fallback, sampleRawTexel(base + vec2( 2.0,  0.0)));
+  float s02 = decodeOrFill(fallback, sampleRawTexel(base + vec2(-1.0,  1.0)));
+  float s32 = decodeOrFill(fallback, sampleRawTexel(base + vec2( 2.0,  1.0)));
+  float s13 = decodeOrFill(fallback, sampleRawTexel(base + vec2( 0.0,  2.0)));
+  float s23 = decodeOrFill(fallback, sampleRawTexel(base + vec2( 1.0,  2.0)));
 
   float min4 = min(min(s11, s21), min(s12, s22));
   float max4 = max(max(s11, s21), max(s12, s22));
@@ -215,10 +222,10 @@ void main() {
     }
   } else {
     // --- V1: Clamped Catmull-Rom 4x4 bicubic interpolation ---
-    float s00 = decodeScalar16(sampleRawTexel(base + vec2(-1.0, -1.0)));
-    float s30 = decodeScalar16(sampleRawTexel(base + vec2( 2.0, -1.0)));
-    float s03 = decodeScalar16(sampleRawTexel(base + vec2(-1.0,  2.0)));
-    float s33 = decodeScalar16(sampleRawTexel(base + vec2( 2.0,  2.0)));
+    float s00 = decodeOrFill(fallback, sampleRawTexel(base + vec2(-1.0, -1.0)));
+    float s30 = decodeOrFill(fallback, sampleRawTexel(base + vec2( 2.0, -1.0)));
+    float s03 = decodeOrFill(fallback, sampleRawTexel(base + vec2(-1.0,  2.0)));
+    float s33 = decodeOrFill(fallback, sampleRawTexel(base + vec2( 2.0,  2.0)));
 
     vec4 wx = catmullRomWeights(f.x);
     vec4 wy = catmullRomWeights(f.y);

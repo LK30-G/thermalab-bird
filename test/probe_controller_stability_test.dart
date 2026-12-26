@@ -29,6 +29,9 @@ class _Camera implements UvcCamera {
   final errors = StreamController<UvcStreamError>.broadcast(sync: true);
   final commands = <int>[];
   int opens = 0;
+  int scans = 0;
+  int emptyScans = 0;
+  bool failOpen = false;
   bool failRaw = false;
   UvcRawFrame? raw;
   Completer<void>? openGate;
@@ -45,6 +48,7 @@ class _Camera implements UvcCamera {
   int? openedDeviceId;
   @override
   Future<List<UvcUsbDevice>> listUsbDevices() async {
+    if (++scans <= emptyScans) return [];
     await listGate?.future;
     return [device(1)];
   }
@@ -54,6 +58,7 @@ class _Camera implements UvcCamera {
   @override
   Future<void> openUsbDevice(int deviceId) async {
     opens++;
+    if (failOpen) throw StateError("not ready");
     await openGate?.future;
     openedDeviceId = deviceId;
   }
@@ -165,6 +170,77 @@ void main() {
         shutterSettleTimeout: failShutter ? Duration.zero : ms(800),
         shutterCollectTimeout: failShutter ? Duration.zero : ms(500),
       );
+
+  testWidgets('startup retries missing and failed USB, then stops', (tester) async {
+    final c = controller(tester);
+    addTearDown(c.dispose);
+    camera.emptyScans = 1;
+    camera.failOpen = true;
+    await c.autoConnect();
+    await tester.pump(ms(500));
+    expect(camera.opens, 1);
+    await tester.pump(ms(1000));
+    await tester.pump(ms(2000));
+    expect(camera.opens, 2);
+    expect(camera.scans, 3);
+  });
+
+  testWidgets('resume coalesces scans and disconnect cancels retry', (tester) async {
+    final c = controller(tester);
+    addTearDown(c.dispose);
+    camera.emptyScans = 9;
+    c.setUsbForeground(false);
+    await c.autoConnect();
+    expect(camera.scans, 0);
+    c.setUsbForeground(true);
+    c.setUsbForeground(true);
+    await tester.pump(ms(350));
+    expect(camera.scans, 1);
+    await c.disconnect();
+    await tester.pump(ms(1500));
+    expect(camera.scans, 1);
+  });
+
+  for (final dedicated in [false, true]) {
+    testWidgets('metadata serial prefers dedicated keys ($dedicated)', (tester) async {
+      String map(int n) => '{"w":2,"h":2,"c":[$n,0,0,0,0,0,0,0,0,0,0,0,0,0,0]}';
+      SharedPreferences.setMockInitialValues({
+        'calibration.1514:0001..v1.register': '{"userOffset":1}',
+        'flatField.1514:0001.': map(1),
+        if (dedicated) 'calibration.1514:0001.ABC.v1.register': '{"userOffset":2}',
+        if (dedicated) 'flatField.1514:0001.ABC': map(2),
+      });
+      final c = controller(tester);
+      addTearDown(c.dispose);
+      camera.publishT2(1, 5530, fpa: 9700);
+      camera.raw!.bytes.setAll((256 * 193 + 32) * 2, 'ABC'.codeUnits);
+      final opening = c.connect(device(1, v1: true));
+      await tester.pump();
+      await tester.pump(ms(210));
+      await opening;
+      expect(c.resolvedSerial.serial, 'ABC');
+      expect(c.settings.userOffset, dedicated ? 2 : 1);
+      expect(c.flatField!.coefficients.first, dedicated ? 2 : 1);
+    });
+  }
+
+  testWidgets('V1 startup discards transition until a fresh settled frame', (tester) async {
+    final c = controller(tester);
+    addTearDown(c.dispose);
+    camera.publishT2(1, 5530, fpa: 9700);
+    final opening = c.connect(device(1, v1: true));
+    await tester.pump();
+    await tester.pump(ms(210));
+    await opening;
+    camera.publishT2(2, 11000, fpa: 9700);
+    await tester.pump(ms(1100));
+    expect(c.stats!.centerCount, 5530);
+    expect(c.image, isNull);
+    await tester.pump(ms(120));
+    camera.publishT2(3, 5700, fpa: 9700);
+    await tester.pump(ms(40));
+    expect(c.stats!.centerCount, 5700);
+  });
 
   testWidgets('cold V1 holds phase, suppresses readings and recovers', (
     tester,
@@ -504,8 +580,10 @@ void main() {
   test(
     'pending decode redraws with latest settings and cannot refill after disconnect',
     () async {
+      var now = DateTime.now();
       final c = ProbeController(
         camera: camera,
+        now: () => now,
         rawModeDelay: Duration.zero,
         settleDelay: ms(60),
       );
@@ -523,6 +601,8 @@ void main() {
         }
       }
 
+      now = now.add(ms(1250));
+      camera.publish(2);
       if (c.image == null) await rendered();
       final before = c.frameTick.value;
       final ready = rendered();

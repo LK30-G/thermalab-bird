@@ -265,9 +265,9 @@ class TemperatureModel {
     }
 
     double evaluateCount(int i) {
-      final double n = math.sqrt(
-        (((i - tableOffset) * calD + calC) / cal01 + calB).abs(),
-      );
+      final radicand = ((i - tableOffset) * calD + calC) / cal01 + calB;
+      if (radicand < 0) return double.nan;
+      final double n = math.sqrt(radicand);
       final double wtot = math.pow(n - calA + kZeroCelsius, 4).toDouble();
       final double base = (wtot - numeratorSub) / denominator;
       final double ttot = base < 0 || base.isNaN

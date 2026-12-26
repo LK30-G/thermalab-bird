@@ -9,6 +9,16 @@ import 'package:t2s_thermal/t2s/t2s_frame.dart';
 import 'package:t2s_thermal/t2s/temperature_model.dart';
 
 void main() {
+  test('negative Planck radicand stays invalid and lookup clamps', () {
+    final f = T2sFrame.decode(buildFrame(cal00: 14000), 256, 196)!;
+    final t = TemperatureTable.build(f.meta!, f.profile!,
+        const ModelSettings(revision: HardwareRevision.v1));
+    expect(t.lookup(0), isNaN);
+    expect(t.lookup(-1), isNaN);
+    expect(t.lookup(kTableSize), t.lookup(kTableSize - 1));
+    expect(t.lookup(kTableSize - 1).isFinite, isTrue);
+  });
+
   test('point evaluation matches the table including clamping and NaNs', () {
     for (final revision in HardwareRevision.values) {
       for (final range in MeasurementRange.values) {

@@ -185,6 +185,27 @@ Future<void> _choose(
 }
 
 void main() {
+  testWidgets('app icon shows launcher selection and changes it', (tester) async {
+    const channel = MethodChannel('t2s_thermal/icon');
+    final messenger = tester.binding.defaultBinaryMessenger;
+    var current = 'lens';
+    messenger.setMockMethodCallHandler(channel, (call) async {
+      if (call.method == 'setIcon') current = call.arguments as String;
+      return current;
+    });
+    addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
+    await _mount(tester);
+    await _show(tester, find.text('App icon'));
+    await tester.pumpAndSettle();
+    expect(find.text('Dual lens'), findsOneWidget);
+    await _tap(tester, 'App icon');
+    expect(find.descendant(of: find.byType(AlertDialog), matching: find.byType(Image)), findsNWidgets(4));
+    await tester.tap(find.text('Forest owl'));
+    await tester.pumpAndSettle();
+    expect(current, 'scops_forest');
+    expect(find.text('Forest owl'), findsOneWidget);
+  });
+
   testWidgets(
     'home groups, guidance and about replace repeated image controls',
     (tester) async {
@@ -210,7 +231,7 @@ void main() {
       }
       await _tap(tester, 'About');
       expect(find.byType(AboutDialog), findsOneWidget);
-      expect(find.text('1.11.1'), findsOneWidget);
+      expect(find.text('1.12.0'), findsOneWidget);
       expect(find.text('GNU General Public License v3.0'), findsOneWidget);
     },
   );

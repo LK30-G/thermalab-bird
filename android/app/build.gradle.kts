@@ -9,11 +9,17 @@ plugins {
 }
 
 // Release signing: android/key.properties (not in git) points to the
-// keystore. Without it, release builds fall back to the debug key.
+// keystore. Debug signing requires an explicit local opt-in.
 val keystoreProperties = Properties()
 val keystorePropertiesFile = rootProject.file("key.properties")
 if (keystorePropertiesFile.exists()) {
-    keystoreProperties.load(FileInputStream(keystorePropertiesFile))
+    FileInputStream(keystorePropertiesFile).use { keystoreProperties.load(it) }
+} else if (providers.gradleProperty("allowDebugRelease").orNull != "true") {
+    gradle.taskGraph.whenReady {
+        if (allTasks.any { it.path.startsWith(":app:") && it.name.contains("Release", ignoreCase = true) }) {
+            throw GradleException("Missing android/key.properties. Local testing only: -PallowDebugRelease=true")
+        }
+    }
 }
 
 android {
@@ -51,10 +57,10 @@ android {
         release {
             signingConfig = if (keystorePropertiesFile.exists()) {
                 signingConfigs.getByName("release")
-            } else {
+            } else if (providers.gradleProperty("allowDebugRelease").orNull == "true") {
                 logger.warn("android/key.properties missing: signing release with the debug key")
                 signingConfigs.getByName("debug")
-            }
+            } else null
         }
     }
 }
