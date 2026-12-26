@@ -694,6 +694,8 @@ class ProbeController extends ChangeNotifier {
       }
       if (devices.isEmpty) log('No UVC device found');
     } catch (e) {
+      if (_disposed) return;
+      devices = [];
       log('Listing devices failed: $e');
     }
     notifyListeners();
@@ -1057,11 +1059,31 @@ class ProbeController extends ChangeNotifier {
     return out;
   }
 
-  Future<void> autoConnect() async {
+  Timer? _usbRetry;
+  bool _usbForeground = true;
+  bool _scanning = false;
+
+  void setUsbForeground(bool foreground) {
+    _usbForeground = foreground;
+    _usbRetry?.cancel();
+    if (foreground && !_disposed && !busy && !streaming && !_scanning) {
+      _usbRetry = Timer(const Duration(milliseconds: 350), autoConnect);
+    }
+  }
+
+  Future<void> autoConnect() => _scanAndConnect(2);
+
+  Future<void> _scanAndConnect(int retries) async {
+    if (_disposed || !_usbForeground || streaming || busy || _scanning) return;
+    _usbRetry?.cancel();
     final gen = _connectGen;
-    await refreshDevices();
-    if (!_isCurrent(gen)) return;
-    if (streaming || busy) return;
+    _scanning = true;
+    try {
+      await refreshDevices();
+    } finally {
+      _scanning = false;
+    }
+    if (!_isCurrent(gen) || !_usbForeground || streaming || busy) return;
     final List<UvcUsbDevice> known = devices
         .where((UvcUsbDevice d) =>
             knownCamera(
@@ -1075,11 +1097,23 @@ class ProbeController extends ChangeNotifier {
     if (pick.length == 1) {
       log('Auto-connecting to ${pick.first.displayName}');
       await connect(pick.first);
+      // Do not re-request access after a permission dialog or explicit disconnect.
+      if (!_isCurrent(gen + 1) || !pick.first.hasPermission ||
+          (status != 'Connect failed' && status != 'Stream did not start')) {
+        return;
+      }
+    } else if (pick.isNotEmpty) {
+      return;
+    }
+    if (retries > 0 && _usbForeground && !busy && !streaming) {
+      _usbRetry = Timer(Duration(milliseconds: retries == 2 ? 500 : 1000),
+          () => _scanAndConnect(retries - 1));
     }
   }
 
   Future<void> connect(UvcUsbDevice target) async {
     if (_disposed || busy) return;
+    _usbRetry?.cancel();
     busy = true;
     final int gen = ++_connectGen;
     Completer<void>? starting;
@@ -1222,6 +1256,7 @@ class ProbeController extends ChangeNotifier {
       log('Connect failed: $e');
     } finally {
       if (starting != null) {
+        await _teardownHardware();
         starting.complete();
         _pendingStart = null;
       }
@@ -1357,6 +1392,7 @@ class ProbeController extends ChangeNotifier {
     String finalStatus = 'Not connected',
   }) async {
     if (_disposed) return;
+    _usbRetry?.cancel();
     _connectGen++;
     busy = false;
     await _disconnectInternal(keepLog: keepLog, finalStatus: finalStatus);
@@ -2773,6 +2809,7 @@ class ProbeController extends ChangeNotifier {
   @override
   void dispose() {
     _disposed = true;
+    _usbRetry?.cancel();
     _connectGen++;
     _shutterHoldToken = 0;
     busy = false;

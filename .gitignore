@@ -50,3 +50,8 @@ app.*.map.json
 # Native and plugin build output
 **/.cxx/
 packages/*/build/
+
+# Android release credentials
+/android/key.properties
+*.jks
+*.keystore

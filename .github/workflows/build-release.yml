@@ -1,11 +1,5 @@
 name: Build release APK
 
-# Builds an APK on every version tag push and attaches it to a GitHub
-# Release. No keystore secrets are configured yet, so the Gradle build falls
-# back to the debug key (installable, see README "Release signing"). When a
-# release keystore is added as secrets and android/key.properties is produced,
-# this workflow picks it up automatically with no changes here.
-
 on:
   push:
     tags:
@@ -24,6 +18,37 @@ jobs:
         with:
           distribution: temurin
           java-version: '21'
+
+      - name: Require release signing credentials
+        env:
+          RELEASE_KEYSTORE_BASE64: ${{ secrets.RELEASE_KEYSTORE_BASE64 }}
+          RELEASE_KEYSTORE_PASSWORD: ${{ secrets.RELEASE_KEYSTORE_PASSWORD }}
+          RELEASE_KEY_ALIAS: ${{ secrets.RELEASE_KEY_ALIAS }}
+          RELEASE_KEY_PASSWORD: ${{ secrets.RELEASE_KEY_PASSWORD }}
+        run: |
+          umask 077
+          for name in RELEASE_KEYSTORE_BASE64 RELEASE_KEYSTORE_PASSWORD RELEASE_KEY_ALIAS RELEASE_KEY_PASSWORD; do
+            if [[ -z "${!name}" ]]; then
+              echo "::error::Missing required secret $name"
+              exit 1
+            fi
+          done
+          printf '%s' "$RELEASE_KEYSTORE_BASE64" | base64 --decode > "$RUNNER_TEMP/release.jks"
+          keytool -exportcert -keystore "$RUNNER_TEMP/release.jks" -storepass:env RELEASE_KEYSTORE_PASSWORD \
+            -alias "$RELEASE_KEY_ALIAS" -file "$RUNNER_TEMP/release.der"
+          python3 - <<'PYTHON'
+          import os
+          from pathlib import Path
+          props = dict(storeFile=os.environ['RUNNER_TEMP'] + '/release.jks',
+                       storePassword=os.environ['RELEASE_KEYSTORE_PASSWORD'],
+                       keyAlias=os.environ['RELEASE_KEY_ALIAS'],
+                       keyPassword=os.environ['RELEASE_KEY_PASSWORD'])
+          # Escape every UTF-16 unit for java.util.Properties, including spaces and backslashes.
+          with Path('android/key.properties').open('w') as out:
+              for key, value in props.items():
+                  data = value.encode('utf-16-be').hex()
+                  out.write(key + '=' + ''.join(r'\u' + data[i:i+4] for i in range(0, len(data), 4)) + '\n')
+          PYTHON
 
       - uses: subosito/flutter-action@v2
         with:
@@ -64,6 +89,16 @@ jobs:
 
       - name: Build release APK (arm64)
         run: flutter build apk --release --target-platform android-arm64
+
+      - name: Verify release signer
+        run: |
+          certs=$("$ANDROID_HOME/build-tools/36.0.0/apksigner" verify --print-certs build/app/outputs/flutter-apk/app-release.apk)
+          expected=$(sha256sum "$RUNNER_TEMP/release.der" | cut -d' ' -f1)
+          if grep -Eiq 'certificate DN:.*Android Debug' <<< "$certs" ||
+             [[ $(awk '/certificate SHA-256 digest:/ {print $NF}' <<< "$certs") != "$expected" ]]; then
+            echo "::error::Debug or unexpected APK signing certificate"
+            exit 1
+          fi
 
       - name: Rename APK with tag
         run: |

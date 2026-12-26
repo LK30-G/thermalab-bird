@@ -29,6 +29,9 @@ class _Camera implements UvcCamera {
   final errors = StreamController<UvcStreamError>.broadcast(sync: true);
   final commands = <int>[];
   int opens = 0;
+  int scans = 0;
+  int emptyScans = 0;
+  bool failOpen = false;
   bool failRaw = false;
   UvcRawFrame? raw;
   Completer<void>? openGate;
@@ -45,6 +48,7 @@ class _Camera implements UvcCamera {
   int? openedDeviceId;
   @override
   Future<List<UvcUsbDevice>> listUsbDevices() async {
+    if (++scans <= emptyScans) return [];
     await listGate?.future;
     return [device(1)];
   }
@@ -54,6 +58,7 @@ class _Camera implements UvcCamera {
   @override
   Future<void> openUsbDevice(int deviceId) async {
     opens++;
+    if (failOpen) throw StateError("not ready");
     await openGate?.future;
     openedDeviceId = deviceId;
   }
@@ -165,6 +170,36 @@ void main() {
         shutterSettleTimeout: failShutter ? Duration.zero : ms(800),
         shutterCollectTimeout: failShutter ? Duration.zero : ms(500),
       );
+
+  testWidgets('startup retries missing and failed USB, then stops', (tester) async {
+    final c = controller(tester);
+    addTearDown(c.dispose);
+    camera.emptyScans = 1;
+    camera.failOpen = true;
+    await c.autoConnect();
+    await tester.pump(ms(500));
+    expect(camera.opens, 1);
+    await tester.pump(ms(1000));
+    await tester.pump(ms(2000));
+    expect(camera.opens, 2);
+    expect(camera.scans, 3);
+  });
+
+  testWidgets('resume coalesces scans and disconnect cancels retry', (tester) async {
+    final c = controller(tester);
+    addTearDown(c.dispose);
+    camera.emptyScans = 9;
+    c.setUsbForeground(false);
+    await c.autoConnect();
+    expect(camera.scans, 0);
+    c.setUsbForeground(true);
+    c.setUsbForeground(true);
+    await tester.pump(ms(350));
+    expect(camera.scans, 1);
+    await c.disconnect();
+    await tester.pump(ms(1500));
+    expect(camera.scans, 1);
+  });
 
   testWidgets('cold V1 holds phase, suppresses readings and recovers', (
     tester,

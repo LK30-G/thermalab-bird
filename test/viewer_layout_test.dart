@@ -1327,6 +1327,10 @@ void main() {
               c.nightUi ? const Color(0xFFEF5350) : Colors.lightGreenAccent,
             );
             expect(tester.getRect(image), scene);
+            if (turns.isOdd) {
+              expect(tester.getSize(margin), tester.getSize(focus));
+              expect(tester.getCenter(margin).dy, tester.getCenter(focus).dy);
+            }
             final topItems = [
               edit,
               focus,

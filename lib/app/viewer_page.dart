@@ -109,6 +109,7 @@ class _ViewerPageState extends State<ViewerPage> with WidgetsBindingObserver {
     _foreground =
         binding.lifecycleState == null ||
         binding.lifecycleState == AppLifecycleState.resumed;
+    if (!_foreground) c.setUsbForeground(false);
     binding.addObserver(this);
     _keys.setMethodCallHandler((call) async {
       if (_keysEnabled && _canCaptureVolumeKeys) {
@@ -142,6 +143,7 @@ class _ViewerPageState extends State<ViewerPage> with WidgetsBindingObserver {
   void didChangeAppLifecycleState(AppLifecycleState state) {
     if (!mounted) return;
     _foreground = state == AppLifecycleState.resumed;
+    c.setUsbForeground(_foreground);
     _setKeyCapture(_canCaptureVolumeKeys);
   }
 
@@ -586,11 +588,13 @@ class _ViewerPageState extends State<ViewerPage> with WidgetsBindingObserver {
     ),
   );
 
+  static const _instrumentSize = Size(58, 156);
+
   Widget _marginScaleBar(int turns) => RotatedBox(
     key: const ValueKey('margin-scale-bar'),
     quarterTurns: turns,
     child: CustomPaint(
-      size: const Size(58, 156),
+      size: _instrumentSize,
       painter: MarginColourScalePainter(
         palette: c.activePalette,
         low: c.scaleLow,
@@ -1289,9 +1293,8 @@ class _ViewerPageState extends State<ViewerPage> with WidgetsBindingObserver {
           border: Border.all(width: instrumentStroke, color: border),
         ),
         child: vertical
-            ? SizedBox(
-                width: 50,
-                height: 144,
+            ? SizedBox.fromSize(
+                size: _instrumentSize,
                 child: Column(
                   mainAxisAlignment: MainAxisAlignment.spaceEvenly,
                   children: [
