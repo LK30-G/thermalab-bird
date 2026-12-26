@@ -25,6 +25,7 @@ const String kAlbum = 'thermaLab';
 class CaptureService extends ChangeNotifier {
   CaptureService(this.controller, this.csv, this.camera) {
     controller.frameTick.addListener(_onFrame);
+    liveServer.temperaturesPaused = () => controller.coldPreview;
     liveServer.onCommand = _onRemoteCommand;
     liveServer.csvRowsProvider = (int from) => (csv.fileName, csv.rowsFrom(from));
     liveServer.csvProvider = () async {
@@ -313,6 +314,10 @@ class CaptureService extends ChangeNotifier {
       unawaited(_sendVideoFrame());
     }
     if (liveServer.hasViewers) {
+      if (controller.coldPreview) {
+        liveServer.pauseTemperatures();
+        return;
+      }
       // Frame credit: the camera delivers 25 fps, so a plain minimum
       // interval would round 15 fps down to every second frame (12.5).
       _streamCredit = (_streamCredit +

@@ -367,6 +367,18 @@ async function connect() {
     if (id !== attempt) return;
     if (typeof ev.data === 'string') {
       const m = JSON.parse(ev.data);
+      if (m.c === 'temperaturesPaused') {
+        cancelLongPress();
+        frame = imageRect = drag = null;
+        overTrash = false;
+        canvas.width = canvas.width;
+        $('tip').style.display = 'none';
+        $('tip').textContent = '';
+        document.body.classList.remove('can-remote');
+        $('offline').style.display = 'flex';
+        $('connection').textContent = 'Cold preview · temperatures paused';
+        $('status').textContent = 'Paused';
+      }
       if (m.c === 'toast') toast(m.msg);
       return;
     }
@@ -383,7 +395,9 @@ async function connect() {
       lut = new Uint8Array(256 * 3);
       header.lut.forEach((c, i) => { lut[i * 3] = c >> 16; lut[i * 3 + 1] = (c >> 8) & 255; lut[i * 3 + 2] = c & 255; });
     }
+    const resumed = !frame;
     frame = { h: header, temps };
+    if (resumed) updateStatus();
     $('offline').style.display = 'none';
     fpsCount++;
     // Confirm right away: the phone sends the next frame as soon as this

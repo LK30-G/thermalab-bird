@@ -129,6 +129,14 @@ class LiveServer {
   }
 
   bool get running => _server != null;
+  bool Function()? temperaturesPaused;
+
+  void pauseTemperatures() {
+    for (final client in _clients) {
+      client.pauseTemperatures();
+    }
+  }
+
   bool get hasViewers => _clients.isNotEmpty;
   int get viewerCount => _clients.length;
   Iterable<LiveClient> get clients => _clients;
@@ -227,6 +235,7 @@ class LiveServer {
           }
           final LiveClient client = LiveClient(socket);
           _clients.add(client);
+          if (temperaturesPaused?.call() == true) client.pauseTemperatures();
           socket.listen(
             (dynamic data) => _onMessage(client, data),
             onDone: () => _clients.remove(client),
@@ -318,7 +327,16 @@ class LiveClient {
   /// Palette the viewer already has, so its colour table is sent once.
   String? paletteSent;
 
+  bool _paused = false;
+
+  void pauseTemperatures() {
+    if (_paused) return;
+    _paused = true;
+    sendText({'c': 'temperaturesPaused'});
+  }
+
   void sendFrame(Uint8List payload) {
+    _paused = false;
     inFlight++;
     socket.add(payload);
   }

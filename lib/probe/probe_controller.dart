@@ -2342,16 +2342,18 @@ class ProbeController extends ChangeNotifier {
                 'level=${t.shutterLevel.toStringAsFixed(0)} '
                 'refMean=${correction?.referenceMean.toStringAsFixed(0)} '
                 'eps=${meta.emissivity.toStringAsFixed(3)} ';
+      final readings = relative ? '' :
+        'centre=${t.lookup(centerCount).toStringAsFixed(2)}C '
+        'centreAlt=${centerAlt.toStringAsFixed(2)}C '
+        'min=${t.lookup(minC).toStringAsFixed(1)} '
+        'max=${t.lookup(maxC).toStringAsFixed(1)} ';
       debugPrint(
         '[probe] stats fps=${fps.toStringAsFixed(1)} '
         'rendered=${frameTick.value - _ticksAtLastStats} gaps=$sequenceGaps skipped=$skippedLiveRenders '
         'cold=$relative held=$_coldHeld '
         'mean=${mean.toStringAsFixed(0)} std=${std.toStringAsFixed(1)} '
         'structure=${blockStdDev(counts, f.width, f.height).toStringAsFixed(1)} '
-        'centre=${t.lookup(centerCount).toStringAsFixed(2)}C '
-        'centreAlt=${centerAlt.toStringAsFixed(2)}C '
-        'min=${t.lookup(minC).toStringAsFixed(1)} '
-        'max=${t.lookup(maxC).toStringAsFixed(1)} '
+        '$readings'
         '$detail'
         'corr=${correction != null} rev=${settings.revision.name}',
       );
@@ -2647,7 +2649,7 @@ class ProbeController extends ChangeNotifier {
       'fpaTemp': f?.profile == null ? null : f?.meta?.fpaTemp(f.profile!),
       'coldPreview': coldPreview,
       'coldHeldFrames': _coldHeld,
-      'model': f == null || t == null
+      'model': coldPreview || f == null || t == null
           ? null
           : <String, Object?>{
               'shutterTempUsed': t.shutterTemp,

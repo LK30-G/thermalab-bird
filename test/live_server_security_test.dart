@@ -125,6 +125,29 @@ void main() {
       customClient: http,
     );
 
+    test('pause reaches existing and new viewers until a fresh frame', () async {
+      final first = StreamIterator(await connect());
+      server.temperaturesPaused = () => true;
+      server.pauseTemperatures();
+      server.pauseTemperatures();
+      final second = StreamIterator(await connect());
+      for (final viewer in [first, second]) {
+        expect(await viewer.moveNext(), isTrue);
+        expect(jsonDecode(viewer.current as String)['c'], 'temperaturesPaused');
+      }
+      for (final client in server.clients) {
+        client.sendFrame(Uint8List.fromList([42]));
+      }
+      server.pauseTemperatures();
+      for (final viewer in [first, second]) {
+        expect(await viewer.moveNext(), isTrue);
+        expect(viewer.current, [42]);
+        expect(await viewer.moveNext(), isTrue);
+        expect(jsonDecode(viewer.current as String)['c'], 'temperaturesPaused');
+        await viewer.cancel();
+      }
+    });
+
     test(
       'same origin and absent Origin upgrade, foreign origin gets 403 before PIN checks',
       () async {
