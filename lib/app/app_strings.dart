@@ -377,6 +377,12 @@ class AppStrings {
     'Diagnostics': '诊断',
     'Raw data, model options, manual calibration, log export':
         '原始数据、校准模型选项、手动校准和日志导出',
+    'App icon': '应用图标',
+    'Ironbow': '铁红热像',
+    'Dual lens': '双摄镜头',
+    'Ironbow owl': '铁红萌鸮',
+    'Forest owl': '森系萌鸮',
+    'Could not change app icon': '无法切换应用图标',
     'About': '关于',
     'Point the camera at a surface that has the same temperature everywhere: a plain wall, a closed door, or a sheet of paper held a few centimetres in front of the lens (blurry is fine). Keep it filling the whole picture and hold still for about three seconds.':
         '将热像仪对准温度均匀的平墙、关闭的门，或放在镜头前几厘米的纸张。让表面填满整个画面（模糊也可以），保持静止约三秒。',

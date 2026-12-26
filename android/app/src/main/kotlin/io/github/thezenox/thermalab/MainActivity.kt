@@ -1,5 +1,7 @@
 package io.github.thezenox.thermalab
 
+import android.content.ComponentName
+import android.content.pm.PackageManager
 import android.content.ContentValues
 import android.os.Build
 import android.os.Bundle
@@ -58,10 +60,51 @@ class MainActivity : FlutterActivity() {
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
     }
 
+    private val launchers by lazy {
+        mapOf(
+            "ironbow" to "LauncherIronbow",
+            "lens" to "LauncherLens",
+            "scops_ironbow" to "LauncherScopsIronbow",
+            "scops_forest" to "LauncherScopsForest",
+        ).mapValues { ComponentName(packageName, "io.github.thezenox.thermalab." + it.value) }
+    }
+
+    private fun currentIcon(): String = launchers.entries.firstOrNull {
+        packageManager.getComponentEnabledSetting(it.value) ==
+            PackageManager.COMPONENT_ENABLED_STATE_ENABLED
+    }?.key ?: "ironbow"
+
+    private fun selectIcon(id: String) {
+        val target = requireNotNull(launchers[id])
+        // Enable first so an interrupted update never removes the last launcher.
+        for (alias in listOf(target) + (launchers.values - target)) {
+            val state = if (alias == target) PackageManager.COMPONENT_ENABLED_STATE_ENABLED
+                else PackageManager.COMPONENT_ENABLED_STATE_DISABLED
+            if (packageManager.getComponentEnabledSetting(alias) != state) {
+                packageManager.setComponentEnabledSetting(alias, state, PackageManager.DONT_KILL_APP)
+            }
+        }
+    }
+
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
         val messenger = flutterEngine.dartExecutor.binaryMessenger
         probe = RearProbe(this, flutterEngine) { resumed }
+        MethodChannel(messenger, "t2s_thermal/icon").setMethodCallHandler { call, result ->
+            try {
+                when (call.method) {
+                    "getIcon" -> result.success(currentIcon())
+                    "setIcon" -> {
+                        selectIcon(call.arguments as String)
+                        result.success(currentIcon())
+                    }
+                    else -> result.notImplemented()
+                }
+            } catch (e: Exception) {
+                result.error("icon_failed", e.message, null)
+            }
+        }
+
         keyChannel = MethodChannel(messenger, "t2s_thermal/keys")
         keyChannel.setMethodCallHandler { call, result ->
             if (call.method == "setVolumeKeysEnabled") {
