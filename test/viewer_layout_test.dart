@@ -1299,7 +1299,7 @@ void main() {
           final scaleTrack = find.byKey(const ValueKey('hud-temperature-track'));
           if (strings.isZh && size.height == 640) {
             await c.setQuickActions(QuickAction.values.take(5));
-            for (final mode in [EnhanceMode.v1, EnhanceMode.v2, EnhanceMode.bird]) {
+            for (final mode in EnhanceMode.values.skip(1)) {
               await c.setEnhanceMode(mode);
               await tester.pumpAndSettle();
               final label = find.text(strings.enhanceLabel(mode, compact: true));

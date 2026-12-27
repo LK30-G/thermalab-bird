@@ -442,7 +442,16 @@ void _paintImage(
     final ui.Image pal = data.paletteImage!;
     final ui.FragmentShader shader = data.enhanceProgram!.fragmentShader();
     try {
-      final double modeFloat = data.effectiveEnhanceMode == EnhanceMode.v2
+      final mode = data.effectiveEnhanceMode;
+      final doubled = scalar.width == data.image.width * 2;
+      final gain = switch (mode) {
+        EnhanceMode.bird => .30,
+        EnhanceMode.ai => doubled ? .20 : 1.0,
+        EnhanceMode.mfsr => doubled ? .25 : 1.0,
+        _ => 1.0,
+      };
+      final double modeFloat = mode == EnhanceMode.v2 ||
+          (mode == EnhanceMode.mfsr && !doubled)
           ? 2.0
           : 1.0;
       shader
@@ -453,7 +462,7 @@ void _paintImage(
         ..setFloat(4, (data.quarterTurns % 4).toDouble())
         ..setFloat(5, data.mirror ? 1.0 : 0.0)
         ..setFloat(6, data.enhanceStrength.clamp(0.0, 1.0) *
-            (data.effectiveEnhanceMode == EnhanceMode.bird ? .30 : 1.0))
+            gain)
         ..setFloat(7, opacity.clamp(0.0, 1.0))
         ..setFloat(8, modeFloat)
         ..setFloat(9, crop.left)

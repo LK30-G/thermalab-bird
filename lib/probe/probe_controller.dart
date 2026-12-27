@@ -17,6 +17,8 @@ import '../app/quick_actions.dart';
 import '../render/focus_assist_meter.dart';
 import '../render/palette.dart';
 import '../render/scene_layout.dart';
+import '../render/thermal_ai_sr.dart';
+import '../render/thermal_mfsr.dart';
 import '../render/thermal_enhance.dart';
 import '../t2s/camera_catalog.dart';
 import '../t2s/flat_field.dart';
@@ -568,6 +570,10 @@ class ProbeController extends ChangeNotifier {
   int _coldHeld = 0;
   double _p85Temp = double.nan;
   final GuidedDdeFilter _ddeFilter = GuidedDdeFilter();
+  ThermalAiSr? _ai;
+  MultiFrameThermalSr? _mfsr;
+  late final _srInput = Float32List(256 * 192);
+  late final _srPixels = Uint32List(512 * 384);
   Float32List _tempScratch = Float32List(0);
   Float32List _normScratch = Float32List(0);
   Float32List? _lastToneCurve;
@@ -952,6 +958,7 @@ class ProbeController extends ChangeNotifier {
 
   Future<void> setEnhanceMode(EnhanceMode mode) async {
     enhanceMode = mode;
+    _mfsr?.reset();
     if (mode != EnhanceMode.off) {
       _lastActiveEnhanceMode = mode;
     }
@@ -1009,7 +1016,7 @@ class ProbeController extends ChangeNotifier {
     final TemperatureTable? t = table;
     final FrameStats? s = stats;
     if (f == null || counts == null || t == null || s == null) return;
-    final bool showTemp =
+    final bool showTemp = !coldPreview &&
         displaySource == DisplaySource.temperature && !s.centerTemp.isNaN;
     final Uint16List shown =
         displaySource == DisplaySource.rawCounts ? f.counts : counts;
@@ -1479,6 +1486,7 @@ class ProbeController extends ChangeNotifier {
     correction = null;
     framesReceived = 0;
     sequenceGaps = 0;
+    _mfsr?.reset();
     skippedLiveRenders = 0;
     undecodableFrames = 0;
     _lastSequence = -1;
@@ -1495,6 +1503,7 @@ class ProbeController extends ChangeNotifier {
   bool sendCommand(int value, String label, {bool quiet = false}) {
     try {
       final Stopwatch sw = Stopwatch()..start();
+      if (value == T2sCommand.shutter) _mfsr?.reset();
       _camera.setControl(UvcControlId.zoomAbs, value);
       final int ms = sw.elapsedMilliseconds;
       if (!quiet) log('Sent $label (0x${value.toRadixString(16)}) in $ms ms');
@@ -2098,6 +2107,7 @@ class ProbeController extends ChangeNotifier {
     }
     if (_lastSequence >= 0 && raw.sequence > _lastSequence + 1) {
       sequenceGaps += raw.sequence - _lastSequence - 1;
+      _mfsr?.reset();
     }
     _lastSequence = raw.sequence;
     framesReceived++;
@@ -2173,6 +2183,7 @@ class ProbeController extends ChangeNotifier {
       allowShutter: _correctionAttempted && autoShutter && !busy,
     );
     if (coldPreview != wasCold) {
+      _mfsr?.reset();
       _plateau.reset();
       _lastToneCurve = null;
       _hotTarget = _coldTarget = null;
@@ -2528,6 +2539,31 @@ class ProbeController extends ChangeNotifier {
     return sum ~/ k;
   }
 
+  // Measurement and CPU palette buffers always remain at sensor resolution.
+  bool _superResolve(Uint16List counts, TemperatureTable t, double lo,
+      double span, Float32List? curve) {
+    double normalize(double temp) {
+      if (!temp.isFinite) return double.nan;
+      final n = ((temp - lo) / span).clamp(0.0, 1.0);
+      return curve == null ? n : PlateauEqualizer.evaluateCurve(curve, n);
+    }
+
+    final ai = enhanceMode == EnhanceMode.ai;
+    for (int i = 0; i < _srInput.length; i++) {
+      final temp = t.values[counts[i].clamp(0, kTableSize - 1)];
+      _srInput[i] = ai ? normalize(temp) : temp;
+    }
+    final result = ai
+        ? (_ai ??= ThermalAiSr(256, 192)).run(_srInput)
+        : (_mfsr ??= MultiFrameThermalSr()).push(_srInput, sequence: _lastSequence);
+    if (result == null) return false;
+    for (int i = 0; i < result.length; i++) {
+      final valid = _srInput[(i ~/ 1024) * 256 + (i % 512) ~/ 2].isFinite;
+      _srPixels[i] = packScalar16(valid ? (ai ? result[i] : normalize(result[i])) : null);
+    }
+    return true;
+  }
+
   void _render(
     Uint16List counts,
     int w,
@@ -2642,6 +2678,11 @@ class ProbeController extends ChangeNotifier {
         if (scalarPixels != null) scalarPixels[i] = packScalar16(norm);
       }
     }
+    final experimental = enhanceMode == EnhanceMode.ai || enhanceMode == EnhanceMode.mfsr;
+    final eligible = buildScalar && byTemperature && !coldPreview && w == 256 && h == 192;
+    if (!eligible) _mfsr?.reset();
+    final doubled = eligible && experimental &&
+        _superResolve(counts, t, lo, math.max(hi - lo, 0.5), toneCurve);
     final int renderGen = _connectGen;
     _renderDirty = false;
     _rendering = true;
@@ -2687,9 +2728,9 @@ class ProbeController extends ChangeNotifier {
     );
     if (scalarPixels != null) {
       ui.decodeImageFromPixels(
-        scalarPixels.buffer.asUint8List(),
-        w,
-        h,
+        (doubled ? _srPixels : scalarPixels).buffer.asUint8List(),
+        doubled ? w * 2 : w,
+        doubled ? h * 2 : h,
         ui.PixelFormat.rgba8888,
         (ui.Image img) {
           nextScalar = img;
@@ -2868,6 +2909,8 @@ class ProbeController extends ChangeNotifier {
 
   @override
   void dispose() {
+    _ai?.dispose();
+    _mfsr?.reset();
     _disposed = true;
     _usbRetry?.cancel();
     _connectGen++;

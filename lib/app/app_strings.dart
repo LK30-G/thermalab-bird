@@ -48,6 +48,8 @@ class AppStrings {
     EnhanceMode.off => isZh ? '原图' : 'Off',
     EnhanceMode.v1 => text(compact ? 'Smooth' : 'Smooth SR'),
     EnhanceMode.v2 => text(compact ? 'Sharp' : 'Sharp SR'),
+    EnhanceMode.ai => text('AI SR'),
+    EnhanceMode.mfsr => text('Multi SR'),
     EnhanceMode.bird => text('Bird SR'),
   };
 
@@ -243,6 +245,8 @@ class AppStrings {
     'Smooth SR': '超分·柔和',
     'Sharp': '超分·锐利',
     'Sharp SR': '超分·锐利',
+    'AI SR': '超分·AI',
+    'Multi SR': '超分·多帧',
     'Bird SR': '超分·观鸟',
     'Anti-sky': '冷天空压制',
     'Highlight': '高亮带',

@@ -28,6 +28,7 @@ environment:
 # the latest version available on pub.dev. To see which dependencies have newer
 # versions available, run `flutter pub outdated`.
 dependencies:
+  ffi: ^2.2.0
   flutter:
     sdk: flutter
   flutter_localizations:
@@ -68,6 +69,8 @@ flutter:
   uses-material-design: true
 
   assets:
+    - assets/models/LICENSE
+    - assets/models/README.md
     - assets/web/index.html
     - assets/icon/ironbow.png
     - assets/icon/lens.png

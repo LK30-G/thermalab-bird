@@ -27,6 +27,8 @@ enum EnhanceMode {
 
   /// Warm-target DDE with clamped cubic upscaling.
   bird,
+  ai,
+  mfsr,
 }
 
 /// Default enhancement parameters tuned for birding / wildlife viewing on
@@ -94,6 +96,8 @@ class ThermalEnhanceConfig {
         return EnhanceMode.off;
       case 'v1':
         return EnhanceMode.v1;
+      case 'ai': return EnhanceMode.ai;
+      case 'mfsr': return EnhanceMode.mfsr;
       case 'bird':
         return EnhanceMode.bird;
       case 'v2':
