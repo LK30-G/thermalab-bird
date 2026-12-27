@@ -1303,12 +1303,12 @@ void main() {
             await tester.longPress(find.byKey(const ValueKey(QuickAction.enhanceMode)));
             await tester.pumpAndSettle();
             final menu = find.byKey(const ValueKey('action-menu'));
-            final ai = find.descendant(of: menu, matching: find.text('超分·AI'));
-            await tester.ensureVisible(ai);
+            final original = find.descendant(of: menu, matching: find.text('原图'));
+            await tester.ensureVisible(original);
             await tester.pumpAndSettle();
-            await tester.tap(ai);
+            await tester.tap(original);
             await tester.pumpAndSettle();
-            expect(c.enhanceMode, EnhanceMode.ai);
+            expect(c.enhanceMode, EnhanceMode.off);
             expect(menu, findsOneWidget);
             final bird = find.descendant(of: menu, matching: find.text('超分·观鸟'));
             await tester.tap(bird);

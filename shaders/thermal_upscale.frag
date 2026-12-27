@@ -14,7 +14,6 @@ uniform float uMirror;        // 5: 0 or 1 (horizontal mirror after rotation)
 uniform float uStrength;      // 6: RCAS sharpening strength 0.0 .. 1.0
 uniform float uOpacity;       // 7: output opacity 0.0 .. 1.0
 uniform vec4 uCrop;          // 8..11: left, top, width, height
-uniform float uOvershoot;     // 12: allowed fraction beyond local extrema
 uniform sampler2D uScalar;    // 0: RGBA8888 (R=hi8, G=lo8, B=valid)
 uniform sampler2D uPalette;   // 1: 256x1 RGBA8888 LUT
 
@@ -153,8 +152,8 @@ void main() {
 
     float sharp = (lobe * (nVal + sVal + wVal + eVal) + upVal) / (4.0 * lobe + 1.0);
     // Guard against overshoot halos while retaining crisp silhouette contrast.
-    float loBound = max(0.0, mn5 - uOvershoot * range);
-    float hiBound = min(1.0, mx5 + uOvershoot * range);
+    float loBound = max(0.0, mn5 - 0.12 * range);
+    float hiBound = min(1.0, mx5 + 0.12 * range);
     finalVal = clamp(sharp, loBound, hiBound);
   }
 

@@ -23,7 +23,6 @@ enum EnhanceMode {
 
   /// Warm-target DDE with clamped cubic upscaling.
   bird,
-  ai,
 }
 
 /// Default enhancement parameters tuned for birding / wildlife viewing on
@@ -95,7 +94,6 @@ class ThermalEnhanceConfig {
       case 'v1':
         return EnhanceMode.v1;
       case 'ai':
-        return EnhanceMode.ai;
       case 'mfsr':
         return kDefaultEnhanceMode;
       case 'bird':
@@ -182,13 +180,15 @@ class PlateauEqualizer {
     this.lowerPlateauFactor = 0.30,
     this.maxHeBlend = 0.50,
     this.emaAlpha = 0.20,
-  });
+    this.maxSlope = 2.2,
+  }) : assert(maxSlope >= 1 && maxSlope.isFinite);
 
   final int bins;
   final double plateauFactor;
   final double lowerPlateauFactor;
   final double maxHeBlend;
   final double emaAlpha;
+  final double maxSlope;
 
   Float32List? _emaCurve;
   double _prevLo = 0, _prevHi = 1;
@@ -348,15 +348,23 @@ class PlateauEqualizer {
     double previous = start, acc = start;
     for (int i = 1; i < bins; i++) {
       final value = instant[i];
-      acc += (value - previous).clamp(0.0, 4 * step);
+      acc += (value - previous).clamp(0.0, maxSlope * step);
       previous = value;
       instant[i] = acc;
     }
-    final residual = end - acc;
+    // Redistribute only into unused slope capacity. Uniform additions
+    // would push already saturated bins above the requested limit.
+    final spare = maxSlope - (acc - start);
+    final fraction = spare > 0 ? ((end - acc) / spare).clamp(0.0, 1.0) : 0.0;
+    // Prefer warmer bins over empty cold sky. Keep the peak fraction
+    // below one even when a custom limit leaves little capacity.
+    final bias = fraction > .5 ? (1 - fraction) / fraction : 1.0;
     for (int i = 1; i < bins; i++) {
       final x = i * step;
-      instant[i] =
-          .999 * (instant[i] + residual * x) + .001 * (start + span * x);
+      final room = maxSlope * x - (instant[i] - start);
+      final rank = spare > 0 ? room / spare : 0.0;
+      final restored = fraction * room * (1 - bias + bias * rank);
+      instant[i] = .999 * (instant[i] + restored) + .001 * (start + span * x);
     }
   }
 
@@ -376,7 +384,7 @@ class PlateauEqualizer {
     }
     if (prev != null && hi - lo > _prevHi - _prevLo) {
       for (int i = 1; i < bins; i++) {
-        if (instant[i] - instant[i - 1] > 5 * step) {
+        if (instant[i] - instant[i - 1] > 2.6 * step) {
           _limit(instant, step);
           break;
         }

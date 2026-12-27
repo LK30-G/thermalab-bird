@@ -23,12 +23,6 @@ if (keystorePropertiesFile.exists()) {
 }
 
 android {
-    externalNativeBuild {
-        cmake {
-            path = file("src/main/cpp/CMakeLists.txt")
-            version = "3.22.1"
-        }
-    }
     namespace = "io.github.thezenox.thermalab"
     compileSdk = flutter.compileSdkVersion
     ndkVersion = "27.0.12077973"

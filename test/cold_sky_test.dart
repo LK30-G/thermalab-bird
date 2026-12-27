@@ -78,7 +78,7 @@ void main() {
         last = now;
         final c = curve(PlateauEqualizer(), m, -24, 19);
         for (int i = 1; i < c.length; i++) {
-          expect(c[i] - c[i - 1], inInclusiveRange(.000001, 5.001 / 255));
+          expect(c[i] - c[i - 1], inInclusiveRange(.000001, 2.201 / 255));
         }
       }
     }

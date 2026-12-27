@@ -449,12 +449,6 @@ void _paintImage(
     final ui.FragmentShader shader = data.enhanceProgram!.fragmentShader();
     try {
       final mode = data.effectiveEnhanceMode;
-      final doubled = scalar.width == data.image.width * 2;
-      final gain = switch (mode) {
-        EnhanceMode.bird => .30,
-        EnhanceMode.ai => doubled ? .60 : 1.0,
-        _ => 1.0,
-      };
       shader
         ..setFloat(0, size.width)
         ..setFloat(1, size.height)
@@ -463,13 +457,12 @@ void _paintImage(
         ..setFloat(4, (data.quarterTurns % 4).toDouble())
         ..setFloat(5, data.mirror ? 1.0 : 0.0)
         ..setFloat(6, data.enhanceStrength.clamp(0.0, 1.0) *
-            gain)
+            (mode == EnhanceMode.bird ? .30 : 1.0))
         ..setFloat(7, opacity.clamp(0.0, 1.0))
         ..setFloat(8, crop.left)
         ..setFloat(9, crop.top)
         ..setFloat(10, crop.width)
         ..setFloat(11, crop.height)
-        ..setFloat(12, mode == EnhanceMode.ai && doubled ? 0.0 : .12)
         ..setImageSampler(0, scalar, filterQuality: FilterQuality.none)
         ..setImageSampler(1, pal, filterQuality: FilterQuality.low);
       canvas.drawRect(Offset.zero & size, Paint()..shader = shader);

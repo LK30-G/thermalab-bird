@@ -18,7 +18,6 @@ import '../render/display_meter.dart';
 import '../render/focus_assist_meter.dart';
 import '../render/palette.dart';
 import '../render/scene_layout.dart';
-import '../render/thermal_ai_sr.dart';
 import '../render/thermal_enhance.dart';
 import '../t2s/camera_catalog.dart';
 import '../t2s/flat_field.dart';
@@ -586,9 +585,6 @@ class ProbeController extends ChangeNotifier {
   }
 
   final GuidedDdeFilter _ddeFilter = GuidedDdeFilter();
-  ThermalAiSr? _ai;
-  late final _srInput = Float32List(256 * 192);
-  late final _srPixels = Uint32List(512 * 384);
   Float32List _tempScratch = Float32List(0);
   Float32List _normScratch = Float32List(0);
   Float32List? _lastToneCurve;
@@ -2737,33 +2733,6 @@ class ProbeController extends ChangeNotifier {
     return sum ~/ k;
   }
 
-  // Measurement and CPU palette buffers always remain at sensor resolution.
-  bool _superResolve(
-    Uint16List counts,
-    TemperatureTable t,
-    double lo,
-    double span,
-    Float32List? curve,
-  ) {
-    double normalize(double temp) {
-      if (!temp.isFinite) return double.nan;
-      final n = ((temp - lo) / span).clamp(0.0, 1.0);
-      return curve == null ? n : PlateauEqualizer.evaluateCurve(curve, n);
-    }
-
-    for (int i = 0; i < _srInput.length; i++) {
-      final temp = t.values[counts[i].clamp(0, kTableSize - 1)];
-      _srInput[i] = normalize(temp);
-    }
-    final result = (_ai ??= ThermalAiSr(256, 192)).run(_srInput);
-
-    for (int i = 0; i < result.length; i++) {
-      final valid = _srInput[(i ~/ 1024) * 256 + (i % 512) ~/ 2].isFinite;
-      _srPixels[i] = packScalar16(valid ? result[i] : null);
-    }
-    return true;
-  }
-
   void _render(
     Uint16List counts,
     int w,
@@ -2858,13 +2827,6 @@ class ProbeController extends ChangeNotifier {
         if (scalarPixels != null) scalarPixels[i] = packScalar16(norm);
       }
     }
-    final experimental = enhanceMode == EnhanceMode.ai;
-    final eligible =
-        buildScalar && byTemperature && !coldPreview && w == 256 && h == 192;
-    final doubled =
-        eligible &&
-        experimental &&
-        _superResolve(counts, t, lo, math.max(hi - lo, 0.5), toneCurve);
     final int renderGen = _connectGen;
     _renderDirty = false;
     _rendering = true;
@@ -2910,9 +2872,9 @@ class ProbeController extends ChangeNotifier {
     );
     if (scalarPixels != null) {
       ui.decodeImageFromPixels(
-        (doubled ? _srPixels : scalarPixels).buffer.asUint8List(),
-        doubled ? w * 2 : w,
-        doubled ? h * 2 : h,
+        scalarPixels.buffer.asUint8List(),
+        w,
+        h,
         ui.PixelFormat.rgba8888,
         (ui.Image img) {
           nextScalar = img;
@@ -3093,7 +3055,6 @@ class ProbeController extends ChangeNotifier {
 
   @override
   void dispose() {
-    _ai?.dispose();
     _disposed = true;
     _usbRetry?.cancel();
     _connectGen++;

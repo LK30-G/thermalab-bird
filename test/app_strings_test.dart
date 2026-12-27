@@ -23,7 +23,6 @@ void main() {
     for (final (mode, zh, full, compact) in [
       (EnhanceMode.off, '原图', 'Off', 'Off'),
       (EnhanceMode.v1, '超分·柔和', 'Smooth SR', 'Smooth'),
-      (EnhanceMode.ai, '超分·AI', 'AI SR', 'AI SR'),
       (EnhanceMode.bird, '超分·观鸟', 'Bird SR', 'Bird SR'),
     ]) {
       expect(chinese.enhanceLabel(mode), zh);

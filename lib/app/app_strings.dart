@@ -47,7 +47,6 @@ class AppStrings {
   String enhanceLabel(EnhanceMode mode, {bool compact = false}) => switch (mode) {
     EnhanceMode.off => isZh ? '原图' : 'Off',
     EnhanceMode.v1 => text(compact ? 'Smooth' : 'Smooth SR'),
-    EnhanceMode.ai => text('AI SR'),
     EnhanceMode.bird => text('Bird SR'),
   };
 
@@ -251,7 +250,6 @@ class AppStrings {
     'SR': '超分',
     'Smooth': '超分·柔和',
     'Smooth SR': '超分·柔和',
-    'AI SR': '超分·AI',
     'Bird SR': '超分·观鸟',
     'Anti-sky': '动态均衡',
     'Highlight': '高亮带',

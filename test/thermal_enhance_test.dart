@@ -235,6 +235,27 @@ void main() {
           greaterThan(0.96));
     });
 
+    test('flat indoor bins respect the configured cap and the resampling guard', () {
+      final counts = Uint16List.fromList([
+        for (int i = 0; i < 4096; i++) 500 + i % 3,
+      ]);
+      for (final limit in [1.0, 1.6, 2.2]) {
+        final eq = PlateauEqualizer(maxSlope: limit);
+        for (final span in [100, 400]) {
+          final curve = eq.updateFromCounts(
+            counts: counts, loCount: 500 - span, hiCount: 500 + span,
+          );
+          expect(curve.first, 0);
+          expect(curve.last, 1);
+          for (int i = 1; i < curve.length; i++) {
+            final slope = (curve[i] - curve[i - 1]) * (curve.length - 1);
+            expect(slope, greaterThan(0));
+            expect(slope, lessThanOrEqualTo((span == 100 ? limit : 2.6) + .0001));
+          }
+        }
+      }
+    });
+
     test('compresses large cold-sky background and stays strictly monotonic', () {
       final TemperatureTable table = TemperatureTable.linear(
         const ModelSettings(revision: HardwareRevision.v1),
@@ -489,7 +510,7 @@ void main() {
       );
 
       try {
-        for (final EnhanceMode mode in <EnhanceMode>[EnhanceMode.v1, EnhanceMode.ai, EnhanceMode.bird]) {
+        for (final EnhanceMode mode in <EnhanceMode>[EnhanceMode.v1, EnhanceMode.bird]) {
           for (final bool mirror in <bool>[false, true]) {
             for (int turns = 0; turns < 4; turns++) {
               final SceneData data = SceneData(
@@ -668,11 +689,9 @@ void main() {
         showColdest: false,
       );
 
-      final aiFallback = await _decodeRgba(Uint32List(n*n~/4), n~/2, n~/2);
-      addTearDown(aiFallback.dispose);
-      Future<List<int>> renderMiddleRow(double strength, {bool ai = false}) async {
+      Future<List<int>> renderMiddleRow(double strength) async {
         final SceneData data = SceneData(
-          image: ai ? aiFallback : fallbackImg,
+          image: fallbackImg,
           sensorWidth: n,
           sensorHeight: n,
           quarterTurns: 0,
@@ -686,7 +705,7 @@ void main() {
           paletteImage: lut,
           enhanceProgram: program,
           enhanceEnabled: true,
-          enhanceMode: ai ? EnhanceMode.ai : EnhanceMode.v1,
+          enhanceMode: EnhanceMode.v1,
           enhanceStrength: strength,
         );
         final ui.Image img = await renderScene(data, const ui.Size(64, 64));
@@ -718,9 +737,6 @@ void main() {
           return best;
         }
 
-        final aiRow = await renderMiddleRow(.5, ai: true);
-        expect(aiRow, everyElement(inInclusiveRange(minExpected, maxExpected)));
-        expect(maxGrad(aiRow), greaterThanOrEqualTo(maxGrad(crRow)));
         expect(maxGrad(rcasRow), greaterThanOrEqualTo(maxGrad(crRow)));
         expect((rcasRow[4] - crRow[4]).abs(), lessThanOrEqualTo(2));
         expect((rcasRow[60] - crRow[60]).abs(), lessThanOrEqualTo(2));
@@ -739,7 +755,9 @@ void main() {
 
       final ThermalEnhanceConfig defaults = ThermalEnhanceConfig.fromPrefs(prefs);
       expect(defaults.enhanceMode, EnhanceMode.v1);
-      expect(EnhanceMode.values.map((m) => m.name), ['off','v1','bird','ai']);
+      expect(EnhanceMode.values.map((m) => m.name), ['off','v1','bird']);
+      await prefs.setString(ThermalEnhanceConfig.keyEnhanceMode, 'ai');
+      expect(ThermalEnhanceConfig.fromPrefs(prefs).enhanceMode, EnhanceMode.v1);
       await prefs.setString(ThermalEnhanceConfig.keyEnhanceMode, 'v2');
       expect(ThermalEnhanceConfig.fromPrefs(prefs).enhanceMode, EnhanceMode.v1);
       expect(defaults.enhanceEnabled, isTrue);
@@ -757,14 +775,14 @@ void main() {
       expect(updated.ddeStrength, 0.0);
 
       final ThermalEnhanceConfig saved = updated.copyWith(
-        enhanceMode: EnhanceMode.ai,
+        enhanceMode: EnhanceMode.bird,
         enhanceStrength: 0.65,
         ddeStrength: 0.75,
       );
       await saved.saveToPrefs(prefs);
 
       final ThermalEnhanceConfig reloaded = ThermalEnhanceConfig.fromPrefs(prefs);
-      expect(reloaded.enhanceMode, EnhanceMode.ai);
+      expect(reloaded.enhanceMode, EnhanceMode.bird);
       expect(reloaded.enhanceEnabled, isTrue);
       expect(reloaded.enhanceStrength, closeTo(0.65, 1e-6));
       expect(reloaded.ddeStrength, closeTo(0.75, 1e-6));
