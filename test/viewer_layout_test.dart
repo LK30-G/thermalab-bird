@@ -818,7 +818,7 @@ void main() {
     c.setFocusAssistEnabled(true);
     await tester.pumpAndSettle();
     final reset = find.byWidgetPredicate(
-      (w) => w is IconButton && w.tooltip == 'Reset focus peak',
+      (w) => w is Tooltip && w.message == 'Reset focus peak',
     );
     expect(reset, findsOneWidget);
     expect(reset.hitTestable(), findsOneWidget);
@@ -934,7 +934,7 @@ void main() {
       expect(bar.color, color);
       expect(bar.backgroundColor, const Color(0xFF4A1010));
     }
-    expect(tester.widget<IconButton>(reset).color, const Color(0xFFEF9A9A));
+    expect(tester.widget<Icon>(find.descendant(of: reset, matching: find.byIcon(Icons.restart_alt))).color, const Color(0xFFEF9A9A));
     expect(
       find.byWidgetPredicate(
         (w) => w is ColoredBox && w.color == const Color(0xFFEF9A9A),
@@ -1299,6 +1299,20 @@ void main() {
           final scaleTrack = find.byKey(const ValueKey('hud-temperature-track'));
           if (strings.isZh && size.height == 640) {
             await c.setQuickActions(QuickAction.values.take(5));
+            await tester.pumpAndSettle();
+            await tester.longPress(find.byKey(const ValueKey(QuickAction.enhanceMode)));
+            await tester.pumpAndSettle();
+            final menu = find.byKey(const ValueKey('action-menu'));
+            await tester.tap(find.descendant(of: menu, matching: find.text('超分·AI')));
+            await tester.pumpAndSettle();
+            expect(c.enhanceMode, EnhanceMode.ai);
+            expect(menu, findsNothing);
+            await tester.longPress(primary);
+            await tester.pumpAndSettle();
+            expect(menu, findsOneWidget);
+            await tester.tapAt(const Offset(2, 2));
+            await tester.pumpAndSettle();
+            expect(menu, findsNothing);
             for (final mode in EnhanceMode.values.skip(1)) {
               await c.setEnhanceMode(mode);
               await tester.pumpAndSettle();
@@ -1424,7 +1438,12 @@ void main() {
                 ),
               );
             }
-            if (turns.isEven) expect(tester.widget<RotatedBox>(focus).quarterTurns, 0);
+            if (turns.isEven) {
+              final portrait = find.byKey(const ValueKey('portrait-hud'));
+              expect(tester.widget<RotatedBox>(portrait).quarterTurns, turns);
+              expect(tester.getSize(scaleTrack), tester.getSize(progress));
+              expect(tester.getCenter(scaleTrack).dx, closeTo(tester.getCenter(progress).dx, .01));
+            }
             final track = tester.renderObject<RenderBox>(progress);
             final start = track.localToGlobal(Offset(0, track.size.height / 2));
             final end = track.localToGlobal(
@@ -1468,7 +1487,7 @@ void main() {
               expect(tester.getSize(reset).height, greaterThanOrEqualTo(200));
               await tester.tapAt(tester.getCenter(progress));
             } else {
-              expect(resetRect.shortestSide, greaterThanOrEqualTo(44));
+              expect(resetRect.width, greaterThanOrEqualTo(180));
               await tester.tap(reset);
             }
             expect(c.focusPeak, 0);
@@ -2031,8 +2050,8 @@ void main() {
       );
       final reset = find.byWidgetPredicate(
         (w) =>
-            w is IconButton &&
-            w.tooltip == (zh ? '重置对焦峰值' : 'Reset focus peak'),
+            w is Tooltip &&
+            w.message == (zh ? '重置对焦峰值' : 'Reset focus peak'),
       );
       controller.setZoomFactor(1);
       controller.setFocusAssistEnabled(true);

@@ -564,7 +564,7 @@ class _ViewerPageState extends State<ViewerPage> with WidgetsBindingObserver {
         child: LayoutBuilder(
           builder: (context, bounds) {
             final flip = turns == 2;
-            final inset = math.max(52.0, (bounds.maxWidth - (turns.isOdd ? 232 : 190)) / 2);
+            final inset = math.max(52.0, (bounds.maxWidth - 232) / 2);
             return Stack(alignment: Alignment.center, children: [
               Positioned(
                 left: flip ? null : 0, right: flip ? 0 : null, width: inset - 4,
@@ -578,20 +578,8 @@ class _ViewerPageState extends State<ViewerPage> with WidgetsBindingObserver {
                     listenable: Listenable.merge([c.frameTick, c.overlayTick]),
                     builder: (context, _) {
                       final scale = c.layout.showScale && !c.coldPreview;
-                      if (turns.isEven) {
-                        return RotatedBox(quarterTurns: turns, child: Column(
-                          mainAxisSize: MainAxisSize.min,
-                          children: [
-                            if (scale && c.marginScale) CustomPaint(
-                              key: const ValueKey('portrait-scale'),
-                              size: const Size(166, 26),
-                              painter: PortraitScalePainter(c.activePalette, c.scaleLow, c.scaleHigh, c.nightUi),
-                            ),
-                            if (c.focusAssistEnabled) _focusBar(0),
-                          ],
-                        ));
-                      }
-                      return _landscapeHud(turns, bounds.maxWidth - 2 * inset, scale);
+                      return _hud(turns, bounds.maxWidth - 2 * inset,
+                          scale && (turns.isOdd || c.marginScale));
                     },
                   )),
                 ),
@@ -604,10 +592,13 @@ class _ViewerPageState extends State<ViewerPage> with WidgetsBindingObserver {
     ),
   );
 
-  Widget _landscapeHud(int turns, double height, bool scale) {
+  Widget _hud(int turns, double height, bool scale) {
     final focus = c.focusAssistEnabled;
     if (!scale && !focus) return const SizedBox.shrink();
-    final length = (height - 54).clamp(80.0, 170.0);
+    final vertical = turns.isOdd;
+    final axis = vertical ? Axis.vertical : Axis.horizontal;
+    final thickness = scale && focus ? 72.0 : 44.0;
+    final length = (height - (vertical ? 54 : 76)).clamp(80.0, 170.0);
     final ink = _night(Colors.white, instrumentNightInk);
     Widget temperature(double value) => FittedBox(
       fit: BoxFit.scaleDown,
@@ -616,34 +607,34 @@ class _ViewerPageState extends State<ViewerPage> with WidgetsBindingObserver {
           fontFeatures: const [FontFeature.tabularFigures()])),
     );
     return RotatedBox(
-      key: const ValueKey('landscape-hud'),
+      key: ValueKey(vertical ? 'landscape-hud' : 'portrait-hud'),
       quarterTurns: turns,
       child: Container(
-        width: scale && focus ? 72 : 44,
-        height: height,
+        width: vertical ? thickness : height,
+        height: vertical ? height : thickness,
         decoration: BoxDecoration(
           color: instrumentPlateColor,
           borderRadius: BorderRadius.circular(instrumentRadius),
           border: Border.all(width: instrumentStroke,
             color: _night(Colors.white38, instrumentNightBorder)),
         ),
-        child: Row(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+        child: Flex(direction: vertical ? Axis.horizontal : Axis.vertical, crossAxisAlignment: CrossAxisAlignment.stretch, children: [
           if (scale)
-            Expanded(child: Column(
-              key: const ValueKey('margin-scale-bar'),
+            Expanded(child: Flex(direction: axis,
+              key: ValueKey(vertical ? 'margin-scale-bar' : 'portrait-scale'),
               children: [
-                Expanded(child: Center(child: temperature(c.scaleHigh))),
+                Expanded(child: Center(child: temperature(vertical ? c.scaleHigh : c.scaleLow))),
                 Container(
                   key: const ValueKey('hud-temperature-track'),
-                  width: instrumentTrackWidth,
-                  height: length,
+                  width: vertical ? instrumentTrackWidth : length,
+                  height: vertical ? length : instrumentTrackWidth,
                   decoration: BoxDecoration(gradient: LinearGradient(
-                    begin: Alignment.topCenter,
-                    end: Alignment.bottomCenter,
+                    begin: vertical ? Alignment.topCenter : Alignment.centerRight,
+                    end: vertical ? Alignment.bottomCenter : Alignment.centerLeft,
                     colors: colourScaleStops(c.activePalette),
                   )),
                 ),
-                Expanded(child: Center(child: temperature(c.scaleLow))),
+                Expanded(child: Center(child: temperature(vertical ? c.scaleLow : c.scaleHigh))),
               ],
             )),
           if (focus) Expanded(child: _focusBar(turns, length: length)),
@@ -860,6 +851,107 @@ class _ViewerPageState extends State<ViewerPage> with WidgetsBindingObserver {
     );
   }
 
+  Future<void> _actionMenu(QuickAction action, bool ready) async {
+    HapticFeedback.mediumImpact();
+    final strings = AppStrings.of(context);
+    final item = _describeAction(action, ready: ready);
+    final ink = _night(Colors.white, instrumentNightInk);
+    final accent = _night(amber, const Color(0xffd32f2f));
+    final rows = <Widget>[];
+    void option(String label, bool selected, VoidCallback? apply, {Widget? preview}) {
+      rows.add(InkWell(
+        onTap: apply == null ? null : () {
+          Navigator.of(context, rootNavigator: true).pop();
+          apply();
+        },
+        child: Container(
+          color: selected ? accent.withValues(alpha: .10) : null,
+          padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
+          constraints: const BoxConstraints(minHeight: 46),
+          child: Row(children: [
+            if (preview != null) ...[preview, const SizedBox(width: 12)],
+            Expanded(child: Text(label, style: TextStyle(fontSize: 14,
+              color: apply == null ? ink.withValues(alpha: .4) : selected ? accent : ink))),
+            if (selected) Icon(Icons.check, color: accent, size: 18),
+          ]),
+        ),
+      ));
+    }
+    void toggle() {
+      for (final on in [true, false]) {
+        option(strings.text(on ? 'On' : 'Off'), item.active == on,
+            item.active == on ? () {} : item.tap);
+      }
+    }
+    switch (action) {
+      case QuickAction.palette:
+        for (final p in Palette.all) {
+          final swatch = PaletteSwatch(p, width: 42, borderColor: ink);
+          option(strings.paletteName(p.name), c.palette == p, () => c.setPalette(p),
+            preview: c.nightUi ? ColorFiltered(colorFilter: const ColorFilter.matrix([
+              .18,.36,.06,0,0, 0,0,0,0,0, 0,0,0,0,0, 0,0,0,1,0,
+            ]), child: swatch) : swatch);
+        }
+      case QuickAction.enhanceMode:
+        for (final mode in EnhanceMode.values) {
+          option(strings.enhanceLabel(mode), c.enhanceMode == mode, () => c.setEnhanceMode(mode));
+        }
+      case QuickAction.highlight:
+        toggle();
+        for (final percent in [5, 10, 15, 20, 30]) {
+          option('$percent%', c.highlightSpan == percent / 100, () => c.setHighlightSpan(percent / 100));
+        }
+      case QuickAction.zoom:
+        for (int i = 1; i <= 4; i++) {
+          final zoom = i.toDouble();
+          option('$i×', c.zoomFactor == zoom, () => c.setZoomFactor(zoom));
+        }
+      case QuickAction.orientation:
+        for (final mode in ScreenOrientationMode.values) {
+          option(strings.orientationName(mode.name), c.orientationMode == mode, () => c.setOrientationMode(mode));
+        }
+      case QuickAction.crosshair:
+        toggle();
+        rows.add(Divider(color: ink.withValues(alpha: .2)));
+        for (final style in CrosshairStyle.values) {
+          option(strings.text(style.label), c.layout.crosshairStyle == style,
+            () => c.setLayout(c.layout.copyWith(showCrosshair: true, crosshairStyle: style)));
+        }
+        rows.add(Divider(color: ink.withValues(alpha: .2)));
+        for (final color in CrosshairColor.values) {
+          option(strings.text(color.label), c.layout.crosshairColor == color,
+            () => c.setLayout(c.layout.copyWith(showCrosshair: true, crosshairColor: color)),
+            preview: Icon(Icons.circle, size: 14, color: _night(Color(color.argb), accent)));
+        }
+      case QuickAction.focusAssist:
+        toggle();
+        option(strings.text('Reset focus peak'), false, c.resetFocusPeak);
+      case QuickAction.shutter:
+        option(item.label, false, item.tap);
+        option(strings.text('Auto shutter'), c.autoShutter, () => c.setAutoShutter(!c.autoShutter));
+      case QuickAction.plateauHe:
+      case QuickAction.fixedScale:
+      case QuickAction.nightUi:
+      case QuickAction.dualCamera:
+        toggle();
+    }
+    await showDialog<void>(context: context, builder: (_) => RotatedBox(
+      quarterTurns: c.effectiveUiTurns,
+      child: Center(child: Padding(padding: const EdgeInsets.all(20),
+        child: SizedBox(width: 280, child: Material(
+          key: const ValueKey('action-menu'),
+          color: const Color(0xff141416), borderRadius: BorderRadius.circular(20),
+          clipBehavior: Clip.antiAlias,
+          child: ListView(shrinkWrap: true, padding: EdgeInsets.zero, children: [
+            Padding(padding: const EdgeInsets.all(16),
+              child: Text(strings.quickActionName(action), style: TextStyle(color: accent, fontWeight: FontWeight.bold))),
+            ...rows,
+          ]),
+        )),
+      )),
+    ));
+  }
+
   Widget _quickTile(QuickAction action, bool ready) => _watchZoom(action, () {
     final item = _describeAction(action, ready: ready, short: true);
     return _QuickTile(
@@ -869,6 +961,7 @@ class _ViewerPageState extends State<ViewerPage> with WidgetsBindingObserver {
       label: item.label,
       active: item.active,
       onPressed: item.tap,
+      onLongPress: () => _actionMenu(action, ready),
     );
   });
 
@@ -1254,7 +1347,7 @@ class _ViewerPageState extends State<ViewerPage> with WidgetsBindingObserver {
         : ratio >= .70
         ? _night(Colors.amber, const Color(0xFFB71C1C))
         : _night(Colors.deepOrangeAccent, const Color(0xFF7F1D1D));
-    final trackLength = turns.isOdd ? length : 68.0;
+    final trackLength = length;
     final ink = _night(Colors.white, instrumentNightInk);
     final border = _night(Colors.white38, instrumentNightBorder);
     final vertical = turns.isOdd;
@@ -1306,53 +1399,18 @@ class _ViewerPageState extends State<ViewerPage> with WidgetsBindingObserver {
         ),
       ),
     );
-    if (vertical) {
-      return Tooltip(
-        key: const ValueKey('focus-bar'),
-        message: AppStrings.of(context).text('Reset focus peak'),
-        child: Semantics(
-          button: true,
-          child: GestureDetector(
-            behavior: HitTestBehavior.opaque,
-            onTap: c.resetFocusPeak,
-            child: Column(children: [
-              Expanded(child: Center(child: FittedBox(fit: BoxFit.scaleDown, child: percent))),
-              RotatedBox(quarterTurns: 3, child: track),
-              Expanded(child: Center(child: Icon(Icons.restart_alt, size: 17, color: ink))),
-            ]),
-          ),
-        ),
-      );
-    }
-    final reset = IconButton(
-      tooltip: AppStrings.of(context).text('Reset focus peak'),
-      onPressed: c.resetFocusPeak,
-      iconSize: 16,
-      padding: EdgeInsets.zero,
-      constraints: const BoxConstraints.tightFor(width: 48, height: 48),
-      visualDensity: VisualDensity.standard,
-      style: const ButtonStyle(tapTargetSize: MaterialTapTargetSize.shrinkWrap),
-      color: _night(Colors.white, const Color(0xFFEF9A9A)),
-      icon: const Icon(Icons.restart_alt),
-    );
-    return RotatedBox(
+    return Tooltip(
       key: const ValueKey('focus-bar'),
-      quarterTurns: turns,
-      child: DecoratedBox(
-        decoration: BoxDecoration(
-          color: instrumentPlateColor,
-          borderRadius: BorderRadius.circular(instrumentRadius),
-          border: Border.all(width: instrumentStroke, color: border),
-        ),
-        child: Padding(
-                padding: const EdgeInsets.symmetric(horizontal: 4),
-                child: Row(
-                  mainAxisSize: MainAxisSize.min,
-                  spacing: 4,
-                  children: [percent, track, reset],
-                ),
-              ),
-      ),
+      message: AppStrings.of(context).text('Reset focus peak'),
+      child: Semantics(button: true, child: GestureDetector(
+        behavior: HitTestBehavior.opaque,
+        onTap: c.resetFocusPeak,
+        child: Flex(direction: vertical ? Axis.vertical : Axis.horizontal, children: [
+          Expanded(child: Center(child: FittedBox(fit: BoxFit.scaleDown, child: percent))),
+          if (vertical) RotatedBox(quarterTurns: 3, child: track) else track,
+          Expanded(child: Center(child: Icon(Icons.restart_alt, size: 17, color: ink))),
+        ]),
+      )),
     );
   }
 
@@ -1471,6 +1529,7 @@ class _ViewerPageState extends State<ViewerPage> with WidgetsBindingObserver {
           label: primary.label,
           active: primary.active,
           onPressed: primary.tap,
+          onLongPress: () => _actionMenu(c.primaryToolbarAction, ready),
         );
       }),
       _ReleaseButton(
@@ -1636,6 +1695,7 @@ class _QuickTile extends _ToolButton {
     required super.label,
     required super.active,
     required super.onPressed,
+    required super.onLongPress,
   }) : super(size: 58);
 }
 
@@ -1646,6 +1706,7 @@ class _ToolButton extends StatelessWidget {
     this.swatch,
     this.active = false,
     this.size = 68,
+    this.onLongPress,
     required this.label,
     required this.onPressed,
   });
@@ -1654,6 +1715,7 @@ class _ToolButton extends StatelessWidget {
   final Widget? swatch;
   final bool active;
   final double size;
+  final VoidCallback? onLongPress;
   final String label;
   final VoidCallback? onPressed;
 
@@ -1686,6 +1748,7 @@ class _ToolButton extends StatelessWidget {
         child: InkWell(
           borderRadius: radius,
           onTap: onPressed,
+          onLongPress: onLongPress,
           child: Padding(
             padding: EdgeInsets.symmetric(horizontal: compact ? 0 : 4),
             child: Column(

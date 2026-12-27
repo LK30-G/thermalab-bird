@@ -38,6 +38,48 @@ double _stdDev(List<double> values) {
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
+  test('legacy enhancement and crosshair preferences migrate safely', () {
+    expect(ThermalEnhanceConfig.parseMode('mfsr'), kDefaultEnhanceMode);
+    final base = SceneLayout.fromJson({});
+    expect(base.crosshairStyle, CrosshairStyle.crossDot);
+    expect(base.crosshairColor, CrosshairColor.cyan);
+    for (final style in CrosshairStyle.values) {
+      for (final color in CrosshairColor.values) {
+        final saved = base.copyWith(crosshairStyle: style, crosshairColor: color);
+        final loaded = SceneLayout.fromJson(saved.toJson());
+        expect(loaded.crosshairStyle, style);
+        expect(loaded.crosshairColor, color);
+      }
+    }
+  });
+
+  test('crosshair shapes and night tint render in pure view', () async {
+    final bg = await _decodeRgba(Uint32List.fromList([0xff000000]), 1, 1);
+    addTearDown(bg.dispose);
+    for (final style in CrosshairStyle.values) {
+      for (final night in [false, true]) {
+        final image = await renderScene(SceneData(
+          image: bg, sensorWidth: 1, sensorHeight: 1, quarterTurns: 0,
+          pureView: true, nightUi: night, palette: Palette.whiteHot,
+          scaleLow: 0, scaleHigh: 1, markers: [], timestamp: DateTime(2026),
+          layout: SceneLayout(crosshairStyle: style, crosshairColor: CrosshairColor.green),
+        ), const ui.Size(360, 360));
+        final bytes = (await image.toByteData())!;
+        image.dispose();
+        int channel(int x, int c) => bytes.getUint8((180 * 360 + 180 + x) * 4 + c);
+        for (final x in [0, 5, 12]) {
+          final lit = switch(style) {
+            CrosshairStyle.dot => x == 0,
+            CrosshairStyle.crossDot => true,
+            CrosshairStyle.cross => x != 0,
+            CrosshairStyle.ring => x == 5,
+          };
+          expect(channel(x, night ? 0 : 1) > 40, lit, reason: '$style $night $x');
+          if (night) expect(channel(x, 1), lessThan(40));
+        }
+      }
+    }
+  });
 
   group('Bird enhancement', () {
     const w = 64, h = 48;

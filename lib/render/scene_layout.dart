@@ -1,5 +1,19 @@
 import 'dart:ui' show Offset;
 
+enum CrosshairStyle {
+  dot('Dot'), crossDot('Cross + dot'), cross('Cross'), ring('Ring');
+  const CrosshairStyle(this.label);
+  final String label;
+}
+
+enum CrosshairColor {
+  cyan('Cyan', 0xff18ffff), green('Green', 0xff00ff00),
+  white('White', 0xffffffff), amber('Amber', 0xffd4a84b), red('Red', 0xffff3030);
+  const CrosshairColor(this.label, this.argb);
+  final String label;
+  final int argb;
+}
+
 /// Which overlay elements are shown and where the movable ones sit.
 ///
 /// Positions are fractions of the free space in the image: (0, 0) puts an
@@ -7,6 +21,8 @@ import 'dart:ui' show Offset;
 /// whatever the element's size.
 class SceneLayout {
   const SceneLayout({
+    this.crosshairStyle = CrosshairStyle.crossDot,
+    this.crosshairColor = CrosshairColor.cyan,
     this.showCrosshair = true,
     Offset crosshairPos = const Offset(0.5, 0.5),
     this.showClock = true,
@@ -18,6 +34,8 @@ class SceneLayout {
     this.scalePos = const Offset(1, 0.5),
   }) : _crosshairPos = crosshairPos;
 
+  final CrosshairStyle crosshairStyle;
+  final CrosshairColor crosshairColor;
   final bool showCrosshair;
   final Offset _crosshairPos;
 
@@ -36,6 +54,8 @@ class SceneLayout {
   final Offset scalePos;
 
   SceneLayout copyWith({
+    CrosshairStyle? crosshairStyle,
+    CrosshairColor? crosshairColor,
     bool? showCrosshair,
     Offset? crosshairPos,
     bool? showClock,
@@ -46,6 +66,8 @@ class SceneLayout {
     Offset? clockPos,
     Offset? scalePos,
   }) => SceneLayout(
+    crosshairStyle: crosshairStyle ?? this.crosshairStyle,
+    crosshairColor: crosshairColor ?? this.crosshairColor,
     showCrosshair: showCrosshair ?? this.showCrosshair,
     crosshairPos: crosshairPos ?? this.crosshairPos,
     showClock: showClock ?? this.showClock,
@@ -58,6 +80,8 @@ class SceneLayout {
   );
 
   Map<String, Object> toJson() => <String, Object>{
+    'crosshairStyle': crosshairStyle.name,
+    'crosshairColor': crosshairColor.name,
     'showCrosshair': showCrosshair,
     'crosshairX': crosshairPos.dx,
     'crosshairY': crosshairPos.dy,
@@ -82,6 +106,8 @@ class SceneLayout {
     double n(String k, double d) =>
         j[k] is num ? (j[k] as num).toDouble().clamp(0.0, 1.0) : d;
     return SceneLayout(
+      crosshairStyle: CrosshairStyle.values.firstWhere((v) => v.name == j['crosshairStyle'], orElse: () => base.crosshairStyle),
+      crosshairColor: CrosshairColor.values.firstWhere((v) => v.name == j['crosshairColor'], orElse: () => base.crosshairColor),
       showCrosshair: b('showCrosshair', b('showCentre', base.showCrosshair)),
       crosshairPos: Offset(
         n('crosshairX', base.crosshairPos.dx),

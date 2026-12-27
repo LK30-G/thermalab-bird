@@ -268,11 +268,17 @@ void _paintCrosshair(Canvas canvas, Size size, SceneData data, double unit) {
   canvas.save();
   canvas.clipRect(Offset.zero & size);
 
+  final style = data.layout.crosshairStyle;
   void draw(Color color, double width, double dot) {
     paint
       ..color = color
       ..strokeWidth = width * unit
       ..strokeCap = StrokeCap.round;
+    if (style == CrosshairStyle.dot || style == CrosshairStyle.ring) {
+      paint.style = style == CrosshairStyle.ring ? PaintingStyle.stroke : PaintingStyle.fill;
+      canvas.drawCircle(center, (style == CrosshairStyle.ring ? 5 : dot + 1) * unit, paint);
+      return;
+    }
     for (final Offset direction in const [
       Offset(1, 0),
       Offset(-1, 0),
@@ -285,12 +291,12 @@ void _paintCrosshair(Canvas canvas, Size size, SceneData data, double unit) {
         paint,
       );
     }
-    canvas.drawCircle(center, dot * unit, paint);
+    if (style == CrosshairStyle.crossDot) canvas.drawCircle(center, dot * unit, paint);
   }
 
   final Color accent = data.nightUi
       ? const Color(0xFFB71C1C)
-      : Colors.cyanAccent;
+      : Color(data.layout.crosshairColor.argb);
   draw(Colors.black, 2.6, 2);
   draw(accent, 1.2, 1.2);
   if (data.editing) {
@@ -311,7 +317,7 @@ void _paintCrosshair(Canvas canvas, Size size, SceneData data, double unit) {
       size,
       data,
       center,
-      18 * unit,
+      (style == CrosshairStyle.dot ? 6 : 18) * unit,
       data.crosshairTemp!,
       accent,
       unit,
@@ -447,11 +453,9 @@ void _paintImage(
       final gain = switch (mode) {
         EnhanceMode.bird => .30,
         EnhanceMode.ai => doubled ? .20 : 1.0,
-        EnhanceMode.mfsr => doubled ? .25 : 1.0,
         _ => 1.0,
       };
-      final double modeFloat = mode == EnhanceMode.v2 ||
-          (mode == EnhanceMode.mfsr && !doubled)
+      final double modeFloat = mode == EnhanceMode.v2
           ? 2.0
           : 1.0;
       shader
@@ -961,32 +965,4 @@ Future<ui.Image> renderScene(SceneData data, Size size) async {
     ownPalette?.dispose();
     ownOverlay?.dispose();
   }
-}
-
-class PortraitScalePainter extends CustomPainter {
-  const PortraitScalePainter(this.palette, this.low, this.high, this.night);
-  final Palette palette;
-  final double low, high;
-  final bool night;
-
-  @override
-  void paint(Canvas canvas, Size size) {
-    final rect = Rect.fromLTWH(4, 18, size.width - 8, 5);
-    canvas.drawRRect(RRect.fromRectAndRadius(rect, const Radius.circular(3)),
-      Paint()..shader = ui.Gradient.linear(rect.centerRight, rect.centerLeft,
-        colourScaleStops(palette), [for (int i = 0; i < 16; i++) i / 15]));
-    for (final t in [0.0, .5, 1.0]) {
-      final label = TextPainter(
-        textDirection: TextDirection.ltr,
-        text: TextSpan(text: '${(low + (high - low) * t).toStringAsFixed(1)}°',
-          style: TextStyle(fontSize: 11, color: night ? instrumentNightInk : Colors.white70)),
-      )..layout();
-      label.paint(canvas, Offset((size.width - label.width) * t, 0));
-      label.dispose();
-    }
-  }
-
-  @override
-  bool shouldRepaint(PortraitScalePainter old) => old.palette != palette ||
-      old.low != low || old.high != high || old.night != night;
 }

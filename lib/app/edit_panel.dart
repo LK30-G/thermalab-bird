@@ -91,6 +91,8 @@ class _EditPanelState extends State<EditPanel> {
     final Widget resetBtn = TextButton(
       onPressed: () {
         layout(const SceneLayout().copyWith(
+          crosshairStyle: l.crosshairStyle,
+          crosshairColor: l.crosshairColor,
           showCrosshair: l.showCrosshair,
           crosshairPos: l.crosshairPos,
         ));
@@ -524,6 +526,12 @@ class _EditPanelState extends State<EditPanel> {
             c.layout.copyWith(showCrosshairTemp: !c.layout.showCrosshairTemp),
           ),
         ),
+        for (final style in CrosshairStyle.values)
+          _Toggle(label: strings.text(style.label), on: c.layout.crosshairStyle == style,
+            onTap: () => c.setLayout(c.layout.copyWith(crosshairStyle: style))),
+        for (final color in CrosshairColor.values)
+          _Toggle(label: strings.text(color.label), on: c.layout.crosshairColor == color,
+            onTap: () => c.setLayout(c.layout.copyWith(crosshairColor: color))),
         SizedBox.square(dimension: 144, child: Stack(children: [
           for (final (arrow, direction, x, y) in const [
             ('↑', 'Up', 0, -1), ('↓', 'Down', 0, 1),

@@ -12,13 +12,19 @@ void main() {
   final AppStrings english = AppStrings.forLocale(en);
   final AppStrings chinese = AppStrings.forLocale(const Locale('zh', 'CN'));
 
+  test('crosshair choices are localized', () {
+    for (final label in ['Dot', 'Cross + dot', 'Cross', 'Ring', 'Cyan', 'Green', 'White', 'Amber', 'Red']) {
+      expect(chinese.text(label), isNot(label));
+      expect(english.text(label), label);
+    }
+  });
+
   test('super-resolution names distinguish panel and shortcuts', () {
     for (final (mode, zh, full, compact) in [
       (EnhanceMode.off, '原图', 'Off', 'Off'),
       (EnhanceMode.v1, '超分·柔和', 'Smooth SR', 'Smooth'),
       (EnhanceMode.v2, '超分·锐利', 'Sharp SR', 'Sharp'),
       (EnhanceMode.ai, '超分·AI', 'AI SR', 'AI SR'),
-      (EnhanceMode.mfsr, '超分·多帧', 'Multi SR', 'Multi SR'),
       (EnhanceMode.bird, '超分·观鸟', 'Bird SR', 'Bird SR'),
     ]) {
       expect(chinese.enhanceLabel(mode), zh);
