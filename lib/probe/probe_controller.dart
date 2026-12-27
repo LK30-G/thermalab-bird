@@ -557,7 +557,7 @@ class ProbeController extends ChangeNotifier {
   double enhanceStrength = kDefaultEnhanceStrength;
   double ddeStrength = kDefaultDdeStrength;
 
-  /// Backwards-compatible boolean getter (`true` for V1 or V2).
+  /// Backwards-compatible boolean getter.
   bool get enhanceEnabled => enhanceMode != EnhanceMode.off;
 
   /// Plateau Histogram Equalization to compress cold-sky dynamic range.
@@ -2465,8 +2465,7 @@ class ProbeController extends ChangeNotifier {
           dt: dt,
           headroom:
               ddeStrength > .001 &&
-              (enhanceMode == EnhanceMode.v2 ||
-                  enhanceMode == EnhanceMode.bird),
+              enhanceMode == EnhanceMode.bird,
           table: t,
           loTemp: low,
           hiTemp: high,
@@ -2788,10 +2787,7 @@ class ProbeController extends ChangeNotifier {
     final scalarPixels = buildScalar ? _scalarScratch : null;
     if (byTemperature) {
       final double span = math.max(hi - lo, 0.5);
-      final bird = enhanceMode == EnhanceMode.bird;
-      final useDde =
-          (bird || enhanceMode == EnhanceMode.v2) && ddeStrength > .001;
-      if (useDde) {
+      if (enhanceMode == EnhanceMode.bird && ddeStrength > .001) {
         final int n = w * h;
         if (_tempScratch.length < n) {
           _tempScratch = Float32List(n);
@@ -2805,31 +2801,17 @@ class ProbeController extends ChangeNotifier {
           temps[i] = t.values[c];
           _noise[i] = _meter.sigma[c];
         }
-        if (bird) {
-          _ddeFilter.enhanceBirdToNormalized(
-            temps: temps,
-            noise: _noise,
-            width: w,
-            height: h,
-            loTemp: lo,
-            hiTemp: hi,
-            strength: ddeStrength,
-            toneCurve: toneCurve,
-            outNormalized: norms,
-          );
-        } else {
-          _ddeFilter.enhanceToNormalized(
-            temps: temps,
-            noise: _noise,
-            width: w,
-            height: h,
-            loTemp: lo,
-            hiTemp: hi,
-            strength: ddeStrength,
-            toneCurve: toneCurve,
-            outNormalized: norms,
-          );
-        }
+        _ddeFilter.enhanceBirdToNormalized(
+          temps: temps,
+          noise: _noise,
+          width: w,
+          height: h,
+          loTemp: lo,
+          hiTemp: hi,
+          strength: ddeStrength,
+          toneCurve: toneCurve,
+          outNormalized: norms,
+        );
         for (int i = 0; i < n; i++) {
           final double norm = norms[i];
           if (norm.isNaN) {

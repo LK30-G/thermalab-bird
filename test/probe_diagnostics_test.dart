@@ -175,7 +175,7 @@ void main() {
         ),
         shutterCorrection: false,
         deadPixels: null,
-        enhanceMode: EnhanceMode.v2,
+        enhanceMode: EnhanceMode.bird,
         enhanceStrength: 0.5,
         ddeStrength: 0.6,
         plateauHe: true,
@@ -185,7 +185,7 @@ void main() {
       expect(settingsMap['revision'], 'v1');
       expect(settingsMap['shutterSource'], 'register');
       expect(settingsMap['enhanceEnabled'], isTrue);
-      expect(settingsMap['enhanceMode'], 'v2');
+      expect(settingsMap['enhanceMode'], 'bird');
       expect(settingsMap['enhanceStrength'], 0.5);
       expect(settingsMap['ddeStrength'], 0.6);
       expect(settingsMap['plateauHe'], isTrue);

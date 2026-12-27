@@ -1,5 +1,5 @@
 // Scalar-domain thermal enhancement utilities:
-//   - Enhancement mode & persistent configuration (Off / V1 / V2)
+//   - Enhancement mode & persistent configuration
 //   - 16-bit RGBA8888 scalar packing
 //   - Plateau Histogram Equalization (Plateau HE) for cold-sky suppression
 //   - O(N) temperature-domain Self-Guided Filter DDE with NETD soft noise gate
@@ -21,10 +21,6 @@ enum EnhanceMode {
   /// V1: scalar-domain Clamped Catmull-Rom 4x4 + RCAS sharpening.
   v1,
 
-  /// V2 (recommended): temperature-domain Self-Guided DDE + single-pass
-  /// 12-tap SGSR edge-directed upscaling + RCAS sharpening.
-  v2,
-
   /// Warm-target DDE with clamped cubic upscaling.
   bird,
   ai,
@@ -32,7 +28,7 @@ enum EnhanceMode {
 
 /// Default enhancement parameters tuned for birding / wildlife viewing on
 /// modded 10mm InfiRay T2 (~48–60 mK NETD).
-const EnhanceMode kDefaultEnhanceMode = EnhanceMode.v2;
+const EnhanceMode kDefaultEnhanceMode = EnhanceMode.v1;
 const bool kDefaultEnhanceEnabled = true;
 const double kDefaultEnhanceStrength = 0.5;
 const double kDefaultDdeStrength = 0.6;
@@ -61,7 +57,7 @@ class ThermalEnhanceConfig {
   final double ddeStrength;
   final bool plateauHe;
 
-  /// Backwards-compatible boolean view (`true` for V1 or V2).
+  /// Backwards-compatible boolean view.
   bool get enhanceEnabled => enhanceMode != EnhanceMode.off;
 
   ThermalEnhanceConfig copyWith({
@@ -105,7 +101,7 @@ class ThermalEnhanceConfig {
       case 'bird':
         return EnhanceMode.bird;
       case 'v2':
-        return EnhanceMode.v2;
+        return kDefaultEnhanceMode;
       default:
         return null;
     }
@@ -405,18 +401,6 @@ class PlateauEqualizer {
   }
 }
 
-/// Fast, strictly monotonic rational Padé approximation of `tanh(x)` accurate
-/// to `< 5e-4` over `[-3.2, 3.2]` without calling `math.exp`.
-double _fastTanh(double x) {
-  if (x >= 3.2) return 1.0;
-  if (x <= -3.2) return -1.0;
-  final double x2 = x * x;
-  final double x4 = x2 * x2;
-  final double num = x * (945.0 + 105.0 * x2 + x4);
-  final double den = 945.0 + 420.0 * x2 + 15.0 * x4;
-  return (num / den).clamp(-1.0, 1.0);
-}
-
 /// O(N) temperature-domain Self-Guided Filter Digital Detail Enhancement (DDE)
 /// with NETD soft noise gating and `tanh` overshoot limiting.
 ///
@@ -439,8 +423,6 @@ class GuidedDdeFilter {
     this.radius = 4,
     this.edgeSigmaC = 0.9,
     this.noiseSigmaC = kDefaultDdeNoiseSigmaC,
-    this.detailScaleC = 0.65,
-    this.maxDetailBoost = 0.30,
   });
 
   /// Box-filter half-width in sensor pixels (`radius = 4` -> 9×9 window).
@@ -451,12 +433,6 @@ class GuidedDdeFilter {
 
   /// Sensor NETD noise floor in °C for soft gate `d² / (d² + σ_n²)`.
   final double noiseSigmaC;
-
-  /// Saturation temperature scale in °C for `tanh(d_gated / detailScaleC)`.
-  final double detailScaleC;
-
-  /// Maximum normalised scalar boost at `ddeStrength = 1.0`.
-  final double maxDetailBoost;
 
   int _cap = 0;
   Float32List _centered = Float32List(0);
@@ -628,16 +604,13 @@ class GuidedDdeFilter {
   }) {
     final s = strength.clamp(0.0, 1.0);
     if (s == 0) {
-      enhanceToNormalized(
-        temps: temps,
-        width: width,
-        height: height,
-        loTemp: loTemp,
-        hiTemp: hiTemp,
-        strength: 0,
-        toneCurve: toneCurve,
-        outNormalized: outNormalized,
-      );
+      final span = math.max(hiTemp - loTemp, .5);
+      for (int i = 0; i < width * height; i++) {
+        final v = temps[i];
+        final norm = ((v - loTemp) / span).clamp(0.0, 1.0);
+        outNormalized[i] = !v.isFinite ? double.nan : toneCurve == null
+            ? norm : PlateauEqualizer.evaluateCurve(toneCurve, norm);
+      }
       return;
     }
     _decompose(temps, width, height, radius, edgeSigmaC);
@@ -701,155 +674,6 @@ class GuidedDdeFilter {
             : boost * (1 - value) / (1 - value + boost + 1e-9);
       }
       outNormalized[i] = value.clamp(0.0, 1.0);
-    }
-  }
-
-  /// Applies temperature-domain Self-Guided DDE on [temps] and writes the
-  /// resulting normalised display scalars in `[0.0, 1.0]` (or `NaN` for invalid
-  /// pixels) into [outNormalized] (length `>= width * height`).
-  ///
-  /// Works seamlessly with linear `[loTemp, hiTemp]` mapping and optional
-  /// Plateau HE [toneCurve]. When [strength] <= `0.001`, bypasses the filter
-  /// and outputs the direct tone-mapped scalar at zero filtering cost.
-  void enhanceToNormalized({
-    required Float32List temps,
-    required int width,
-    required int height,
-    required double loTemp,
-    required double hiTemp,
-    required double strength,
-    Float32List? toneCurve,
-    Float32List? noise,
-    required Float32List outNormalized,
-  }) {
-    final int n = width * height;
-    final double span = math.max(hiTemp - loTemp, 0.5);
-    final double invSpan = 1.0 / span;
-    final double s = strength.clamp(0.0, 1.0);
-
-    if (s <= 0.001) {
-      if (toneCurve == null) {
-        for (int i = 0; i < n; i++) {
-          final double v = temps[i];
-          if (v.isNaN) {
-            outNormalized[i] = double.nan;
-          } else {
-            double norm = (v - loTemp) * invSpan;
-            if (norm < 0.0) {
-              norm = 0.0;
-            } else if (norm > 1.0) {
-              norm = 1.0;
-            }
-            outNormalized[i] = norm;
-          }
-        }
-      } else {
-        final int last = toneCurve.length - 1;
-        for (int i = 0; i < n; i++) {
-          final double v = temps[i];
-          if (v.isNaN) {
-            outNormalized[i] = double.nan;
-          } else {
-            double norm = (v - loTemp) * invSpan;
-            if (norm < 0.0) {
-              norm = 0.0;
-            } else if (norm > 1.0) {
-              norm = 1.0;
-            }
-            final double pos = norm * last;
-            final int i0 = pos.toInt();
-            final int i1 = i0 < last ? i0 + 1 : last;
-            outNormalized[i] =
-                toneCurve[i0] + (toneCurve[i1] - toneCurve[i0]) * (pos - i0);
-          }
-        }
-      }
-      return;
-    }
-
-    final (Float32List base, Float32List detail) = decompose(
-      temps,
-      width,
-      height,
-    );
-
-    // Soft deadzone at 1.5 * NETD (0.09 °C) on the additive boost term keeps
-    // ~93% of flat-region sensor noise at zero boost regardless of scene span,
-    // while giving full C¹-smooth boost to real thermal edges (>= 0.2 °C).
-
-    final double invDetailScale = 1.0 / math.max(1e-4, detailScaleC);
-    final double boostAmp = maxDetailBoost * s;
-    // Smoothly fade in base denoising from strength 0.0 -> 0.2 so low slider
-    // positions transition continuously from the unfiltered signal.
-    final double denoiseMix = (s * 5.0).clamp(0.0, 1.0);
-    final int curveLast = toneCurve != null ? toneCurve.length - 1 : 0;
-
-    for (int i = 0; i < n; i++) {
-      final double v = temps[i];
-      if (v.isNaN) {
-        outNormalized[i] = double.nan;
-        continue;
-      }
-
-      double origNorm = (v - loTemp) * invSpan;
-      if (origNorm < 0.0) {
-        origNorm = 0.0;
-      } else if (origNorm > 1.0) {
-        origNorm = 1.0;
-      }
-      double baseNorm = (base[i] - loTemp) * invSpan;
-      if (baseNorm < 0.0) {
-        baseNorm = 0.0;
-      } else if (baseNorm > 1.0) {
-        baseNorm = 1.0;
-      }
-      if (toneCurve != null && curveLast > 0) {
-        final double po = origNorm * curveLast;
-        final int o0 = po.toInt();
-        final int o1 = o0 < curveLast ? o0 + 1 : curveLast;
-        origNorm = toneCurve[o0] + (toneCurve[o1] - toneCurve[o0]) * (po - o0);
-
-        final double pb = baseNorm * curveLast;
-        final int b0 = pb.toInt();
-        final int b1 = b0 < curveLast ? b0 + 1 : curveLast;
-        baseNorm = toneCurve[b0] + (toneCurve[b1] - toneCurve[b0]) * (pb - b0);
-      }
-
-      final sigma = noise?[i] ?? noiseSigmaC;
-      final sigma2 = math.max(1e-8, sigma * sigma);
-      final boostDeadzone = 1.5 * sigma;
-      final double d = detail[i];
-      final double d2 = d * d;
-      // Soft NETD noise gate: suppresses |d| <= sigma_n while preserving
-      // real thermal edges (|d| >= 2.5 * sigma_n -> gate >= 0.86).
-      final double gate = d2 / (d2 + sigma2);
-
-      // Denoised base+detail reconstruction: flat sensor noise is filtered out
-      // via baseNorm + gated residual, while real edges keep full fidelity.
-      final double effGate = 1.0 - denoiseMix * (1.0 - gate);
-      final double denoisedNorm = baseNorm + effGate * (origNorm - baseNorm);
-
-      // Bounded tanh detail boost only above the NETD deadzone.
-      final double absD = d < 0.0 ? -d : d;
-      double boost = 0.0;
-      if (absD > boostDeadzone) {
-        final double excess = absD - boostDeadzone;
-        final double excess2 = excess * excess;
-        final double excessGate = excess2 / (excess2 + sigma2);
-        final double signedGated = (d < 0.0 ? -excess : excess) * excessGate;
-        boost = boostAmp * _fastTanh(signedGated * invDetailScale);
-      }
-      if (toneCurve != null) {
-        final room = boost > 0 ? 1 - denoisedNorm : denoisedNorm;
-        boost *= room / (room + boost.abs() + 1e-9);
-      }
-      double out = denoisedNorm + boost;
-      if (out < 0.0) {
-        out = 0.0;
-      } else if (out > 1.0) {
-        out = 1.0;
-      }
-      outNormalized[i] = out;
     }
   }
 

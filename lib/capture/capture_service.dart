@@ -20,6 +20,38 @@ import 'live_server.dart';
 
 const String kAlbum = 'thermaLab';
 
+/// Validate the encoded bytes that would reach the gallery, including alpha.
+/// A failed GPU readback can encode as a non-empty, fully transparent PNG.
+Future<Uint8List?> renderPhotoPng(Future<ui.Image> Function(double) render) async {
+  for (final side in const [1280.0, 640.0]) {
+    ui.Image? image;
+    ui.Codec? codec;
+    ui.Image? decoded;
+    try {
+      image = await render(side);
+      final bytes = await image.toByteData(format: ui.ImageByteFormat.png);
+      if (bytes == null || bytes.lengthInBytes == 0) continue;
+      final png = bytes.buffer.asUint8List(bytes.offsetInBytes, bytes.lengthInBytes);
+      codec = await ui.instantiateImageCodec(png);
+      decoded = (await codec.getNextFrame()).image;
+      final rgba = await decoded.toByteData(format: ui.ImageByteFormat.rawRgba);
+      if (rgba == null) continue;
+      // Opaque photos exit at the first pixel. Black is valid, transparent is not.
+      for (int i = 3; i < rgba.lengthInBytes; i += 4) {
+        if (rgba.getUint8(i) != 0) return png;
+      }
+      debugPrint('[capture] transparent photo at $side');
+    } catch (e) {
+      debugPrint('[capture] photo render at $side failed: $e');
+    } finally {
+      decoded?.dispose();
+      codec?.dispose();
+      image?.dispose();
+    }
+  }
+  return null;
+}
+
 /// Photos, video recording and the live stream, all fed from the composed
 /// scene so they show exactly what the viewer shows.
 class CaptureService extends ChangeNotifier {
@@ -157,23 +189,9 @@ class CaptureService extends ChangeNotifier {
     if (data == null) return 'No image yet';
     // Render first: a permission dialog would send the app to the
     // background, where the GPU cannot rasterize.
-    Uint8List? png;
-    for (final double longSide in <double>[1280, 640]) {
-      try {
-        final ui.Image img = await renderScene(
-          data,
-          _outputSize(data, longSide: longSide),
-        );
-        final ByteData? bytes = await img.toByteData(
-          format: ui.ImageByteFormat.png,
-        );
-        img.dispose();
-        png = bytes?.buffer.asUint8List();
-        if (png != null) break;
-      } catch (e) {
-        debugPrint('[capture] photo render at $longSide failed: $e');
-      }
-    }
+    final png = await renderPhotoPng(
+      (side) => renderScene(data, _outputSize(data, longSide: side)),
+    );
     if (png == null) return 'Could not render the photo';
     try {
       if (!await Gal.hasAccess(toAlbum: true) &&

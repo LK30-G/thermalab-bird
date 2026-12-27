@@ -47,7 +47,6 @@ class AppStrings {
   String enhanceLabel(EnhanceMode mode, {bool compact = false}) => switch (mode) {
     EnhanceMode.off => isZh ? '原图' : 'Off',
     EnhanceMode.v1 => text(compact ? 'Smooth' : 'Smooth SR'),
-    EnhanceMode.v2 => text(compact ? 'Sharp' : 'Sharp SR'),
     EnhanceMode.ai => text('AI SR'),
     EnhanceMode.bird => text('Bird SR'),
   };
@@ -252,8 +251,6 @@ class AppStrings {
     'SR': '超分',
     'Smooth': '超分·柔和',
     'Smooth SR': '超分·柔和',
-    'Sharp': '超分·锐利',
-    'Sharp SR': '超分·锐利',
     'AI SR': '超分·AI',
     'Bird SR': '超分·观鸟',
     'Anti-sky': '动态均衡',
@@ -262,7 +259,6 @@ class AppStrings {
     'Sharpness {0}%': '锐化 {0}%',
     'Bird': '观鸟',
     'Target boost {0}%': '热斑增强 {0}%',
-    'Detail {0}%': '细节 {0}%',
     'Label outline': '标签描边',
     'Shadow': '阴影',
     'Normal': '普通',
@@ -301,8 +297,6 @@ class AppStrings {
     'Off: native bilinear scaling': '关闭，使用原生双线性缩放',
     'V1: scalar Clamped Catmull-Rom + RCAS sharpening':
         'V1，限幅 Catmull-Rom 标量插值与 RCAS 锐化',
-    'V2 (recommended): SGSR edge-directed upscale + guided DDE + RCAS':
-        'V2（推荐），SGSR 边缘导向超分、自引导 DDE 与 RCAS 锐化',
     'Sharpening strength': '锐化强度',
     'RCAS edge contrast boost: {0} %': 'RCAS 边缘对比度提升 {0}%',
     'Detail enhancement (DDE)': '细节增强（DDE）',

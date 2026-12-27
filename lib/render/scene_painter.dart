@@ -142,7 +142,7 @@ class SceneData {
   /// Whether GPU scalar-domain enhancement is enabled.
   final bool enhanceEnabled;
 
-  /// Explicit enhancement mode (`v1` or `v2`); when null, derived from
+  /// Explicit enhancement mode; when null, derived from
   /// [enhanceEnabled] (`v1` if true, `off` if false).
   final EnhanceMode? enhanceMode;
 
@@ -452,12 +452,9 @@ void _paintImage(
       final doubled = scalar.width == data.image.width * 2;
       final gain = switch (mode) {
         EnhanceMode.bird => .30,
-        EnhanceMode.ai => doubled ? .20 : 1.0,
+        EnhanceMode.ai => doubled ? .60 : 1.0,
         _ => 1.0,
       };
-      final double modeFloat = mode == EnhanceMode.v2
-          ? 2.0
-          : 1.0;
       shader
         ..setFloat(0, size.width)
         ..setFloat(1, size.height)
@@ -468,11 +465,11 @@ void _paintImage(
         ..setFloat(6, data.enhanceStrength.clamp(0.0, 1.0) *
             gain)
         ..setFloat(7, opacity.clamp(0.0, 1.0))
-        ..setFloat(8, modeFloat)
-        ..setFloat(9, crop.left)
-        ..setFloat(10, crop.top)
-        ..setFloat(11, crop.width)
-        ..setFloat(12, crop.height)
+        ..setFloat(8, crop.left)
+        ..setFloat(9, crop.top)
+        ..setFloat(10, crop.width)
+        ..setFloat(11, crop.height)
+        ..setFloat(12, mode == EnhanceMode.ai && doubled ? 0.0 : .12)
         ..setImageSampler(0, scalar, filterQuality: FilterQuality.none)
         ..setImageSampler(1, pal, filterQuality: FilterQuality.low);
       canvas.drawRect(Offset.zero & size, Paint()..shader = shader);

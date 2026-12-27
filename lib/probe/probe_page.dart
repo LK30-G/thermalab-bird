@@ -148,7 +148,7 @@ class _ProbePageState extends State<ProbePage> {
                   [
                     c.enhanceMode.name.toUpperCase(),
                     (c.enhanceStrength * 100).round(),
-                    c.enhanceMode == EnhanceMode.v2
+                    c.enhanceMode == EnhanceMode.bird
                         ? '  •  DDE ${(c.ddeStrength * 100).round()}%'
                         : '',
                     c.plateauHe

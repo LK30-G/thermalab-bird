@@ -396,7 +396,7 @@ class _EditPanelState extends State<EditPanel> {
                             ],
                           ),
                         ),
-                      if (c.enhanceMode == EnhanceMode.v2 || c.enhanceMode == EnhanceMode.bird)
+                      if (c.enhanceMode == EnhanceMode.bird)
                         Padding(
                           padding: const EdgeInsets.only(top: 2),
                           child: Row(
@@ -404,8 +404,7 @@ class _EditPanelState extends State<EditPanel> {
                               SizedBox(
                                 width: 108,
                                 child: Text(
-                                  AppStrings.of(context).text(c.enhanceMode == EnhanceMode.bird
-                                      ? 'Target boost {0}%' : 'Detail {0}%', [
+                                  AppStrings.of(context).text('Target boost {0}%', [
                                     (c.ddeStrength * 100).round(),
                                   ]),
                                   style: TextStyle(
