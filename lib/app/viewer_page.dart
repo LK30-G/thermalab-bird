@@ -91,6 +91,8 @@ class _ViewerPageState extends State<ViewerPage> with WidgetsBindingObserver {
     });
   }
 
+  final _quickEdge = LayerLink();
+  QuickAction? _menu;
   bool _pureView = false;
   bool _keysEnabled = false;
   bool _foreground = true;
@@ -170,6 +172,7 @@ class _ViewerPageState extends State<ViewerPage> with WidgetsBindingObserver {
   void _togglePureView() {
     _hintTimer?.cancel();
     setState(() {
+      _menu = null;
       capture.pureView = _pureView = !_pureView;
       _hint = _pureView;
     });
@@ -450,7 +453,10 @@ class _ViewerPageState extends State<ViewerPage> with WidgetsBindingObserver {
                         ),
                       ),
                       if (!_pureView)
-                        _quickBar(sceneReady, upsideDown: upsideDown),
+                        CompositedTransformTarget(
+                          link: _quickEdge,
+                          child: _quickBar(sceneReady, upsideDown: upsideDown),
+                        ),
                       // Reserve the same space while editing.
                       if (!_pureView)
                         Visibility(
@@ -508,16 +514,35 @@ class _ViewerPageState extends State<ViewerPage> with WidgetsBindingObserver {
                         ),
                       ),
                     ),
+                  if (_menu case final action?) ...[
+                    Positioned.fill(child: GestureDetector(
+                      behavior: HitTestBehavior.opaque,
+                      onTap: _closeMenu,
+                    )),
+                    Align(
+                      alignment: Alignment.topCenter,
+                      child: CompositedTransformFollower(
+                        link: _quickEdge,
+                        showWhenUnlinked: false,
+                        targetAnchor: upsideDown ? Alignment.bottomCenter : Alignment.topCenter,
+                        followerAnchor: upsideDown ? Alignment.topCenter : Alignment.bottomCenter,
+                        offset: Offset(0, upsideDown ? 8 : -8),
+                        child: _actionStrip(action, sceneReady, uiTurns),
+                      ),
+                    ),
+                  ],
                 ],
               ),
             ),
           ),
         );
         return PopScope(
-          canPop: !_pureView && !_editing,
+          canPop: _menu == null && !_pureView && !_editing,
           onPopInvokedWithResult: (didPop, _) {
             if (didPop) return;
-            if (_editing) {
+            if (_menu != null) {
+              _closeMenu();
+            } else if (_editing) {
               _finishEditing();
             } else if (_pureView) {
               _togglePureView();
@@ -544,7 +569,7 @@ class _ViewerPageState extends State<ViewerPage> with WidgetsBindingObserver {
     onPressed: (c.image == null || c.calibrationPending) && !_rearProbe.running
         ? null
         : () {
-            setState(() => _editing = true);
+            setState(() { _menu = null; _editing = true; });
             _setKeyCapture(false);
           },
     icon: _turnControl(Icon(Icons.tune,
@@ -851,31 +876,48 @@ class _ViewerPageState extends State<ViewerPage> with WidgetsBindingObserver {
     );
   }
 
-  Future<void> _actionMenu(QuickAction action, bool ready) async {
+  void _actionMenu(QuickAction action) {
     HapticFeedback.mediumImpact();
+    setState(() => _menu = action);
+  }
+
+  void _closeMenu() {
+    if (_menu != null) setState(() => _menu = null);
+  }
+
+  Widget _actionStrip(QuickAction action, bool ready, int turns) {
     final strings = AppStrings.of(context);
     final item = _describeAction(action, ready: ready);
     final ink = _night(Colors.white, instrumentNightInk);
     final accent = _night(amber, const Color(0xffd32f2f));
     final rows = <Widget>[];
-    void option(String label, bool selected, VoidCallback? apply, {Widget? preview}) {
-      rows.add(InkWell(
+    final colors = <Widget>[];
+    final sideways = turns.isOdd;
+    void option(String label, bool selected, VoidCallback? apply,
+        {Widget? preview, bool keepOpen = false}) {
+      rows.add(Semantics(selected: selected, button: true, child: InkWell(
+        borderRadius: chipRadius,
         onTap: apply == null ? null : () {
-          Navigator.of(context, rootNavigator: true).pop();
+          if (!keepOpen) _closeMenu();
           apply();
         },
         child: Container(
-          color: selected ? accent.withValues(alpha: .10) : null,
-          padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
-          constraints: const BoxConstraints(minHeight: 46),
-          child: Row(children: [
-            if (preview != null) ...[preview, const SizedBox(width: 12)],
-            Expanded(child: Text(label, style: TextStyle(fontSize: 14,
-              color: apply == null ? ink.withValues(alpha: .4) : selected ? accent : ink))),
-            if (selected) Icon(Icons.check, color: accent, size: 18),
+          alignment: Alignment.center,
+          padding: EdgeInsets.symmetric(horizontal: sideways ? 1 : 6),
+          constraints: const BoxConstraints(minWidth: 44, minHeight: 44),
+          decoration: BoxDecoration(
+            borderRadius: chipRadius,
+            color: selected ? accent.withValues(alpha: .12) : null,
+            border: selected ? Border.all(color: accent) : null,
+          ),
+          child: Column(mainAxisSize: MainAxisSize.min, children: [
+            if (preview != null) preview,
+            FittedBox(fit: BoxFit.scaleDown, child: Text(label, maxLines: 1,
+              style: TextStyle(fontSize: 12, color: apply == null
+                  ? ink.withValues(alpha: .4) : selected ? accent : ink))),
           ]),
         ),
-      ));
+      )));
     }
     void toggle() {
       for (final on in [true, false]) {
@@ -912,16 +954,24 @@ class _ViewerPageState extends State<ViewerPage> with WidgetsBindingObserver {
         }
       case QuickAction.crosshair:
         toggle();
-        rows.add(Divider(color: ink.withValues(alpha: .2)));
         for (final style in CrosshairStyle.values) {
           option(strings.text(style.label), c.layout.crosshairStyle == style,
-            () => c.setLayout(c.layout.copyWith(showCrosshair: true, crosshairStyle: style)));
+            () => c.setLayout(c.layout.copyWith(showCrosshair: true, crosshairStyle: style)),
+            keepOpen: true);
         }
-        rows.add(Divider(color: ink.withValues(alpha: .2)));
         for (final color in CrosshairColor.values) {
-          option(strings.text(color.label), c.layout.crosshairColor == color,
-            () => c.setLayout(c.layout.copyWith(showCrosshair: true, crosshairColor: color)),
-            preview: Icon(Icons.circle, size: 14, color: _night(Color(color.argb), accent)));
+          final selected = color == c.layout.crosshairColor;
+          colors.add(Semantics(label: strings.text(color.label), selected: selected,
+            button: true, child: InkWell(
+              key: ValueKey(color),
+              onTap: () => c.setLayout(c.layout.copyWith(showCrosshair: true, crosshairColor: color)),
+              child: SizedBox.square(dimension: 44, child: Center(child: Container(
+                width: 28, height: 28,
+                decoration: BoxDecoration(shape: BoxShape.circle,
+                  border: selected ? Border.all(color: ink, width: 2) : null),
+                child: Icon(Icons.circle, size: 19, color: _night(Color(color.argb), accent)),
+              ))),
+            )));
         }
       case QuickAction.focusAssist:
         toggle();
@@ -935,21 +985,37 @@ class _ViewerPageState extends State<ViewerPage> with WidgetsBindingObserver {
       case QuickAction.dualCamera:
         toggle();
     }
-    await showDialog<void>(context: context, builder: (_) => RotatedBox(
-      quarterTurns: c.effectiveUiTurns,
-      child: Center(child: Padding(padding: const EdgeInsets.all(20),
-        child: SizedBox(width: 280, child: Material(
-          key: const ValueKey('action-menu'),
-          color: const Color(0xff141416), borderRadius: BorderRadius.circular(20),
-          clipBehavior: Clip.antiAlias,
-          child: ListView(shrinkWrap: true, padding: EdgeInsets.zero, children: [
-            Padding(padding: const EdgeInsets.all(16),
-              child: Text(strings.quickActionName(action), style: TextStyle(color: accent, fontWeight: FontWeight.bold))),
-            ...rows,
-          ]),
-        )),
-      )),
+    // Scroll along the physical shortcut rail, even when labels turn sideways.
+    Widget rail(List<Widget> children) => Expanded(child: LayoutBuilder(
+      builder: (_, bounds) => SingleChildScrollView(
+        key: ValueKey((action, children == colors)),
+        scrollDirection: sideways ? Axis.vertical : Axis.horizontal,
+        child: ConstrainedBox(
+          constraints: BoxConstraints(minWidth: bounds.maxWidth, minHeight: bounds.maxHeight),
+          child: Flex(direction: sideways ? Axis.vertical : Axis.horizontal,
+            mainAxisAlignment: MainAxisAlignment.spaceEvenly, children: children),
+        ),
+      ),
     ));
+    return Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 12),
+      child: SizedBox(
+        width: double.infinity,
+        height: colors.isEmpty ? 56 : 104,
+        child: Material(
+          key: const ValueKey('action-menu'),
+          color: const Color(0xe6141416),
+          shape: RoundedRectangleBorder(borderRadius: panelRadius,
+            side: BorderSide(color: ink.withValues(alpha: .28))),
+          clipBehavior: Clip.antiAlias,
+          child: RotatedBox(quarterTurns: turns, child: Padding(
+            padding: const EdgeInsets.all(4),
+            child: Flex(direction: sideways ? Axis.horizontal : Axis.vertical,
+              children: [rail(rows), if (colors.isNotEmpty) rail(colors)]),
+          )),
+        ),
+      ),
+    );
   }
 
   Widget _quickTile(QuickAction action, bool ready) => _watchZoom(action, () {
@@ -961,7 +1027,7 @@ class _ViewerPageState extends State<ViewerPage> with WidgetsBindingObserver {
       label: item.label,
       active: item.active,
       onPressed: item.tap,
-      onLongPress: () => _actionMenu(action, ready),
+      onLongPress: () => _actionMenu(action),
     );
   });
 
@@ -1424,6 +1490,7 @@ class _ViewerPageState extends State<ViewerPage> with WidgetsBindingObserver {
       _TurningControl(turns: c.effectiveUiTurns, child: child);
 
   Future<void> _openSettings() async {
+    _closeMenu();
     _secondaryPage = true;
     _setKeyCapture(false);
     try {
@@ -1529,7 +1596,7 @@ class _ViewerPageState extends State<ViewerPage> with WidgetsBindingObserver {
           label: primary.label,
           active: primary.active,
           onPressed: primary.tap,
-          onLongPress: () => _actionMenu(c.primaryToolbarAction, ready),
+          onLongPress: () => _actionMenu(c.primaryToolbarAction),
         );
       }),
       _ReleaseButton(

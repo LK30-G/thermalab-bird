@@ -1303,7 +1303,10 @@ void main() {
             await tester.longPress(find.byKey(const ValueKey(QuickAction.enhanceMode)));
             await tester.pumpAndSettle();
             final menu = find.byKey(const ValueKey('action-menu'));
-            await tester.tap(find.descendant(of: menu, matching: find.text('超分·AI')));
+            final ai = find.descendant(of: menu, matching: find.text('超分·AI'));
+            await tester.ensureVisible(ai);
+            await tester.pumpAndSettle();
+            await tester.tap(ai);
             await tester.pumpAndSettle();
             expect(c.enhanceMode, EnhanceMode.ai);
             expect(menu, findsNothing);
@@ -1329,6 +1332,35 @@ void main() {
             await c.setFocusAssistEnabled(false);
             await tester.pumpAndSettle();
             final scene = tester.getRect(image);
+            if (strings.isZh && size.height == 640) {
+              final menu = find.byKey(const ValueKey('action-menu'));
+              final cross = find.byKey(const ValueKey(QuickAction.crosshair));
+              final barriers = find.byType(ModalBarrier).evaluate().length;
+              await tester.longPress(cross);
+              await tester.pumpAndSettle();
+              expect(find.byType(ModalBarrier), findsNWidgets(barriers));
+              expect(find.byType(Dialog), findsNothing);
+              final strip = tester.getRect(menu);
+              final bar = tester.getRect(quick);
+              expect(strip.left, 12);
+              expect(strip.height, 104);
+              expect(strip.contains(scene.center), isFalse);
+              expect(turns == 2 ? strip.top - bar.bottom : bar.top - strip.bottom, 8);
+              final dot = find.descendant(of: menu, matching: find.text('小圆点'));
+              await tester.ensureVisible(dot);
+              await tester.pumpAndSettle();
+              await tester.tap(dot);
+              await tester.pumpAndSettle();
+              expect(c.layout.crosshairStyle, CrosshairStyle.dot);
+              await tester.tap(find.byKey(const ValueKey(CrosshairColor.green)));
+              await tester.pumpAndSettle();
+              expect(c.layout.crosshairColor, CrosshairColor.green);
+              expect(menu, findsOneWidget);
+              await tester.binding.handlePopRoute();
+              await tester.pumpAndSettle();
+              expect(menu, findsNothing);
+              expect(image, findsOneWidget);
+            }
             expect(scene.size, upright.size);
             expect(scene.width, size.width);
             expect(scene.height, closeTo(size.width * .75, .001));
