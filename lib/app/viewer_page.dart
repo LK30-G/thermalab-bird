@@ -527,7 +527,7 @@ class _ViewerPageState extends State<ViewerPage> with WidgetsBindingObserver {
                         targetAnchor: upsideDown ? Alignment.bottomCenter : Alignment.topCenter,
                         followerAnchor: upsideDown ? Alignment.topCenter : Alignment.bottomCenter,
                         offset: Offset(0, upsideDown ? 8 : -8),
-                        child: _actionStrip(action, sceneReady, uiTurns),
+                        child: _watchZoom(action, () => _actionStrip(action, sceneReady, uiTurns)),
                       ),
                     ),
                   ],
@@ -627,9 +627,11 @@ class _ViewerPageState extends State<ViewerPage> with WidgetsBindingObserver {
     final ink = _night(Colors.white, instrumentNightInk);
     Widget temperature(double value) => FittedBox(
       fit: BoxFit.scaleDown,
-      child: Text('${value.toStringAsFixed(1)}°',
+      child: ConstrainedBox(
+        constraints: const BoxConstraints(minWidth: 34),
+        child: Text('${value.toStringAsFixed(1)}°', textAlign: TextAlign.center,
         style: TextStyle(color: ink, fontSize: 11,
-          fontFeatures: const [FontFeature.tabularFigures()])),
+          fontFeatures: const [FontFeature.tabularFigures()]))),
     );
     return RotatedBox(
       key: ValueKey(vertical ? 'landscape-hud' : 'portrait-hud'),
@@ -733,6 +735,7 @@ class _ViewerPageState extends State<ViewerPage> with WidgetsBindingObserver {
     QuickAction action, {
     required bool ready,
     bool short = false,
+    bool inStrip = false,
   }) {
     final strings = AppStrings.of(context);
     final orientation = c.orientationMode;
@@ -826,7 +829,7 @@ class _ViewerPageState extends State<ViewerPage> with WidgetsBindingObserver {
           : null,
       active: active,
       tap: tap == null ? null : () {
-        if (action == QuickAction.shutter || action == QuickAction.dualCamera) {
+        if (!inStrip && (action == QuickAction.shutter || action == QuickAction.dualCamera)) {
           HapticFeedback.selectionClick();
         }
         tap();
@@ -887,28 +890,29 @@ class _ViewerPageState extends State<ViewerPage> with WidgetsBindingObserver {
 
   Widget _actionStrip(QuickAction action, bool ready, int turns) {
     final strings = AppStrings.of(context);
-    final item = _describeAction(action, ready: ready);
+    final item = _describeAction(action, ready: ready, inStrip: true);
     final ink = _night(Colors.white, instrumentNightInk);
     final accent = _night(amber, const Color(0xffd32f2f));
     final rows = <Widget>[];
     final colors = <Widget>[];
     final sideways = turns.isOdd;
     void option(String label, bool selected, VoidCallback? apply,
-        {Widget? preview, bool keepOpen = false}) {
+        {Widget? preview}) {
       rows.add(Semantics(selected: selected, button: true, child: InkWell(
         borderRadius: chipRadius,
         onTap: apply == null ? null : () {
-          if (!keepOpen) _closeMenu();
+          HapticFeedback.selectionClick();
           apply();
         },
-        child: Container(
+        child: AnimatedContainer(
+          duration: const Duration(milliseconds: 120),
           alignment: Alignment.center,
           padding: EdgeInsets.symmetric(horizontal: sideways ? 1 : 6),
           constraints: const BoxConstraints(minWidth: 44, minHeight: 44),
           decoration: BoxDecoration(
             borderRadius: chipRadius,
             color: selected ? accent.withValues(alpha: .12) : null,
-            border: selected ? Border.all(color: accent) : null,
+            border: Border.all(color: selected ? accent : Colors.transparent),
           ),
           child: Column(mainAxisSize: MainAxisSize.min, children: [
             if (preview != null) preview,
@@ -956,19 +960,22 @@ class _ViewerPageState extends State<ViewerPage> with WidgetsBindingObserver {
         toggle();
         for (final style in CrosshairStyle.values) {
           option(strings.text(style.label), c.layout.crosshairStyle == style,
-            () => c.setLayout(c.layout.copyWith(showCrosshair: true, crosshairStyle: style)),
-            keepOpen: true);
+            () => c.setLayout(c.layout.copyWith(showCrosshair: true, crosshairStyle: style)));
         }
         for (final color in CrosshairColor.values) {
           final selected = color == c.layout.crosshairColor;
           colors.add(Semantics(label: strings.text(color.label), selected: selected,
             button: true, child: InkWell(
               key: ValueKey(color),
-              onTap: () => c.setLayout(c.layout.copyWith(showCrosshair: true, crosshairColor: color)),
-              child: SizedBox.square(dimension: 44, child: Center(child: Container(
+              onTap: () {
+                HapticFeedback.selectionClick();
+                c.setLayout(c.layout.copyWith(showCrosshair: true, crosshairColor: color));
+              },
+              child: SizedBox.square(dimension: 44, child: Center(child: AnimatedContainer(
+                duration: const Duration(milliseconds: 120),
                 width: 28, height: 28,
                 decoration: BoxDecoration(shape: BoxShape.circle,
-                  border: selected ? Border.all(color: ink, width: 2) : null),
+                  border: Border.all(color: selected ? ink : Colors.transparent, width: 2)),
                 child: Icon(Icons.circle, size: 19, color: _night(Color(color.argb), accent)),
               ))),
             )));
@@ -993,18 +1000,26 @@ class _ViewerPageState extends State<ViewerPage> with WidgetsBindingObserver {
         child: ConstrainedBox(
           constraints: BoxConstraints(minWidth: bounds.maxWidth, minHeight: bounds.maxHeight),
           child: Flex(direction: sideways ? Axis.vertical : Axis.horizontal,
-            mainAxisAlignment: MainAxisAlignment.spaceEvenly, children: children),
+            mainAxisSize: MainAxisSize.min,
+            spacing: sideways ? 6 : 0,
+            mainAxisAlignment: sideways ? MainAxisAlignment.center : MainAxisAlignment.spaceEvenly,
+            children: children),
         ),
       ),
     ));
     return Padding(
       padding: const EdgeInsets.symmetric(horizontal: 12),
-      child: SizedBox(
-        width: double.infinity,
+      child: Container(
+        // 44 dp targets, 6 dp gaps and 10 dp at either end.
+        width: sideways ? math.max(rows.length, colors.length) * 50.0 + 14 : double.infinity,
         height: colors.isEmpty ? 56 : 104,
+        decoration: const BoxDecoration(
+          borderRadius: panelRadius,
+          boxShadow: [BoxShadow(color: Colors.black54, blurRadius: 14, offset: Offset(0, 4))],
+        ),
         child: Material(
           key: const ValueKey('action-menu'),
-          color: const Color(0xe6141416),
+          color: _night(const Color(0xf0141416), const Color(0xf2120404)),
           shape: RoundedRectangleBorder(borderRadius: panelRadius,
             side: BorderSide(color: ink.withValues(alpha: .28))),
           clipBehavior: Clip.antiAlias,

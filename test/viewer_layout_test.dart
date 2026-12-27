@@ -1309,7 +1309,20 @@ void main() {
             await tester.tap(ai);
             await tester.pumpAndSettle();
             expect(c.enhanceMode, EnhanceMode.ai);
+            expect(menu, findsOneWidget);
+            final bird = find.descendant(of: menu, matching: find.text('超分·观鸟'));
+            await tester.tap(bird);
+            await tester.pumpAndSettle();
+            expect(c.enhanceMode, EnhanceMode.bird);
+            expect(menu, findsOneWidget);
+            await tester.tapAt(const Offset(2, 2));
+            await tester.pumpAndSettle();
             expect(menu, findsNothing);
+            for (final name in ['滤镜', '动态均衡']) {
+              final label = find.text(name);
+              expect(label.hitTestable(), findsOneWidget);
+              expect(tester.renderObject<RenderParagraph>(label).didExceedMaxLines, isFalse);
+            }
             await tester.longPress(primary);
             await tester.pumpAndSettle();
             expect(menu, findsOneWidget);
@@ -1360,6 +1373,19 @@ void main() {
               await tester.pumpAndSettle();
               expect(menu, findsNothing);
               expect(image, findsOneWidget);
+              if (turns.isOdd) {
+                await tester.longPress(find.byKey(const ValueKey(QuickAction.plateauHe)));
+                await tester.pumpAndSettle();
+                expect(tester.getSize(menu).width, lessThan(150));
+                final before = c.plateauHe;
+                await tester.tap(find.descendant(of: menu, matching: find.text(before ? '关闭' : '开启')));
+                await tester.pumpAndSettle();
+                expect(c.plateauHe, !before);
+                expect(menu, findsOneWidget);
+                await tester.binding.handlePopRoute();
+                await tester.pumpAndSettle();
+                expect(menu, findsNothing);
+              }
             }
             expect(scene.size, upright.size);
             expect(scene.width, size.width);

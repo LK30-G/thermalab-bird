@@ -193,9 +193,9 @@ void main() {
     'all twelve shortcut names, short labels and settings copy translate',
     () {
       const names = [
-        ('Palette', '调色板'),
+        ('Palette', '滤镜'),
         ('Super-res', '超分算法'),
-        ('Anti-sky', '冷天空压制'),
+        ('Anti-sky', '动态均衡'),
         ('Crosshair', '电子准星'),
         ('Screen orientation', '屏幕方向'),
         ('AE lock', '锁温标'),
@@ -209,7 +209,7 @@ void main() {
       const short = {
         QuickAction.enhanceMode: ('SR', '超分'),
         QuickAction.dualCamera: ('Dual', '双摄'),
-        QuickAction.plateauHe: ('Sky', '抗天空'),
+        QuickAction.plateauHe: ('Sky', '动态均衡'),
         QuickAction.crosshair: ('Aim', '准星'),
         QuickAction.highlight: ('Heat', '高亮'),
         QuickAction.orientation: ('Turn', '方向'),
@@ -292,7 +292,7 @@ void main() {
       'Paused while fixed temperature scale is active': '固定温标开启时暂不生效',
       'Appearance & enhancement': '画面外观与画质增强',
       'Adjust palette, highlight band, super-resolution, sharpening, DDE, anti-sky, label outline and layout via the top-right edit button on the main screen.':
-          '滤镜、高亮带、超分/锐化/DDE、冷天空压制、标签描边与画面布局，请在主界面右上角编辑按钮中实时调整。',
+          '滤镜、高亮带、超分/锐化/DDE、动态均衡、标签描边与画面布局，请在主界面右上角编辑按钮中实时调整。',
       'Available after connecting the camera': '连接热像仪后可用',
       'Measure lens shading first to enable': '尚未测量，请先完成一次镜头阴影测量',
       'Wait for the current camera operation to finish': '请等待当前热像仪操作完成',

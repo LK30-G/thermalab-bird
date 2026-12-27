@@ -376,6 +376,11 @@ class _ViewerShortcutsPage extends StatelessWidget {
                 ),
           ]),
           _SettingsGroup(children: [
+            Padding(
+              padding: const EdgeInsets.fromLTRB(16, 12, 16, 4),
+              child: Text(l.text('Tap to cycle. Long press for direct selection.'),
+                  style: Theme.of(context).textTheme.bodySmall),
+            ),
             ReorderableListView.builder(
               shrinkWrap: true, primary: false,
               physics: const NeverScrollableScrollPhysics(),
