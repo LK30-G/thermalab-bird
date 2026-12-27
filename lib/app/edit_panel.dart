@@ -325,29 +325,14 @@ class _EditPanelState extends State<EditPanel> {
                           ),
                         ),
                       _Section(
-                        title: AppStrings.of(context).text('Enhance'),
+                        title: AppStrings.of(context).text('Super-res'),
                         children: <Widget>[
-                          _Toggle(
-                            label: AppStrings.of(context).text('Off'),
-                            on: c.enhanceMode == EnhanceMode.off,
-                            onTap: () => c.setEnhanceMode(EnhanceMode.off),
-                          ),
-                          _Toggle(
-                            label: 'V1',
-                            on: c.enhanceMode == EnhanceMode.v1,
-                            onTap: () => c.setEnhanceMode(EnhanceMode.v1),
-                          ),
-                          _Toggle(
-                            icon: Icons.auto_fix_high,
-                            label: 'V2',
-                            on: c.enhanceMode == EnhanceMode.v2,
-                            onTap: () => c.setEnhanceMode(EnhanceMode.v2),
-                          ),
-                          _Toggle(
-                            label: AppStrings.of(context).text('Bird'),
-                            on: c.enhanceMode == EnhanceMode.bird,
-                            onTap: () => c.setEnhanceMode(EnhanceMode.bird),
-                          ),
+                          for (final mode in EnhanceMode.values)
+                            _Toggle(
+                              label: AppStrings.of(context).enhanceLabel(mode),
+                              on: c.enhanceMode == mode,
+                              onTap: () => c.setEnhanceMode(mode),
+                            ),
                           _Toggle(
                             icon: Icons.filter_hdr,
                             label: AppStrings.of(context).text('Anti-sky'),

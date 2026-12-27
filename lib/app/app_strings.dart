@@ -1,5 +1,6 @@
 import 'package:flutter/widgets.dart';
 
+import '../render/thermal_enhance.dart' show EnhanceMode;
 import 'quick_actions.dart';
 
 enum AppLanguage {
@@ -41,6 +42,13 @@ class AppStrings {
     AppLanguage.system => text('Follow system'),
     AppLanguage.zh => '中文',
     AppLanguage.en => 'English',
+  };
+
+  String enhanceLabel(EnhanceMode mode, {bool compact = false}) => switch (mode) {
+    EnhanceMode.off => isZh ? '原图' : 'Off',
+    EnhanceMode.v1 => text(compact ? 'Smooth' : 'Smooth SR'),
+    EnhanceMode.v2 => text(compact ? 'Sharp' : 'Sharp SR'),
+    EnhanceMode.bird => text('Bird SR'),
   };
 
   String quickActionName(QuickAction action) => text(action.metadata.name);
@@ -229,7 +237,13 @@ class AppStrings {
     'Crosshair': '电子准星',
     'Image': '热像画面',
     'Mirror': '镜像',
-    'Enhance': '图像增强',
+    'Super-res': '超分算法',
+    'SR': '超分',
+    'Smooth': '超分·柔和',
+    'Smooth SR': '超分·柔和',
+    'Sharp': '超分·锐利',
+    'Sharp SR': '超分·锐利',
+    'Bird SR': '超分·观鸟',
     'Anti-sky': '冷天空压制',
     'Highlight': '高亮带',
     'Highlight {0}%': '高亮带 {0}%',

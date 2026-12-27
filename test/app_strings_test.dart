@@ -5,11 +5,26 @@ import 'package:t2s_thermal/app/app_strings.dart';
 import 'package:t2s_thermal/app/quick_actions.dart';
 import 'package:t2s_thermal/app/rear_probe.dart';
 import 'package:t2s_thermal/render/palette.dart';
+import 'package:t2s_thermal/render/thermal_enhance.dart';
 
 void main() {
   const Locale en = Locale('en');
   final AppStrings english = AppStrings.forLocale(en);
   final AppStrings chinese = AppStrings.forLocale(const Locale('zh', 'CN'));
+
+  test('super-resolution names distinguish panel and shortcuts', () {
+    for (final (mode, zh, full, compact) in [
+      (EnhanceMode.off, '原图', 'Off', 'Off'),
+      (EnhanceMode.v1, '超分·柔和', 'Smooth SR', 'Smooth'),
+      (EnhanceMode.v2, '超分·锐利', 'Sharp SR', 'Sharp'),
+      (EnhanceMode.bird, '超分·观鸟', 'Bird SR', 'Bird SR'),
+    ]) {
+      expect(chinese.enhanceLabel(mode), zh);
+      expect(chinese.enhanceLabel(mode, compact: true), zh);
+      expect(english.enhanceLabel(mode), full);
+      expect(english.enhanceLabel(mode, compact: true), compact);
+    }
+  });
 
   test('bird enhancement labels and boost use the active language', () {
     expect(english.text('Bird'), 'Bird');
@@ -171,7 +186,7 @@ void main() {
     () {
       const names = [
         ('Palette', '调色板'),
-        ('Enhance', '图像增强'),
+        ('Super-res', '超分算法'),
         ('Anti-sky', '冷天空压制'),
         ('Crosshair', '电子准星'),
         ('Screen orientation', '屏幕方向'),
@@ -184,6 +199,7 @@ void main() {
         ('Dual camera', '双摄寻鸟'),
       ];
       const short = {
+        QuickAction.enhanceMode: ('SR', '超分'),
         QuickAction.dualCamera: ('Dual', '双摄'),
         QuickAction.plateauHe: ('Sky', '抗天空'),
         QuickAction.crosshair: ('Aim', '准星'),

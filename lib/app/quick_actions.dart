@@ -25,8 +25,8 @@ enum QuickAction {
     ),
     QuickAction.enhanceMode => (
       icon: Icons.auto_fix_high,
-      name: 'Enhance',
-      short: 'Enhance',
+      name: 'Super-res',
+      short: 'SR',
     ),
     QuickAction.plateauHe => (
       icon: Icons.filter_hdr,

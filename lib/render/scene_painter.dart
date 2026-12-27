@@ -768,49 +768,6 @@ const instrumentTrackWidth = 9.0;
 const instrumentNightInk = Color(0xFFEF9A9A);
 const instrumentNightBorder = Color(0xFFB71C1C);
 
-class MarginColourScalePainter extends CustomPainter {
-  const MarginColourScalePainter({
-    required this.palette,
-    required this.low,
-    required this.high,
-    required this.nightUi,
-  });
-
-  final Palette palette;
-  final double low;
-  final double high;
-  final bool nightUi;
-
-  @override
-  void paint(Canvas canvas, Size size) {
-    final ink = nightUi ? instrumentNightInk : Colors.white70;
-    final geometry = _colourScaleGeometry(
-      1,
-      instrumentTrackWidth,
-      0,
-      low,
-      high,
-      margin: size,
-      ink: ink,
-    );
-    _paintColourScale(
-      canvas,
-      geometry,
-      palette,
-      1,
-      ink: ink,
-      plateBorder: nightUi ? instrumentNightBorder : Colors.white38,
-    );
-  }
-
-  @override
-  bool shouldRepaint(MarginColourScalePainter oldDelegate) =>
-      palette != oldDelegate.palette ||
-      low != oldDelegate.low ||
-      high != oldDelegate.high ||
-      nightUi != oldDelegate.nightUi;
-}
-
 List<Color> colourScaleStops(Palette palette) => [
   for (int i = 255; i >= 0; i -= 17) Color(_rgbaToArgb(palette.rgba[i])),
 ];

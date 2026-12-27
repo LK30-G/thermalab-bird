@@ -564,7 +564,7 @@ class _ViewerPageState extends State<ViewerPage> with WidgetsBindingObserver {
         child: LayoutBuilder(
           builder: (context, bounds) {
             final flip = turns == 2;
-            final inset = math.max(52.0, (bounds.maxWidth - (turns.isOdd ? 318 : 190)) / 2);
+            final inset = math.max(52.0, (bounds.maxWidth - (turns.isOdd ? 232 : 190)) / 2);
             return Stack(alignment: Alignment.center, children: [
               Positioned(
                 left: flip ? null : 0, right: flip ? 0 : null, width: inset - 4,
@@ -591,13 +591,7 @@ class _ViewerPageState extends State<ViewerPage> with WidgetsBindingObserver {
                           ],
                         ));
                       }
-                      final length = math.min(_instrumentSize.height,
-                        (bounds.maxWidth - 2 * inset - 6) / (scale && c.focusAssistEnabled ? 2 : 1));
-                      return Row(mainAxisSize: MainAxisSize.min, spacing: 6, children: [
-                        if (turns == 3 && scale) _marginScaleBar(turns, length),
-                        if (c.focusAssistEnabled) _focusBar(turns, length: length),
-                        if (turns == 1 && scale) _marginScaleBar(turns, length),
-                      ]);
+                      return _landscapeHud(turns, bounds.maxWidth - 2 * inset, scale);
                     },
                   )),
                 ),
@@ -610,21 +604,53 @@ class _ViewerPageState extends State<ViewerPage> with WidgetsBindingObserver {
     ),
   );
 
-  static const _instrumentSize = Size(58, 156);
-
-  Widget _marginScaleBar(int turns, double length) => RotatedBox(
-    key: const ValueKey('margin-scale-bar'),
-    quarterTurns: turns,
-    child: CustomPaint(
-      size: Size(_instrumentSize.width, length),
-      painter: MarginColourScalePainter(
-        palette: c.activePalette,
-        low: c.scaleLow,
-        high: c.scaleHigh,
-        nightUi: c.nightUi,
+  Widget _landscapeHud(int turns, double height, bool scale) {
+    final focus = c.focusAssistEnabled;
+    if (!scale && !focus) return const SizedBox.shrink();
+    final length = (height - 54).clamp(80.0, 170.0);
+    final ink = _night(Colors.white, instrumentNightInk);
+    Widget temperature(double value) => FittedBox(
+      fit: BoxFit.scaleDown,
+      child: Text('${value.toStringAsFixed(1)}°',
+        style: TextStyle(color: ink, fontSize: 11,
+          fontFeatures: const [FontFeature.tabularFigures()])),
+    );
+    return RotatedBox(
+      key: const ValueKey('landscape-hud'),
+      quarterTurns: turns,
+      child: Container(
+        width: scale && focus ? 72 : 44,
+        height: height,
+        decoration: BoxDecoration(
+          color: instrumentPlateColor,
+          borderRadius: BorderRadius.circular(instrumentRadius),
+          border: Border.all(width: instrumentStroke,
+            color: _night(Colors.white38, instrumentNightBorder)),
+        ),
+        child: Row(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+          if (scale)
+            Expanded(child: Column(
+              key: const ValueKey('margin-scale-bar'),
+              children: [
+                Expanded(child: Center(child: temperature(c.scaleHigh))),
+                Container(
+                  key: const ValueKey('hud-temperature-track'),
+                  width: instrumentTrackWidth,
+                  height: length,
+                  decoration: BoxDecoration(gradient: LinearGradient(
+                    begin: Alignment.topCenter,
+                    end: Alignment.bottomCenter,
+                    colors: colourScaleStops(c.activePalette),
+                  )),
+                ),
+                Expanded(child: Center(child: temperature(c.scaleLow))),
+              ],
+            )),
+          if (focus) Expanded(child: _focusBar(turns, length: length)),
+        ]),
       ),
-    ),
-  );
+    );
+  }
 
   Widget _badges(int turns) {
     final badges = <Widget>[
@@ -711,10 +737,7 @@ class _ViewerPageState extends State<ViewerPage> with WidgetsBindingObserver {
         ),
       ),
       QuickAction.enhanceMode => (
-        c.enhanceMode == EnhanceMode.off
-            ? strings.text('Off')
-            : c.enhanceMode == EnhanceMode.bird ? strings.text('Bird')
-            : c.enhanceMode.name.toUpperCase(),
+        strings.enhanceLabel(c.enhanceMode, compact: true),
         c.enhanceEnabled,
         () => c.setEnhanceMode(
           EnhanceMode.values[(c.enhanceMode.index + 1) %
@@ -1224,14 +1247,14 @@ class _ViewerPageState extends State<ViewerPage> with WidgetsBindingObserver {
     return scene;
   }
 
-  Widget _focusBar(int turns, {double length = 156}) {
+  Widget _focusBar(int turns, {double length = 170}) {
     final double ratio = c.focusRatio;
     final Color color = ratio >= .85
         ? _night(Colors.lightGreenAccent, const Color(0xFFEF5350))
         : ratio >= .70
         ? _night(Colors.amber, const Color(0xFFB71C1C))
         : _night(Colors.deepOrangeAccent, const Color(0xFF7F1D1D));
-    final trackLength = turns.isOdd ? math.max(12.0, length - 78) : 68.0;
+    final trackLength = turns.isOdd ? length : 68.0;
     final ink = _night(Colors.white, instrumentNightInk);
     final border = _night(Colors.white38, instrumentNightBorder);
     final vertical = turns.isOdd;
@@ -1283,6 +1306,24 @@ class _ViewerPageState extends State<ViewerPage> with WidgetsBindingObserver {
         ),
       ),
     );
+    if (vertical) {
+      return Tooltip(
+        key: const ValueKey('focus-bar'),
+        message: AppStrings.of(context).text('Reset focus peak'),
+        child: Semantics(
+          button: true,
+          child: GestureDetector(
+            behavior: HitTestBehavior.opaque,
+            onTap: c.resetFocusPeak,
+            child: Column(children: [
+              Expanded(child: Center(child: FittedBox(fit: BoxFit.scaleDown, child: percent))),
+              RotatedBox(quarterTurns: 3, child: track),
+              Expanded(child: Center(child: Icon(Icons.restart_alt, size: 17, color: ink))),
+            ]),
+          ),
+        ),
+      );
+    }
     final reset = IconButton(
       tooltip: AppStrings.of(context).text('Reset focus peak'),
       onPressed: c.resetFocusPeak,
@@ -1303,19 +1344,7 @@ class _ViewerPageState extends State<ViewerPage> with WidgetsBindingObserver {
           borderRadius: BorderRadius.circular(instrumentRadius),
           border: Border.all(width: instrumentStroke, color: border),
         ),
-        child: vertical
-            ? SizedBox.fromSize(
-                size: Size(_instrumentSize.width, length),
-                child: Column(
-                  mainAxisAlignment: MainAxisAlignment.spaceEvenly,
-                  children: [
-                    percent,
-                    RotatedBox(quarterTurns: 3, child: track),
-                    reset,
-                  ],
-                ),
-              )
-            : Padding(
+        child: Padding(
                 padding: const EdgeInsets.symmetric(horizontal: 4),
                 child: Row(
                   mainAxisSize: MainAxisSize.min,
@@ -1607,7 +1636,7 @@ class _QuickTile extends _ToolButton {
     required super.label,
     required super.active,
     required super.onPressed,
-  }) : super(size: 56);
+  }) : super(size: 58);
 }
 
 class _ToolButton extends StatelessWidget {
@@ -1631,7 +1660,7 @@ class _ToolButton extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final bool enabled = onPressed != null;
-    final bool compact = size == 56;
+    final bool compact = size == 58;
     final accent = nightColor(context, amber, const Color(0xFFD32F2F));
     final Color fg = active
         ? accent
@@ -1658,7 +1687,7 @@ class _ToolButton extends StatelessWidget {
           borderRadius: radius,
           onTap: onPressed,
           child: Padding(
-            padding: EdgeInsets.symmetric(horizontal: compact ? 2 : 4),
+            padding: EdgeInsets.symmetric(horizontal: compact ? 0 : 4),
             child: Column(
               mainAxisAlignment: MainAxisAlignment.center,
               children: [
@@ -1667,7 +1696,7 @@ class _ToolButton extends StatelessWidget {
                 SizedBox(
                   height: 18,
                   child: Text(label, maxLines: 1, overflow: TextOverflow.ellipsis,
-                    style: TextStyle(color: fg, fontSize: 11)),
+                    style: TextStyle(color: fg, fontSize: 11, letterSpacing: 0)),
                 ),
               ],
             ),
