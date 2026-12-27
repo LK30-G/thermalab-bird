@@ -15,7 +15,15 @@ enum OverlayMode { edges, blend }
 /// (portrait) orientation, plus an edge image for the overlay, and the
 /// stored alignment between the two cameras.
 class VisibleCamera extends ChangeNotifier {
-  VisibleCamera() {
+  final Future<CameraController> Function()? createController;
+  int _generation = 0;
+  bool _disposed = false;
+  Future<void> _queue = Future.value();
+  void _notify() {
+    if (!_disposed) super.notifyListeners();
+  }
+
+  VisibleCamera({this.createController}) {
     unawaited(_loadPreferences());
   }
 
@@ -58,30 +66,48 @@ class VisibleCamera extends ChangeNotifier {
   static const int outHeight = 320;
 
   Future<void> _loadPreferences() async {
-    final SharedPreferences prefs = await SharedPreferences.getInstance();
-    mode = OverlayMode.values[(prefs.getInt('overlayMode') ?? 0).clamp(0, 1)];
-    strength = prefs.getDouble('overlayStrength') ?? 0.7;
-    liveAlign = prefs.getBool('overlayLiveAlign') ?? true;
-    final String? json = prefs.getString('overlayAlignment');
-    if (json != null) {
-      calibrated = OverlayAlignment.fromJson(
-        jsonDecode(json) as Map<String, dynamic>,
-      );
+    try {
+      final SharedPreferences prefs = await SharedPreferences.getInstance();
+      if (_disposed) return;
+      mode = OverlayMode.values[(prefs.getInt('overlayMode') ?? 0).clamp(0, 1)];
+      strength = prefs.getDouble('overlayStrength') ?? 0.7;
+      liveAlign = prefs.getBool('overlayLiveAlign') ?? true;
+      final String? json = prefs.getString('overlayAlignment');
+      if (json != null) {
+        calibrated = OverlayAlignment.fromJson(
+          jsonDecode(json) as Map<String, dynamic>,
+        );
+      }
+      if (!strength.isFinite || strength < 0 || strength > 1) strength = .7;
+      if (json != null &&
+          (calibrated == null ||
+              !calibrated!.width.isFinite ||
+              calibrated!.width <= 0 ||
+              !calibrated!.centerX.isFinite ||
+              !calibrated!.centerY.isFinite)) {
+        throw const FormatException();
+      }
+    } catch (e) {
+      debugPrint('Invalid overlay preferences: ${e.runtimeType}');
+      calibrated = null;
+      strength = .7;
+      mode = OverlayMode.edges;
+      liveAlign = true;
     }
     current = calibrated ?? OverlayAlignment.initial;
-    notifyListeners();
+    _notify();
   }
 
   Future<void> setMode(OverlayMode m) async {
     mode = m;
-    notifyListeners();
+    _notify();
     final SharedPreferences prefs = await SharedPreferences.getInstance();
     await prefs.setInt('overlayMode', m.index);
   }
 
   Future<void> setStrength(double v) async {
     strength = v;
-    notifyListeners();
+    _notify();
     final SharedPreferences prefs = await SharedPreferences.getInstance();
     await prefs.setDouble('overlayStrength', v);
   }
@@ -89,7 +115,7 @@ class VisibleCamera extends ChangeNotifier {
   Future<void> setLiveAlign(bool v) async {
     liveAlign = v;
     if (!v) current = calibrated ?? OverlayAlignment.initial;
-    notifyListeners();
+    _notify();
     final SharedPreferences prefs = await SharedPreferences.getInstance();
     await prefs.setBool('overlayLiveAlign', v);
   }
@@ -97,7 +123,7 @@ class VisibleCamera extends ChangeNotifier {
   Future<void> saveCalibration(OverlayAlignment a) async {
     calibrated = a;
     current = a;
-    notifyListeners();
+    _notify();
     final SharedPreferences prefs = await SharedPreferences.getInstance();
     await prefs.setString('overlayAlignment', jsonEncode(a.toJson()));
   }
@@ -105,7 +131,7 @@ class VisibleCamera extends ChangeNotifier {
   Future<void> resetCalibration() async {
     calibrated = null;
     current = OverlayAlignment.initial;
-    notifyListeners();
+    _notify();
     final SharedPreferences prefs = await SharedPreferences.getInstance();
     await prefs.remove('overlayAlignment');
   }
@@ -122,7 +148,7 @@ class VisibleCamera extends ChangeNotifier {
 
   Future<void> setEnabled(bool on) async {
     enabled = on;
-    notifyListeners();
+    _notify();
     if (on) {
       await start();
     } else {
@@ -130,51 +156,87 @@ class VisibleCamera extends ChangeNotifier {
     }
   }
 
-  Future<void> start() async {
-    if (_controller != null || starting) return;
-    starting = true;
-    error = null;
-    notifyListeners();
+  Future<CameraController> _open() async {
+    final cameras = await availableCameras();
+    final back = cameras.firstWhere(
+      (c) => c.lensDirection == CameraLensDirection.back,
+      orElse: () => cameras.first,
+    );
+    return CameraController(
+      back,
+      ResolutionPreset.low,
+      enableAudio: false,
+      imageFormatGroup: ImageFormatGroup.yuv420,
+    );
+  }
+
+  Future<void> _release(CameraController? camera) async {
+    if (camera == null) return;
     try {
-      final List<CameraDescription> cams = await availableCameras();
-      final CameraDescription back = cams.firstWhere(
-        (CameraDescription c) => c.lensDirection == CameraLensDirection.back,
-        orElse: () => cams.first,
-      );
-      final CameraController c = CameraController(
-        back,
-        ResolutionPreset.low,
-        enableAudio: false,
-        imageFormatGroup: ImageFormatGroup.yuv420,
-      );
-      await c.initialize();
-      _controller = c;
-      await c.startImageStream(
-        (CameraImage img) => _onImage(img, back.sensorOrientation),
-      );
+      if (camera.value.isStreamingImages) await camera.stopImageStream();
     } catch (e) {
-      error = 'Camera failed: $e';
-      enabled = false;
-      await stop();
-    } finally {
-      starting = false;
-      notifyListeners();
+      debugPrint('Camera stream stop failed: $e');
+    }
+    try {
+      await camera.dispose();
+    } catch (e) {
+      debugPrint('Camera release failed: $e');
     }
   }
 
-  Future<void> stop() async {
-    final CameraController? c = _controller;
+  Future<void> start() {
+    if (_disposed || _controller != null || starting) return _queue;
+    final gen = ++_generation;
+    starting = true;
+    error = null;
+    _queue = _queue.then((_) async {
+      if (gen != _generation) return;
+      CameraController? pending;
+      try {
+        final camera = await (createController ?? _open)();
+        pending = camera;
+        if (gen != _generation) return;
+        await camera.initialize();
+        if (gen != _generation) return;
+        await camera.startImageStream((img) {
+          if (gen == _generation) {
+            _onImage(img, camera.description.sensorOrientation);
+          }
+        });
+        if (gen != _generation) return;
+        _controller = camera;
+        pending = null;
+      } catch (e) {
+        if (gen == _generation) {
+          error = 'Camera failed: $e';
+          enabled = false;
+        }
+      } finally {
+        await _release(pending);
+        if (gen == _generation) {
+          starting = false;
+          _notify();
+        }
+      }
+    });
+    _notify();
+    return _queue;
+  }
+
+  Future<void> stop() {
+    ++_generation;
+    starting = false;
+    _processing = false;
+    final old = _controller;
     _controller = null;
-    try {
-      if (c != null && c.value.isStreamingImages) await c.stopImageStream();
-      await c?.dispose();
-    } catch (_) {}
     grey?.dispose();
     edges?.dispose();
     grey = null;
     edges = null;
     greyPlane = null;
-    notifyListeners();
+    _queue = _queue.then((_) => _release(old));
+    _notify();
+    return _queue;
   }
 
   void _onImage(CameraImage img, int sensorOrientation) {
@@ -252,31 +314,50 @@ class VisibleCamera extends ChangeNotifier {
       edgeRgba[i * 4 + 2] = 255;
       edgeRgba[i * 4 + 3] = a;
     }
+    final gen = _generation;
     int pending = 2;
     ui.Image? newGrey;
     ui.Image? newEdges;
     void done() {
       if (--pending > 0) return;
+      if (gen != _generation) {
+        newGrey?.dispose();
+        newEdges?.dispose();
+        return;
+      }
       grey?.dispose();
       edges?.dispose();
       grey = newGrey;
       edges = newEdges;
       _processing = false;
-      notifyListeners();
+      _notify();
     }
 
-    ui.decodeImageFromPixels(greyRgba, outWidth, outHeight, ui.PixelFormat.rgba8888, (ui.Image i) {
-      newGrey = i;
-      done();
-    });
-    ui.decodeImageFromPixels(edgeRgba, outWidth, outHeight, ui.PixelFormat.rgba8888, (ui.Image i) {
-      newEdges = i;
-      done();
-    });
+    ui.decodeImageFromPixels(
+      greyRgba,
+      outWidth,
+      outHeight,
+      ui.PixelFormat.rgba8888,
+      (ui.Image i) {
+        newGrey = i;
+        done();
+      },
+    );
+    ui.decodeImageFromPixels(
+      edgeRgba,
+      outWidth,
+      outHeight,
+      ui.PixelFormat.rgba8888,
+      (ui.Image i) {
+        newEdges = i;
+        done();
+      },
+    );
   }
 
   @override
   void dispose() {
+    _disposed = true;
     unawaited(stop());
     super.dispose();
   }

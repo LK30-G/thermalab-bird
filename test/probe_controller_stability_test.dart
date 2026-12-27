@@ -201,6 +201,37 @@ void main() {
     expect(camera.scans, 1);
   });
 
+  testWidgets('invalid persisted data cannot block startup or fixed-scale equalization', (tester) async {
+    SharedPreferences.setMockInitialValues({
+      'layout':'{','nightUi':42,'enhanceMode':false,
+      'calibration.1514:0001..v1.register':'{"userOffset":"bad"}',
+      'flatField.1514:0001.':'{"w":-1}',
+    });
+    final c=controller(tester);
+    addTearDown(c.dispose);
+    await c.loadPreferences();
+    expect(c.nightUi,isFalse);
+    await c.setEnhanceMode(EnhanceMode.bird);
+    expect(c.plateauHe,isTrue);
+    await c.setPlateauHe(false);
+    expect(c.plateauHe,isFalse);
+    await c.setPlateauHe(true);
+    c.fixedScale=true;
+    camera.publishT2(1,5530,fpa:9700);
+    final opening=c.connect(device(1,v1:true));
+    await tester.pump();
+    await tester.pump(ms(210));
+    await opening;
+    expect(c.settings.userOffset,0);
+    expect(c.flatField,isNull);
+    expect(c.hasDisplayCurve,isFalse);
+    await tester.pump(ms(1250));
+    camera.publishT2(2,5530,fpa:9700);
+    await tester.pump(ms(50));
+    expect(c.hasDisplayCurve,isTrue);
+    expect(c.scaleHigh,c.fixedMax);
+  });
+
   for (final dedicated in [false, true]) {
     testWidgets('metadata serial prefers dedicated keys ($dedicated)', (tester) async {
       String map(int n) => '{"w":2,"h":2,"c":[$n,0,0,0,0,0,0,0,0,0,0,0,0,0,0]}';

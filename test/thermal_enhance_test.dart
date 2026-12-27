@@ -88,7 +88,7 @@ void main() {
       final out = Float32List(w * h);
       filter.enhanceBirdToNormalized(
         temps: input, width: w, height: h, loTemp: -20, hiTemp: 35,
-        strength: .6, warmRefTemp: 11, outNormalized: out,
+        strength: .6, outNormalized: out,
       );
       return out;
     }

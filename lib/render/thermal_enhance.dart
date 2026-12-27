@@ -81,7 +81,10 @@ class ThermalEnhanceConfig {
     }
     return ThermalEnhanceConfig(
       enhanceMode: nextMode,
-      enhanceStrength: (enhanceStrength ?? this.enhanceStrength).clamp(0.0, 1.0),
+      enhanceStrength: (enhanceStrength ?? this.enhanceStrength).clamp(
+        0.0,
+        1.0,
+      ),
       ddeStrength: (ddeStrength ?? this.ddeStrength).clamp(0.0, 1.0),
       plateauHe: plateauHe ?? this.plateauHe,
     );
@@ -95,8 +98,10 @@ class ThermalEnhanceConfig {
         return EnhanceMode.off;
       case 'v1':
         return EnhanceMode.v1;
-      case 'ai': return EnhanceMode.ai;
-      case 'mfsr': return kDefaultEnhanceMode;
+      case 'ai':
+        return EnhanceMode.ai;
+      case 'mfsr':
+        return kDefaultEnhanceMode;
       case 'bird':
         return EnhanceMode.bird;
       case 'v2':
@@ -190,6 +195,7 @@ class PlateauEqualizer {
   final double emaAlpha;
 
   Float32List? _emaCurve;
+  double _prevLo = 0, _prevHi = 1;
 
   /// Clears temporal smoothing history (call on camera disconnect or mode toggle).
   void reset() {
@@ -209,7 +215,11 @@ class PlateauEqualizer {
     required double hiTemp,
     required double rawSpan,
     required double minSpan,
+    Float32List? information,
+    double? dt,
+    bool headroom = false,
   }) {
+    final info = Float64List(bins);
     final Float64List binCounts = Float64List(bins);
     final double span = math.max(hiTemp - loTemp, 0.5);
     final double scale = (bins - 1) / span;
@@ -223,13 +233,28 @@ class PlateauEqualizer {
       if (temp.isNaN) continue;
       final int b = ((temp - loTemp) * scale).round().clamp(0, bins - 1);
       binCounts[b] += n;
+      if (information != null) info[b] += information[c];
       totalValid += n;
     }
 
     final double heBlend = minSpan <= 0
         ? maxHeBlend
         : maxHeBlend * (rawSpan / minSpan).clamp(0.0, 1.0);
-    return _updateCurve(binCounts, totalValid, heBlend);
+    final curve = _updateCurve(
+      binCounts,
+      totalValid,
+      heBlend,
+      loTemp,
+      hiTemp,
+      dt,
+      information == null ? null : info,
+    );
+    if (headroom) {
+      for (int i = 0; i < bins; i++) {
+        curve[i] = .02 + .92 * curve[i];
+      }
+    }
+    return curve;
   }
 
   /// Updates and returns the smoothed [bins]-entry tone curve from raw/corrected
@@ -238,28 +263,53 @@ class PlateauEqualizer {
     required Uint16List counts,
     required int loCount,
     required int hiCount,
+    double? dt,
+    double minSpan = 0,
+    double? rawSpan,
+    Uint32List? histogram,
   }) {
     final Float64List binCounts = Float64List(bins);
     final double span = math.max(1, hiCount - loCount).toDouble();
     final double scale = (bins - 1) / span;
-    for (int i = 0; i < counts.length; i++) {
-      final int b = ((counts[i] - loCount) * scale).round().clamp(0, bins - 1);
-      binCounts[b] += 1;
+    int total = 0;
+    for (int i = 0; i < (histogram?.length ?? counts.length); i++) {
+      final n = histogram?[i] ?? 1;
+      if (n == 0) continue;
+      total += n;
+      final int b = (((histogram == null ? counts[i] : i) - loCount) * scale)
+          .round()
+          .clamp(0, bins - 1);
+      binCounts[b] += n;
     }
-    return _updateCurve(binCounts, counts.length, maxHeBlend);
+    final blend = minSpan > 0
+        ? maxHeBlend * ((rawSpan ?? span) / minSpan).clamp(0.0, 1.0)
+        : maxHeBlend;
+    return _updateCurve(
+      binCounts,
+      total,
+      blend,
+      loCount.toDouble(),
+      hiCount.toDouble(),
+      dt,
+      null,
+    );
   }
 
   Float32List _updateCurve(
     Float64List binCounts,
     int totalValid,
     double heBlend,
+    double lo,
+    double hi,
+    double? dt,
+    Float64List? info,
   ) {
     final Float32List instant = Float32List(bins);
     if (totalValid <= 0) {
       for (int i = 0; i < bins; i++) {
         instant[i] = i / (bins - 1);
       }
-      return _smooth(instant);
+      return _smooth(instant, lo, hi, dt);
     }
 
     final double plateau = math.max(1.0, plateauFactor * totalValid / bins);
@@ -267,7 +317,11 @@ class PlateauEqualizer {
     final Float64List cdf = Float64List(bins);
     double acc = 0;
     for (int i = 0; i < bins; i++) {
-      if (binCounts[i] > 0) acc += binCounts[i].clamp(floor, plateau);
+      if (binCounts[i] > 0) {
+        // Weight after clipping so large flat bins cannot regain full mass.
+        final w = info == null ? 1.0 : (info[i] / binCounts[i]).clamp(.1, 1.0);
+        acc += binCounts[i].clamp(floor, plateau) * w;
+      }
       cdf[i] = acc;
     }
 
@@ -287,23 +341,55 @@ class PlateauEqualizer {
     instant[0] = 0.0;
     instant[bins - 1] = 1.0;
 
-    return _smooth(instant);
+    return _smooth(instant, lo, hi, dt);
   }
 
-  Float32List _smooth(Float32List instant) {
-    final Float32List? prev = _emaCurve;
-    if (prev == null || prev.length != bins) {
-      _emaCurve = Float32List.fromList(instant);
-      return instant;
+  void _limit(Float32List instant, double step) {
+    // Limit local slope and redistribute clipped contrast linearly. Preserve
+    // both resampled endpoints instead of forcing clipped tails to 0 and 1.
+    final start = instant.first, end = instant.last;
+    final span = end - start;
+    double previous = start, acc = start;
+    for (int i = 1; i < bins; i++) {
+      final value = instant[i];
+      acc += (value - previous).clamp(0.0, 4 * step);
+      previous = value;
+      instant[i] = acc;
     }
-    final double a = emaAlpha.clamp(0.01, 1.0);
-    final double inv = 1.0 - a;
-    for (int i = 0; i < bins; i++) {
-      prev[i] = (inv * prev[i] + a * instant[i]).clamp(0.0, 1.0);
+    final residual = end - acc;
+    for (int i = 1; i < bins; i++) {
+      final x = i * step;
+      instant[i] =
+          .999 * (instant[i] + residual * x) + .001 * (start + span * x);
     }
-    prev[0] = 0.0;
-    prev[bins - 1] = 1.0;
-    return Float32List.fromList(prev);
+  }
+
+  Float32List _smooth(Float32List instant, double lo, double hi, double? dt) {
+    final prev = _emaCurve;
+    final a = dt == null
+        ? emaAlpha.clamp(.01, 1.0)
+        : 1 - math.exp(-math.max(0, dt) / .18);
+    final step = 1 / (bins - 1);
+    _limit(instant, step);
+    if (prev != null && _prevHi > _prevLo) {
+      for (int i = 0; i < bins; i++) {
+        final t = lo + (hi - lo) * i * step;
+        final old = evaluateCurve(prev, (t - _prevLo) / (_prevHi - _prevLo));
+        instant[i] = old + a * (instant[i] - old);
+      }
+    }
+    if (prev != null && hi - lo > _prevHi - _prevLo) {
+      for (int i = 1; i < bins; i++) {
+        if (instant[i] - instant[i - 1] > 5 * step) {
+          _limit(instant, step);
+          break;
+        }
+      }
+    }
+    _prevLo = lo;
+    _prevHi = hi;
+    _emaCurve = Float32List.fromList(instant);
+    return instant;
   }
 
   /// Evaluates a [bins]-entry curve at normalised position [t] in `[0.0, 1.0]`
@@ -417,8 +503,13 @@ class GuidedDdeFilter {
     return (_base, _detail);
   }
 
-  void _decompose(Float32List temps, int width, int height, int radius,
-      double edgeSigmaC) {
+  void _decompose(
+    Float32List temps,
+    int width,
+    int height,
+    int radius,
+    double edgeSigmaC,
+  ) {
     final int n = width * height;
     _ensureCapacity(n);
 
@@ -451,8 +542,17 @@ class GuidedDdeFilter {
       for (int i = 0; i < n; i++) {
         _base[i] = temps[i].isNaN ? 0 : 1;
       }
-      _boxFilterPair(_base, _base, _tmp1, _tmp2, _detail, _base,
-          width, height, radius);
+      _boxFilterPair(
+        _base,
+        _base,
+        _tmp1,
+        _tmp2,
+        _detail,
+        _base,
+        width,
+        height,
+        radius,
+      );
     }
 
     // Pass 1: fused separable box filter of I and I².
@@ -487,17 +587,7 @@ class GuidedDdeFilter {
     }
 
     // Pass 2: fused separable box filter of linear coefficients a and b.
-    _boxFilterPair(
-      a,
-      b,
-      _tmp1,
-      _tmp2,
-      _meanA,
-      _meanB,
-      width,
-      height,
-      radius,
-    );
+    _boxFilterPair(a, b, _tmp1, _tmp2, _meanA, _meanB, width, height, radius);
 
     final Float32List meanA = _meanA;
     final Float32List meanB = _meanB;
@@ -509,13 +599,13 @@ class GuidedDdeFilter {
         base[i] = double.nan;
         detail[i] = 0.0;
       } else {
-        final double bi = (meanA[i] * centered[i] + meanB[i]) /
-                (masked ? detail[i] : 1.0) + frameMean;
+        final double bi =
+            (meanA[i] * centered[i] + meanB[i]) / (masked ? detail[i] : 1.0) +
+            frameMean;
         base[i] = bi;
         detail[i] = v - bi;
       }
     }
-
   }
 
   /// Boost only positive residuals above the warm background. The input
@@ -527,9 +617,10 @@ class GuidedDdeFilter {
     required double loTemp,
     required double hiTemp,
     required double strength,
-    required double warmRefTemp,
+    double? warmRefTemp,
     required Float32List outNormalized,
     Float32List? toneCurve,
+    Float32List? noise,
     int radius = 5,
     double edgeSigmaC = 1.4,
     double detailScaleC = 0.85,
@@ -537,14 +628,36 @@ class GuidedDdeFilter {
   }) {
     final s = strength.clamp(0.0, 1.0);
     if (s == 0) {
-      enhanceToNormalized(temps: temps, width: width, height: height,
-        loTemp: loTemp, hiTemp: hiTemp, strength: 0, toneCurve: toneCurve,
-        outNormalized: outNormalized);
+      enhanceToNormalized(
+        temps: temps,
+        width: width,
+        height: height,
+        loTemp: loTemp,
+        hiTemp: hiTemp,
+        strength: 0,
+        toneCurve: toneCurve,
+        outNormalized: outNormalized,
+      );
       return;
     }
     _decompose(temps, width, height, radius, edgeSigmaC);
     final invSpan = 1.0 / math.max(hiTemp - loTemp, .5);
-    final sigma2 = noiseSigmaC * noiseSigmaC;
+    // A wider masked box estimates the local canopy independently of hot roofs.
+    for (int i = 0; i < width * height; i++) {
+      _centered[i] = temps[i].isFinite ? temps[i] : 0;
+      _sq[i] = temps[i].isFinite ? 1 : 0;
+    }
+    _boxFilterPair(
+      _centered,
+      _sq,
+      _tmp1,
+      _tmp2,
+      _meanI,
+      _meanII,
+      width,
+      height,
+      14,
+    );
     final mix = math.min(1.0, s * 5);
     for (int i = 0; i < width * height; i++) {
       final v = temps[i];
@@ -558,18 +671,34 @@ class GuidedDdeFilter {
         orig = PlateauEqualizer.evaluateCurve(toneCurve, orig);
         base = PlateauEqualizer.evaluateCurve(toneCurve, base);
       }
+      final sigma = noise?[i] ?? noiseSigmaC;
+      final sigma2 = sigma * sigma;
+      final local = _meanI[i] / math.max(1e-8, _meanII[i]);
+      // At a sky/silhouette boundary the cold side is not canopy background.
+      // Fade out the extra detail for already high-contrast silhouettes.
+      final silhouette = ((v - local - 8) / 6).clamp(0.0, 1.0);
+      final reference = warmRefTemp ?? local;
       final d = _detail[i];
       final gate = 1.0 - mix * sigma2 / math.max(1e-12, d * d + sigma2);
       var value = base + gate * (orig - base);
-      final excess = d - 2 * noiseSigmaC;
-      if (excess > 0 && v > warmRefTemp + .3) {
-        final x = ((v - warmRefTemp - .3) / 1.5).clamp(0.0, 1.0);
+      final excess = d - 2 * sigma;
+      if (excess > 0 && v > reference + .3) {
+        final x = ((v - reference - .3) / 1.5).clamp(0.0, 1.0);
         final warm = x * x * (3 - 2 * x);
         final e2 = excess * excess;
         final gated = excess * e2 / (e2 + sigma2);
         // tanh with a non-positive exponent, even for very hot outliers.
         final exp = math.exp(-2 * gated / detailScaleC);
-        value += s * maxDetailBoost * warm * (1 - exp) / (1 + exp);
+        final boost =
+            (1 - silhouette) *
+            s *
+            maxDetailBoost *
+            warm *
+            (1 - exp) /
+            (1 + exp);
+        value += toneCurve == null
+            ? boost
+            : boost * (1 - value) / (1 - value + boost + 1e-9);
       }
       outNormalized[i] = value.clamp(0.0, 1.0);
     }
@@ -590,6 +719,7 @@ class GuidedDdeFilter {
     required double hiTemp,
     required double strength,
     Float32List? toneCurve,
+    Float32List? noise,
     required Float32List outNormalized,
   }) {
     final int n = width * height;
@@ -643,11 +773,10 @@ class GuidedDdeFilter {
       height,
     );
 
-    final double sigma2 = math.max(1e-8, noiseSigmaC * noiseSigmaC);
     // Soft deadzone at 1.5 * NETD (0.09 °C) on the additive boost term keeps
     // ~93% of flat-region sensor noise at zero boost regardless of scene span,
     // while giving full C¹-smooth boost to real thermal edges (>= 0.2 °C).
-    final double boostDeadzone = 1.5 * noiseSigmaC;
+
     final double invDetailScale = 1.0 / math.max(1e-4, detailScaleC);
     final double boostAmp = maxDetailBoost * s;
     // Smoothly fade in base denoising from strength 0.0 -> 0.2 so low slider
@@ -678,16 +807,17 @@ class GuidedDdeFilter {
         final double po = origNorm * curveLast;
         final int o0 = po.toInt();
         final int o1 = o0 < curveLast ? o0 + 1 : curveLast;
-        origNorm =
-            toneCurve[o0] + (toneCurve[o1] - toneCurve[o0]) * (po - o0);
+        origNorm = toneCurve[o0] + (toneCurve[o1] - toneCurve[o0]) * (po - o0);
 
         final double pb = baseNorm * curveLast;
         final int b0 = pb.toInt();
         final int b1 = b0 < curveLast ? b0 + 1 : curveLast;
-        baseNorm =
-            toneCurve[b0] + (toneCurve[b1] - toneCurve[b0]) * (pb - b0);
+        baseNorm = toneCurve[b0] + (toneCurve[b1] - toneCurve[b0]) * (pb - b0);
       }
 
+      final sigma = noise?[i] ?? noiseSigmaC;
+      final sigma2 = math.max(1e-8, sigma * sigma);
+      final boostDeadzone = 1.5 * sigma;
       final double d = detail[i];
       final double d2 = d * d;
       // Soft NETD noise gate: suppresses |d| <= sigma_n while preserving
@@ -708,6 +838,10 @@ class GuidedDdeFilter {
         final double excessGate = excess2 / (excess2 + sigma2);
         final double signedGated = (d < 0.0 ? -excess : excess) * excessGate;
         boost = boostAmp * _fastTanh(signedGated * invDetailScale);
+      }
+      if (toneCurve != null) {
+        final room = boost > 0 ? 1 - denoisedNorm : denoisedNorm;
+        boost *= room / (room + boost.abs() + 1e-9);
       }
       double out = denoisedNorm + boost;
       if (out < 0.0) {
