@@ -22,6 +22,7 @@ import '../render/scene_painter.dart';
 import 'edit_panel.dart';
 import 'rear_probe.dart';
 import 'night_ui.dart';
+import 'ui_tokens.dart';
 import 'quick_actions.dart';
 import 'scene_builder.dart';
 import 'settings_page.dart';
@@ -90,6 +91,8 @@ class _ViewerPageState extends State<ViewerPage> with WidgetsBindingObserver {
     });
   }
 
+  final _quickEdge = LayerLink();
+  QuickAction? _menu;
   bool _pureView = false;
   bool _keysEnabled = false;
   bool _foreground = true;
@@ -156,14 +159,35 @@ class _ViewerPageState extends State<ViewerPage> with WidgetsBindingObserver {
     _rearProbe.removeListener(_rearChanged);
     _lockGuide();
     _rearProbe.dispose();
+    _hintTimer?.cancel();
+    if (_immersive) SystemChrome.setEnabledSystemUIMode(SystemUiMode.edgeToEdge);
     capture.pureView = false;
     super.dispose();
   }
 
-  void _togglePureView() => setState(() {
-    _pureView = !_pureView;
-    capture.pureView = _pureView;
-  });
+  Timer? _hintTimer;
+  bool _immersive = false;
+  bool _hint = false;
+
+  void _togglePureView() {
+    _hintTimer?.cancel();
+    setState(() {
+      _menu = null;
+      capture.pureView = _pureView = !_pureView;
+      _hint = _pureView;
+    });
+    if (_pureView) {
+      _hintTimer = Timer(const Duration(milliseconds: 1500), () {
+        if (mounted) setState(() => _hint = false);
+      });
+    }
+    if (_immersive || (_pureView && c.immersivePure)) {
+      _immersive = _pureView;
+      SystemChrome.setEnabledSystemUIMode(
+        _immersive ? SystemUiMode.immersiveSticky : SystemUiMode.edgeToEdge,
+      );
+    }
+  }
 
   Color _night(Color normal, Color dim) => nightColor(context, normal, dim);
   String get _zoomLabel {
@@ -336,6 +360,7 @@ class _ViewerPageState extends State<ViewerPage> with WidgetsBindingObserver {
   }
 
   void _release() {
+    HapticFeedback.lightImpact();
     if (_videoMode || capture.recording) {
       _toggleRecording();
     } else {
@@ -428,7 +453,10 @@ class _ViewerPageState extends State<ViewerPage> with WidgetsBindingObserver {
                         ),
                       ),
                       if (!_pureView)
-                        _quickBar(sceneReady, upsideDown: upsideDown),
+                        CompositedTransformTarget(
+                          link: _quickEdge,
+                          child: _quickBar(sceneReady, upsideDown: upsideDown),
+                        ),
                       // Reserve the same space while editing.
                       if (!_pureView)
                         Visibility(
@@ -444,12 +472,19 @@ class _ViewerPageState extends State<ViewerPage> with WidgetsBindingObserver {
                       if (!_pureView) controls,
                     ],
                   ),
+                  if (_hint)
+                    IgnorePointer(child: Align(
+                      alignment: const Alignment(0, .78),
+                      child: _turnControl(_Badge(color: Colors.black54,
+                        text: AppStrings.of(context).text(_rearProbe.rearMain
+                          ? 'Tap exit or Back' : 'Double-tap or Back to exit'))),
+                    )),
                   if (_editing)
                     Positioned(
                       left: 4,
                       right: 4,
-                      top: upsideDown ? null : 4,
-                      bottom: upsideDown ? 4 : null,
+                      top: uiTurns == 0 ? null : 4,
+                      bottom: uiTurns == 0 ? 4 : null,
                       child: IgnorePointer(
                         ignoring: draggingLayout,
                         child: AnimatedOpacity(
@@ -461,40 +496,57 @@ class _ViewerPageState extends State<ViewerPage> with WidgetsBindingObserver {
                               dock: switch (uiTurns) {
                                 1 => EditPanelDock.left,
                                 3 => EditPanelDock.right,
-                                _ => EditPanelDock.top,
+                                _ => EditPanelDock.bottom,
                               },
                               maxWidth: sideways
                                   ? (bounds.maxHeight * .36).clamp(0.0, 360.0)
                                   : null,
                               maxHeight: sideways
                                   ? math.max(0, bounds.maxWidth - 8)
-                                  : bounds.maxHeight * .36,
+                                  : math.min(200.0, bounds.maxHeight * .36),
                               controller: c,
                               dualRunning: _rearProbe.running,
                               calibrating: _calibratingGuide,
                               onCalibrate: _rearProbe.firstMs == null ? null : _toggleCalibration,
-                              onDone: () {
-                                _lockGuide();
-                                c.setLayout(c.layout);
-                                setState(() {
-                                  _editing = false;
-                                  _dragElement = null;
-                                });
-                              },
+                              onDone: _finishEditing,
                             ),
                           ),
                         ),
                       ),
                     ),
+                  if (_menu case final action?) ...[
+                    Positioned.fill(child: GestureDetector(
+                      behavior: HitTestBehavior.opaque,
+                      onTap: _closeMenu,
+                    )),
+                    Align(
+                      alignment: Alignment.topCenter,
+                      child: CompositedTransformFollower(
+                        link: _quickEdge,
+                        showWhenUnlinked: false,
+                        targetAnchor: upsideDown ? Alignment.bottomCenter : Alignment.topCenter,
+                        followerAnchor: upsideDown ? Alignment.topCenter : Alignment.bottomCenter,
+                        offset: Offset(0, upsideDown ? 8 : -8),
+                        child: _watchZoom(action, () => _actionStrip(action, sceneReady, uiTurns)),
+                      ),
+                    ),
+                  ],
                 ],
               ),
             ),
           ),
         );
         return PopScope(
-          canPop: !_pureView,
+          canPop: _menu == null && !_pureView && !_editing,
           onPopInvokedWithResult: (didPop, _) {
-            if (!didPop && _pureView) _togglePureView();
+            if (didPop) return;
+            if (_menu != null) {
+              _closeMenu();
+            } else if (_editing) {
+              _finishEditing();
+            } else if (_pureView) {
+              _togglePureView();
+            }
           },
           child: page,
         );
@@ -502,15 +554,26 @@ class _ViewerPageState extends State<ViewerPage> with WidgetsBindingObserver {
     );
   }
 
+  void _finishEditing() {
+    ScaffoldMessenger.of(context).removeCurrentSnackBar();
+    _lockGuide();
+    unawaited(c.setLayout(c.layout));
+    setState(() {
+      _editing = false;
+      _dragElement = null;
+    });
+  }
+
   Widget _editButton() => IconButton(
     tooltip: AppStrings.of(context).text('Arrange display'),
     onPressed: (c.image == null || c.calibrationPending) && !_rearProbe.running
         ? null
         : () {
-            setState(() => _editing = true);
+            setState(() { _menu = null; _editing = true; });
             _setKeyCapture(false);
           },
-    icon: _turnControl(const _EditLayoutIcon()),
+    icon: _turnControl(Icon(Icons.tune,
+      color: _night(Colors.white70, instrumentNightInk))),
   );
 
   Widget _topBar(int turns, {required bool showInstruments}) => Visibility(
@@ -524,85 +587,88 @@ class _ViewerPageState extends State<ViewerPage> with WidgetsBindingObserver {
       child: Padding(
         padding: const EdgeInsets.symmetric(horizontal: 6),
         child: LayoutBuilder(
-          builder: (context, bounds) => Row(
-            textDirection: turns == 2 ? TextDirection.rtl : TextDirection.ltr,
-            children: [
-              if (_rearProbe.running || _rearProbe.error != null)
-                SizedBox.square(
-                  dimension: 36,
-                  child: IconButton(
-                    key: const ValueKey('dual-camera-info'),
-                    tooltip: AppStrings.of(context).text('Diagnostics'),
-                    onPressed: () => showRearProbeDetailsDialog(context, _rearProbe, uiTurns: turns),
-                    icon: _turnControl(Icon(Icons.info_outline, size: 19,
-                      color: _rearProbe.error == null
-                          ? _night(Colors.white, const Color(0xFFEF9A9A))
-                          : _night(Colors.amber, const Color(0xFFD32F2F)))),
-                  ),
-                ),
-              ConstrainedBox(
-                constraints: BoxConstraints(maxWidth: bounds.maxWidth * .47),
-                child: FittedBox(
-                  fit: BoxFit.scaleDown,
-                  child: ListenableBuilder(
-                    listenable: c.overlayTick,
-                    builder: (context, _) => _badges(turns),
-                  ),
-                ),
+          builder: (context, bounds) {
+            final flip = turns == 2;
+            final inset = math.max(52.0, (bounds.maxWidth - 232) / 2);
+            return Stack(alignment: Alignment.center, children: [
+              Positioned(
+                left: flip ? null : 0, right: flip ? 0 : null, width: inset - 4,
+                child: FittedBox(fit: BoxFit.scaleDown, child: ListenableBuilder(
+                  listenable: c.overlayTick, builder: (_, _) => _badges(turns),
+                )),
               ),
-              Expanded(
-                child: Center(
-                  child: showInstruments
-                      ? FittedBox(
-                          fit: BoxFit.scaleDown,
-                          child: ListenableBuilder(
-                            listenable: Listenable.merge([
-                              c.frameTick,
-                              c.overlayTick,
-                            ]),
-                            builder: (context, _) {
-                              final focus = c.focusAssistEnabled;
-                              final scale = turns.isOdd && c.layout.showScale && !c.coldPreview;
-                              return Row(
-                                mainAxisSize: MainAxisSize.min,
-                                spacing: 6,
-                                children: [
-                                  if (turns == 3 && scale)
-                                    _marginScaleBar(turns),
-                                  if (focus) _focusBar(turns),
-                                  if (turns == 1 && scale)
-                                    _marginScaleBar(turns),
-                                ],
-                              );
-                            },
-                          ),
-                        )
-                      : null,
+              if (showInstruments)
+                Positioned.fill(left: inset, right: inset,
+                  child: FittedBox(fit: BoxFit.scaleDown, child: ListenableBuilder(
+                    listenable: Listenable.merge([c.frameTick, c.overlayTick]),
+                    builder: (context, _) {
+                      final scale = c.layout.showScale && !c.coldPreview;
+                      return _hud(turns, bounds.maxWidth - 2 * inset,
+                          scale && (turns.isOdd || c.marginScale));
+                    },
+                  )),
                 ),
-              ),
-              SizedBox.square(dimension: 48, child: _editButton()),
-            ],
-          ),
+              Align(alignment: flip ? Alignment.centerLeft : Alignment.centerRight,
+                child: SizedBox.square(dimension: 48, child: _editButton())),
+            ]);
+          },
         ),
       ),
     ),
   );
 
-  static const _instrumentSize = Size(58, 156);
-
-  Widget _marginScaleBar(int turns) => RotatedBox(
-    key: const ValueKey('margin-scale-bar'),
-    quarterTurns: turns,
-    child: CustomPaint(
-      size: _instrumentSize,
-      painter: MarginColourScalePainter(
-        palette: c.activePalette,
-        low: c.scaleLow,
-        high: c.scaleHigh,
-        nightUi: c.nightUi,
+  Widget _hud(int turns, double height, bool scale) {
+    final focus = c.focusAssistEnabled;
+    if (!scale && !focus) return const SizedBox.shrink();
+    final vertical = turns.isOdd;
+    final axis = vertical ? Axis.vertical : Axis.horizontal;
+    final thickness = scale && focus ? 72.0 : 44.0;
+    final length = (height - (vertical ? 54 : 76)).clamp(80.0, 170.0);
+    final ink = _night(Colors.white, instrumentNightInk);
+    Widget temperature(double value) => FittedBox(
+      fit: BoxFit.scaleDown,
+      child: ConstrainedBox(
+        constraints: const BoxConstraints(minWidth: 34),
+        child: Text('${value.toStringAsFixed(1)}°', textAlign: TextAlign.center,
+        style: TextStyle(color: ink, fontSize: 11,
+          fontFeatures: const [FontFeature.tabularFigures()]))),
+    );
+    return RotatedBox(
+      key: ValueKey(vertical ? 'landscape-hud' : 'portrait-hud'),
+      quarterTurns: turns,
+      child: Container(
+        width: vertical ? thickness : height,
+        height: vertical ? height : thickness,
+        decoration: BoxDecoration(
+          color: instrumentPlateColor,
+          borderRadius: BorderRadius.circular(instrumentRadius),
+          border: Border.all(width: instrumentStroke,
+            color: _night(Colors.white38, instrumentNightBorder)),
+        ),
+        child: Flex(direction: vertical ? Axis.horizontal : Axis.vertical, crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+          if (scale)
+            Expanded(child: Flex(direction: axis,
+              key: ValueKey(vertical ? 'margin-scale-bar' : 'portrait-scale'),
+              children: [
+                Expanded(child: Center(child: temperature(vertical ? c.scaleHigh : c.scaleLow))),
+                Container(
+                  key: const ValueKey('hud-temperature-track'),
+                  width: vertical ? instrumentTrackWidth : length,
+                  height: vertical ? length : instrumentTrackWidth,
+                  decoration: BoxDecoration(gradient: LinearGradient(
+                    begin: vertical ? Alignment.topCenter : Alignment.centerRight,
+                    end: vertical ? Alignment.bottomCenter : Alignment.centerLeft,
+                    colors: colourScaleStops(c.activePalette),
+                  )),
+                ),
+                Expanded(child: Center(child: temperature(vertical ? c.scaleLow : c.scaleHigh))),
+              ],
+            )),
+          if (focus) Expanded(child: _focusBar(turns, length: length)),
+        ]),
       ),
-    ),
-  );
+    );
+  }
 
   Widget _badges(int turns) {
     final badges = <Widget>[
@@ -669,6 +735,7 @@ class _ViewerPageState extends State<ViewerPage> with WidgetsBindingObserver {
     QuickAction action, {
     required bool ready,
     bool short = false,
+    bool inStrip = false,
   }) {
     final strings = AppStrings.of(context);
     final orientation = c.orientationMode;
@@ -677,13 +744,11 @@ class _ViewerPageState extends State<ViewerPage> with WidgetsBindingObserver {
         : strings.quickActionName(action);
     final (
       String label,
-      IconData? icon,
       bool active,
       VoidCallback? tap,
     ) = switch (action) {
       QuickAction.palette => (
-        strings.paletteName(c.palette.name),
-        null,
+        short ? name : strings.paletteName(c.palette.name),
         false,
         () => c.setPalette(
           Palette.all[(Palette.all.indexOf(c.palette) + 1) %
@@ -691,10 +756,7 @@ class _ViewerPageState extends State<ViewerPage> with WidgetsBindingObserver {
         ),
       ),
       QuickAction.enhanceMode => (
-        c.enhanceMode == EnhanceMode.off
-            ? strings.text('Off')
-            : c.enhanceMode.name.toUpperCase(),
-        Icons.auto_fix_high,
+        strings.enhanceLabel(c.enhanceMode, compact: true),
         c.enhanceEnabled,
         () => c.setEnhanceMode(
           EnhanceMode.values[(c.enhanceMode.index + 1) %
@@ -703,25 +765,18 @@ class _ViewerPageState extends State<ViewerPage> with WidgetsBindingObserver {
       ),
       QuickAction.plateauHe => (
         name,
-        Icons.filter_hdr,
         c.plateauHe,
         () => c.setPlateauHe(!c.plateauHe),
       ),
       QuickAction.crosshair => (
         name,
-        Icons.gps_fixed,
         c.layout.showCrosshair,
         () => c.setLayout(
           c.layout.copyWith(showCrosshair: !c.layout.showCrosshair),
         ),
       ),
       QuickAction.orientation => (
-        strings.orientationName(orientation.name, short: true),
-        switch (orientation) {
-          ScreenOrientationMode.landscape => Icons.stay_current_landscape,
-          ScreenOrientationMode.portrait => Icons.stay_current_portrait,
-          ScreenOrientationMode.auto => Icons.screen_rotation_alt,
-        },
+        short && orientation != ScreenOrientationMode.auto ? name : strings.orientationName(orientation.name, short: true),
         orientation != ScreenOrientationMode.auto,
         () => c.setOrientationMode(
           ScreenOrientationMode.values[(orientation.index + 1) %
@@ -730,25 +785,21 @@ class _ViewerPageState extends State<ViewerPage> with WidgetsBindingObserver {
       ),
       QuickAction.fixedScale => (
         name,
-        Icons.thermostat,
         c.fixedScale,
         c.toggleScaleLock,
       ),
       QuickAction.zoom => (
         _zoomLabel,
-        Icons.zoom_in,
         c.zoomFactor != 1,
         c.cycleZoom,
       ),
       QuickAction.focusAssist => (
         name,
-        Icons.center_focus_strong,
         c.focusAssistEnabled,
         () => c.setFocusAssistEnabled(!c.focusAssistEnabled),
       ),
       QuickAction.nightUi => (
         name,
-        Icons.dark_mode,
         c.nightUi,
         () => c.applySetting('nightUi', !c.nightUi),
       ),
@@ -756,31 +807,33 @@ class _ViewerPageState extends State<ViewerPage> with WidgetsBindingObserver {
         c.highlightSpan > 0
             ? strings.text('Hi {0}%', [(c.highlightSpan * 100).round()])
             : name,
-        Icons.whatshot,
         c.highlightSpan > 0,
         c.toggleHighlight,
       ),
       QuickAction.dualCamera => (
         _rearProbe.busy ? strings.text('Starting…') : name,
-        Icons.switch_video_outlined,
         _rearProbe.running,
         _rearProbe.toggle,
       ),
       QuickAction.shutter => (
         name,
-        Icons.shutter_speed,
         false,
         ready && !c.busy && c.canTriggerShutter ? c.runShutterCorrection : null,
       ),
     };
     return (
       label: label,
-      icon: icon,
+      icon: action == QuickAction.palette ? null : action.icon,
       swatch: short && action == QuickAction.palette
           ? PaletteSwatch(c.activePalette)
           : null,
       active: active,
-      tap: tap,
+      tap: tap == null ? null : () {
+        if (!inStrip && (action == QuickAction.shutter || action == QuickAction.dualCamera)) {
+          HapticFeedback.selectionClick();
+        }
+        tap();
+      },
     );
   }
 
@@ -826,6 +879,160 @@ class _ViewerPageState extends State<ViewerPage> with WidgetsBindingObserver {
     );
   }
 
+  void _actionMenu(QuickAction action) {
+    HapticFeedback.mediumImpact();
+    setState(() => _menu = action);
+  }
+
+  void _closeMenu() {
+    if (_menu != null) setState(() => _menu = null);
+  }
+
+  Widget _actionStrip(QuickAction action, bool ready, int turns) {
+    final strings = AppStrings.of(context);
+    final item = _describeAction(action, ready: ready, inStrip: true);
+    final ink = _night(Colors.white, instrumentNightInk);
+    final accent = _night(amber, const Color(0xffd32f2f));
+    final rows = <Widget>[];
+    final colors = <Widget>[];
+    final sideways = turns.isOdd;
+    void option(String label, bool selected, VoidCallback? apply,
+        {Widget? preview}) {
+      rows.add(Semantics(selected: selected, button: true, child: InkWell(
+        borderRadius: chipRadius,
+        onTap: apply == null ? null : () {
+          HapticFeedback.selectionClick();
+          apply();
+        },
+        child: AnimatedContainer(
+          duration: const Duration(milliseconds: 120),
+          alignment: Alignment.center,
+          padding: EdgeInsets.symmetric(horizontal: sideways ? 1 : 6),
+          constraints: const BoxConstraints(minWidth: 44, minHeight: 44),
+          decoration: BoxDecoration(
+            borderRadius: chipRadius,
+            color: selected ? accent.withValues(alpha: .12) : null,
+            border: Border.all(color: selected ? accent : Colors.transparent),
+          ),
+          child: Column(mainAxisSize: MainAxisSize.min, children: [
+            if (preview != null) preview,
+            FittedBox(fit: BoxFit.scaleDown, child: Text(label, maxLines: 1,
+              style: TextStyle(fontSize: 12, color: apply == null
+                  ? ink.withValues(alpha: .4) : selected ? accent : ink))),
+          ]),
+        ),
+      )));
+    }
+    void toggle() {
+      for (final on in [true, false]) {
+        option(strings.text(on ? 'On' : 'Off'), item.active == on,
+            item.active == on ? () {} : item.tap);
+      }
+    }
+    switch (action) {
+      case QuickAction.palette:
+        for (final p in Palette.all) {
+          final swatch = PaletteSwatch(p, width: 42, borderColor: ink);
+          option(strings.paletteName(p.name), c.palette == p, () => c.setPalette(p),
+            preview: c.nightUi ? ColorFiltered(colorFilter: const ColorFilter.matrix([
+              .18,.36,.06,0,0, 0,0,0,0,0, 0,0,0,0,0, 0,0,0,1,0,
+            ]), child: swatch) : swatch);
+        }
+      case QuickAction.enhanceMode:
+        for (final mode in EnhanceMode.values) {
+          option(strings.enhanceLabel(mode), c.enhanceMode == mode, () => c.setEnhanceMode(mode));
+        }
+      case QuickAction.highlight:
+        toggle();
+        for (final percent in [5, 10, 15, 20, 30]) {
+          option('$percent%', c.highlightSpan == percent / 100, () => c.setHighlightSpan(percent / 100));
+        }
+      case QuickAction.zoom:
+        for (int i = 1; i <= 4; i++) {
+          final zoom = i.toDouble();
+          option('$i×', c.zoomFactor == zoom, () => c.setZoomFactor(zoom));
+        }
+      case QuickAction.orientation:
+        for (final mode in ScreenOrientationMode.values) {
+          option(strings.orientationName(mode.name), c.orientationMode == mode, () => c.setOrientationMode(mode));
+        }
+      case QuickAction.crosshair:
+        toggle();
+        for (final style in CrosshairStyle.values) {
+          option(strings.text(style.label), c.layout.crosshairStyle == style,
+            () => c.setLayout(c.layout.copyWith(showCrosshair: true, crosshairStyle: style)));
+        }
+        for (final color in CrosshairColor.values) {
+          final selected = color == c.layout.crosshairColor;
+          colors.add(Semantics(label: strings.text(color.label), selected: selected,
+            button: true, child: InkWell(
+              key: ValueKey(color),
+              onTap: () {
+                HapticFeedback.selectionClick();
+                c.setLayout(c.layout.copyWith(showCrosshair: true, crosshairColor: color));
+              },
+              child: SizedBox.square(dimension: 44, child: Center(child: AnimatedContainer(
+                duration: const Duration(milliseconds: 120),
+                width: 28, height: 28,
+                decoration: BoxDecoration(shape: BoxShape.circle,
+                  border: Border.all(color: selected ? ink : Colors.transparent, width: 2)),
+                child: Icon(Icons.circle, size: 19, color: _night(Color(color.argb), accent)),
+              ))),
+            )));
+        }
+      case QuickAction.focusAssist:
+        toggle();
+        option(strings.text('Reset focus peak'), false, c.resetFocusPeak);
+      case QuickAction.shutter:
+        option(item.label, false, item.tap);
+        option(strings.text('Auto shutter'), c.autoShutter, () => c.setAutoShutter(!c.autoShutter));
+      case QuickAction.plateauHe:
+      case QuickAction.fixedScale:
+      case QuickAction.nightUi:
+      case QuickAction.dualCamera:
+        toggle();
+    }
+    // Scroll along the physical shortcut rail, even when labels turn sideways.
+    Widget rail(List<Widget> children) => Expanded(child: LayoutBuilder(
+      builder: (_, bounds) => SingleChildScrollView(
+        key: ValueKey((action, children == colors)),
+        scrollDirection: sideways ? Axis.vertical : Axis.horizontal,
+        child: ConstrainedBox(
+          constraints: BoxConstraints(minWidth: bounds.maxWidth, minHeight: bounds.maxHeight),
+          child: Flex(direction: sideways ? Axis.vertical : Axis.horizontal,
+            mainAxisSize: MainAxisSize.min,
+            spacing: sideways ? 6 : 0,
+            mainAxisAlignment: sideways ? MainAxisAlignment.center : MainAxisAlignment.spaceEvenly,
+            children: children),
+        ),
+      ),
+    ));
+    return Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 12),
+      child: Container(
+        // 44 dp targets, 6 dp gaps and 10 dp at either end.
+        width: sideways ? math.max(rows.length, colors.length) * 50.0 + 14 : double.infinity,
+        height: colors.isEmpty ? 56 : 104,
+        decoration: const BoxDecoration(
+          borderRadius: panelRadius,
+          boxShadow: [BoxShadow(color: Colors.black54, blurRadius: 14, offset: Offset(0, 4))],
+        ),
+        child: Material(
+          key: const ValueKey('action-menu'),
+          color: _night(const Color(0xf0141416), const Color(0xf2120404)),
+          shape: RoundedRectangleBorder(borderRadius: panelRadius,
+            side: BorderSide(color: ink.withValues(alpha: .28))),
+          clipBehavior: Clip.antiAlias,
+          child: RotatedBox(quarterTurns: turns, child: Padding(
+            padding: const EdgeInsets.all(4),
+            child: Flex(direction: sideways ? Axis.horizontal : Axis.vertical,
+              children: [rail(rows), if (colors.isNotEmpty) rail(colors)]),
+          )),
+        ),
+      ),
+    );
+  }
+
   Widget _quickTile(QuickAction action, bool ready) => _watchZoom(action, () {
     final item = _describeAction(action, ready: ready, short: true);
     return _QuickTile(
@@ -835,6 +1042,7 @@ class _ViewerPageState extends State<ViewerPage> with WidgetsBindingObserver {
       label: item.label,
       active: item.active,
       onPressed: item.tap,
+      onLongPress: () => _actionMenu(action),
     );
   });
 
@@ -891,7 +1099,7 @@ class _ViewerPageState extends State<ViewerPage> with WidgetsBindingObserver {
       highlightedPointId: _dragging?.id,
       editing: _editing,
       pureView: _pureView,
-      suppressScale: c.effectiveUiTurns.isOdd,
+      suppressScale: c.effectiveUiTurns.isOdd || c.marginScale,
     );
     if (data == null) return const CircularProgressIndicator();
 
@@ -1213,14 +1421,14 @@ class _ViewerPageState extends State<ViewerPage> with WidgetsBindingObserver {
     return scene;
   }
 
-  Widget _focusBar(int turns) {
+  Widget _focusBar(int turns, {double length = 170}) {
     final double ratio = c.focusRatio;
     final Color color = ratio >= .85
         ? _night(Colors.lightGreenAccent, const Color(0xFFEF5350))
         : ratio >= .70
         ? _night(Colors.amber, const Color(0xFFB71C1C))
         : _night(Colors.deepOrangeAccent, const Color(0xFF7F1D1D));
-    const trackLength = 84.0;
+    final trackLength = length;
     final ink = _night(Colors.white, instrumentNightInk);
     final border = _night(Colors.white38, instrumentNightBorder);
     final vertical = turns.isOdd;
@@ -1272,47 +1480,18 @@ class _ViewerPageState extends State<ViewerPage> with WidgetsBindingObserver {
         ),
       ),
     );
-    final reset = IconButton(
-      tooltip: AppStrings.of(context).text('Reset focus peak'),
-      onPressed: c.resetFocusPeak,
-      iconSize: 16,
-      padding: EdgeInsets.zero,
-      constraints: const BoxConstraints.tightFor(width: 28, height: 28),
-      visualDensity: VisualDensity.standard,
-      style: const ButtonStyle(tapTargetSize: MaterialTapTargetSize.shrinkWrap),
-      color: _night(Colors.white, const Color(0xFFEF9A9A)),
-      icon: const Icon(Icons.restart_alt),
-    );
-    return RotatedBox(
+    return Tooltip(
       key: const ValueKey('focus-bar'),
-      quarterTurns: turns,
-      child: DecoratedBox(
-        decoration: BoxDecoration(
-          color: instrumentPlateColor,
-          borderRadius: BorderRadius.circular(instrumentRadius),
-          border: Border.all(width: instrumentStroke, color: border),
-        ),
-        child: vertical
-            ? SizedBox.fromSize(
-                size: _instrumentSize,
-                child: Column(
-                  mainAxisAlignment: MainAxisAlignment.spaceEvenly,
-                  children: [
-                    percent,
-                    RotatedBox(quarterTurns: 3, child: track),
-                    reset,
-                  ],
-                ),
-              )
-            : Padding(
-                padding: const EdgeInsets.symmetric(horizontal: 4),
-                child: Row(
-                  mainAxisSize: MainAxisSize.min,
-                  spacing: 4,
-                  children: [percent, track, reset],
-                ),
-              ),
-      ),
+      message: AppStrings.of(context).text('Reset focus peak'),
+      child: Semantics(button: true, child: GestureDetector(
+        behavior: HitTestBehavior.opaque,
+        onTap: c.resetFocusPeak,
+        child: Flex(direction: vertical ? Axis.vertical : Axis.horizontal, children: [
+          Expanded(child: Center(child: FittedBox(fit: BoxFit.scaleDown, child: percent))),
+          if (vertical) RotatedBox(quarterTurns: 3, child: track) else track,
+          Expanded(child: Center(child: Icon(Icons.restart_alt, size: 17, color: ink))),
+        ]),
+      )),
     );
   }
 
@@ -1326,6 +1505,7 @@ class _ViewerPageState extends State<ViewerPage> with WidgetsBindingObserver {
       _TurningControl(turns: c.effectiveUiTurns, child: child);
 
   Future<void> _openSettings() async {
+    _closeMenu();
     _secondaryPage = true;
     _setKeyCapture(false);
     try {
@@ -1337,6 +1517,7 @@ class _ViewerPageState extends State<ViewerPage> with WidgetsBindingObserver {
             controller: c,
             capture: capture,
             overlay: widget.overlay,
+            rear: _rearProbe,
           ),
         ),
       );
@@ -1357,7 +1538,7 @@ class _ViewerPageState extends State<ViewerPage> with WidgetsBindingObserver {
     final Duration d = capture.recordingDuration;
     final Color gold = nightColor(
       context,
-      const Color(0xFFD4A84B),
+      amber,
       const Color(0xFFD32F2F),
     );
 
@@ -1396,14 +1577,23 @@ class _ViewerPageState extends State<ViewerPage> with WidgetsBindingObserver {
               style: const TextStyle(color: Colors.redAccent, fontSize: 15),
             ),
           )
-        : Row(
-            mainAxisSize: MainAxisSize.min,
-            textDirection: textDirection,
-            children: [
+        : GestureDetector(
+            onHorizontalDragUpdate: (d) {
+              final video = (d.localPosition.dx > 70) != upsideDown;
+              if (video != _videoMode) setState(() => _videoMode = video);
+            },
+            child: Container(width: 140, height: 48,
+              decoration: BoxDecoration(color: Theme.of(context).colorScheme.surfaceContainer,
+                borderRadius: BorderRadius.circular(24)),
+              child: Stack(children: [
+                AnimatedAlign(duration: const Duration(milliseconds: 180),
+                  alignment: _videoMode != upsideDown ? Alignment.centerRight : Alignment.centerLeft,
+                  child: Container(width: 70, height: 48, decoration: BoxDecoration(
+                    color: gold.withValues(alpha: .14), borderRadius: BorderRadius.circular(24)))),
+                Row(textDirection: textDirection, children: [
               modeLabel(AppStrings.of(context).text('PHOTO'), false),
               modeLabel(AppStrings.of(context).text('VIDEO'), true),
-            ],
-          );
+            ]),]),),);
     final List<Widget> buttons = [
       _watchZoom(c.primaryToolbarAction, () {
         final primary = _describeAction(c.primaryToolbarAction, ready: ready);
@@ -1421,6 +1611,7 @@ class _ViewerPageState extends State<ViewerPage> with WidgetsBindingObserver {
           label: primary.label,
           active: primary.active,
           onPressed: primary.tap,
+          onLongPress: () => _actionMenu(c.primaryToolbarAction),
         );
       }),
       _ReleaseButton(
@@ -1502,7 +1693,7 @@ class _ReleaseButtonState extends State<_ReleaseButton> {
   Widget build(BuildContext context) {
     final Color gold = nightColor(
       context,
-      const Color(0xFFD4A84B),
+      amber,
       const Color(0xFFD32F2F),
     );
     const Color red = Color(0xFFD9342B);
@@ -1586,7 +1777,8 @@ class _QuickTile extends _ToolButton {
     required super.label,
     required super.active,
     required super.onPressed,
-  }) : super(size: 56);
+    required super.onLongPress,
+  }) : super(size: 58);
 }
 
 class _ToolButton extends StatelessWidget {
@@ -1596,6 +1788,7 @@ class _ToolButton extends StatelessWidget {
     this.swatch,
     this.active = false,
     this.size = 68,
+    this.onLongPress,
     required this.label,
     required this.onPressed,
   });
@@ -1604,30 +1797,29 @@ class _ToolButton extends StatelessWidget {
   final Widget? swatch;
   final bool active;
   final double size;
+  final VoidCallback? onLongPress;
   final String label;
   final VoidCallback? onPressed;
 
   @override
   Widget build(BuildContext context) {
     final bool enabled = onPressed != null;
-    final bool compact = size == 56;
+    final bool compact = size == 58;
+    final accent = nightColor(context, amber, const Color(0xFFD32F2F));
     final Color fg = active
-        ? Colors.black
+        ? accent
         : nightColor(
             context,
             enabled ? Colors.white : Colors.white24,
             enabled ? const Color(0xFFB71C1C) : const Color(0xFF7F1D1D),
           );
-    final radius = BorderRadius.circular(12);
+    const radius = chipRadius;
     return SizedBox.square(
       dimension: size,
       child: Material(
-        color: active
-            ? nightColor(
-                context,
-                const Color(0xFFD4A84B),
-                const Color(0xFFD32F2F),
-              )
+        shape: RoundedRectangleBorder(borderRadius: radius,
+          side: active ? BorderSide(color: accent) : BorderSide.none),
+        color: active ? accent.withValues(alpha: .13)
             : compact
             ? nightColor(
                 context,
@@ -1635,12 +1827,12 @@ class _ToolButton extends StatelessWidget {
                 const Color(0xFF260A0A),
               )
             : Colors.transparent,
-        borderRadius: radius,
         child: InkWell(
           borderRadius: radius,
           onTap: onPressed,
+          onLongPress: onLongPress,
           child: Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 4),
+            padding: EdgeInsets.symmetric(horizontal: compact ? 0 : 4),
             child: Column(
               mainAxisAlignment: MainAxisAlignment.center,
               children: [
@@ -1648,14 +1840,8 @@ class _ToolButton extends StatelessWidget {
                 const SizedBox(height: 3),
                 SizedBox(
                   height: 18,
-                  child: FittedBox(
-                    fit: BoxFit.scaleDown,
-                    child: Text(
-                      label,
-                      maxLines: 1,
-                      style: TextStyle(color: fg, fontSize: 12),
-                    ),
-                  ),
+                  child: Text(label, maxLines: 1, overflow: TextOverflow.ellipsis,
+                    style: TextStyle(color: fg, fontSize: 11, letterSpacing: 0)),
                 ),
               ],
             ),
@@ -1678,7 +1864,7 @@ class _Badge extends StatelessWidget {
       padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
       decoration: BoxDecoration(
         color: color,
-        borderRadius: BorderRadius.circular(6),
+        borderRadius: chipRadius,
       ),
       child: Text(
         text,
@@ -1855,7 +2041,7 @@ class _ChipButton extends StatelessWidget {
       enabled ? Colors.white : Colors.white30,
       enabled ? const Color(0xFFB71C1C) : const Color(0xFF7F1D1D),
     );
-    final radius = BorderRadius.circular(6);
+    const radius = chipRadius;
     return Material(
       color: active
           ? activeColor.withValues(alpha: 0.85)
@@ -1877,46 +2063,6 @@ class _ChipButton extends StatelessWidget {
             ],
           ),
         ),
-      ),
-    );
-  }
-}
-
-/// Gear with a small pencil: "arrange the display".
-class _EditLayoutIcon extends StatelessWidget {
-  const _EditLayoutIcon();
-
-  @override
-  Widget build(BuildContext context) {
-    return const SizedBox(
-      width: 28,
-      height: 28,
-      child: Stack(
-        children: <Widget>[
-          Positioned(
-            left: 0,
-            top: 0,
-            child: Icon(
-              Icons.settings_outlined,
-              color: Colors.white70,
-              size: 22,
-            ),
-          ),
-          Positioned(
-            right: 0,
-            bottom: 0,
-            child: DecoratedBox(
-              decoration: BoxDecoration(
-                color: Colors.black,
-                shape: BoxShape.circle,
-              ),
-              child: Padding(
-                padding: EdgeInsets.all(1),
-                child: Icon(Icons.edit, color: Color(0xFFD4A84B), size: 13),
-              ),
-            ),
-          ),
-        ],
       ),
     );
   }

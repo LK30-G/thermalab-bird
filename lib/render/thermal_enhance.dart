@@ -24,6 +24,10 @@ enum EnhanceMode {
   /// V2 (recommended): temperature-domain Self-Guided DDE + single-pass
   /// 12-tap SGSR edge-directed upscaling + RCAS sharpening.
   v2,
+
+  /// Warm-target DDE with clamped cubic upscaling.
+  bird,
+  ai,
 }
 
 /// Default enhancement parameters tuned for birding / wildlife viewing on
@@ -91,6 +95,10 @@ class ThermalEnhanceConfig {
         return EnhanceMode.off;
       case 'v1':
         return EnhanceMode.v1;
+      case 'ai': return EnhanceMode.ai;
+      case 'mfsr': return kDefaultEnhanceMode;
+      case 'bird':
+        return EnhanceMode.bird;
       case 'v2':
         return EnhanceMode.v2;
       default:
@@ -158,24 +166,26 @@ double unpackScalar16(int rgba) {
 /// Plateau Histogram Equalization (Plateau HE) tone-mapping curve with
 /// temporal EMA smoothing.
 ///
-/// Caps every histogram bin at `plateauFactor * total / bins` so a large
+/// Floors occupied bins to protect sparse targets and caps each bin at `plateauFactor * total / bins` so a large
 /// uniform background (such as cold sky when looking up into tree canopies)
 /// consumes only a small slice of the colour scale, leaving the remaining
 /// dynamic range for branches and wildlife.
 ///
-/// Mixes up to [maxHeBlend] (45%) equalised CDF with (1 - blend) (55%+) linear
+/// Mixes up to [maxHeBlend] (50%) equalised CDF with (1 - blend) (50%+) linear
 /// ramp so the mapping remains strictly monotonically increasing and preserves
 /// "warmer = higher" physical intuition.
 class PlateauEqualizer {
   PlateauEqualizer({
     this.bins = 256,
-    this.plateauFactor = 4.0,
-    this.maxHeBlend = 0.45,
-    this.emaAlpha = 0.25,
+    this.plateauFactor = 2.5,
+    this.lowerPlateauFactor = 0.30,
+    this.maxHeBlend = 0.50,
+    this.emaAlpha = 0.20,
   });
 
   final int bins;
   final double plateauFactor;
+  final double lowerPlateauFactor;
   final double maxHeBlend;
   final double emaAlpha;
 
@@ -253,11 +263,11 @@ class PlateauEqualizer {
     }
 
     final double plateau = math.max(1.0, plateauFactor * totalValid / bins);
+    final floor = (lowerPlateauFactor * totalValid / bins).clamp(0.0, plateau);
     final Float64List cdf = Float64List(bins);
     double acc = 0;
     for (int i = 0; i < bins; i++) {
-      final double clipped = math.min(binCounts[i], plateau);
-      acc += clipped;
+      if (binCounts[i] > 0) acc += binCounts[i].clamp(floor, plateau);
       cdf[i] = acc;
     }
 
@@ -403,6 +413,12 @@ class GuidedDdeFilter {
     int width,
     int height,
   ) {
+    _decompose(temps, width, height, radius, edgeSigmaC);
+    return (_base, _detail);
+  }
+
+  void _decompose(Float32List temps, int width, int height, int radius,
+      double edgeSigmaC) {
     final int n = width * height;
     _ensureCapacity(n);
 
@@ -499,7 +515,64 @@ class GuidedDdeFilter {
         detail[i] = v - bi;
       }
     }
-    return (base, detail);
+
+  }
+
+  /// Boost only positive residuals above the warm background. The input
+  /// remains read-only. Scratch storage is reused after the first frame.
+  void enhanceBirdToNormalized({
+    required Float32List temps,
+    required int width,
+    required int height,
+    required double loTemp,
+    required double hiTemp,
+    required double strength,
+    required double warmRefTemp,
+    required Float32List outNormalized,
+    Float32List? toneCurve,
+    int radius = 5,
+    double edgeSigmaC = 1.4,
+    double detailScaleC = 0.85,
+    double maxDetailBoost = 0.28,
+  }) {
+    final s = strength.clamp(0.0, 1.0);
+    if (s == 0) {
+      enhanceToNormalized(temps: temps, width: width, height: height,
+        loTemp: loTemp, hiTemp: hiTemp, strength: 0, toneCurve: toneCurve,
+        outNormalized: outNormalized);
+      return;
+    }
+    _decompose(temps, width, height, radius, edgeSigmaC);
+    final invSpan = 1.0 / math.max(hiTemp - loTemp, .5);
+    final sigma2 = noiseSigmaC * noiseSigmaC;
+    final mix = math.min(1.0, s * 5);
+    for (int i = 0; i < width * height; i++) {
+      final v = temps[i];
+      if (!v.isFinite) {
+        outNormalized[i] = double.nan;
+        continue;
+      }
+      var orig = ((v - loTemp) * invSpan).clamp(0.0, 1.0);
+      var base = ((_base[i] - loTemp) * invSpan).clamp(0.0, 1.0);
+      if (toneCurve != null) {
+        orig = PlateauEqualizer.evaluateCurve(toneCurve, orig);
+        base = PlateauEqualizer.evaluateCurve(toneCurve, base);
+      }
+      final d = _detail[i];
+      final gate = 1.0 - mix * sigma2 / math.max(1e-12, d * d + sigma2);
+      var value = base + gate * (orig - base);
+      final excess = d - 2 * noiseSigmaC;
+      if (excess > 0 && v > warmRefTemp + .3) {
+        final x = ((v - warmRefTemp - .3) / 1.5).clamp(0.0, 1.0);
+        final warm = x * x * (3 - 2 * x);
+        final e2 = excess * excess;
+        final gated = excess * e2 / (e2 + sigma2);
+        // tanh with a non-positive exponent, even for very hot outliers.
+        final exp = math.exp(-2 * gated / detailScaleC);
+        value += s * maxDetailBoost * warm * (1 - exp) / (1 + exp);
+      }
+      outNormalized[i] = value.clamp(0.0, 1.0);
+    }
   }
 
   /// Applies temperature-domain Self-Guided DDE on [temps] and writes the

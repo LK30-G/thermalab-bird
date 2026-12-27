@@ -5,11 +5,41 @@ import 'package:t2s_thermal/app/app_strings.dart';
 import 'package:t2s_thermal/app/quick_actions.dart';
 import 'package:t2s_thermal/app/rear_probe.dart';
 import 'package:t2s_thermal/render/palette.dart';
+import 'package:t2s_thermal/render/thermal_enhance.dart';
 
 void main() {
   const Locale en = Locale('en');
   final AppStrings english = AppStrings.forLocale(en);
   final AppStrings chinese = AppStrings.forLocale(const Locale('zh', 'CN'));
+
+  test('crosshair choices are localized', () {
+    for (final label in ['Dot', 'Cross + dot', 'Cross', 'Ring', 'Cyan', 'Green', 'White', 'Amber', 'Red']) {
+      expect(chinese.text(label), isNot(label));
+      expect(english.text(label), label);
+    }
+  });
+
+  test('super-resolution names distinguish panel and shortcuts', () {
+    for (final (mode, zh, full, compact) in [
+      (EnhanceMode.off, '原图', 'Off', 'Off'),
+      (EnhanceMode.v1, '超分·柔和', 'Smooth SR', 'Smooth'),
+      (EnhanceMode.v2, '超分·锐利', 'Sharp SR', 'Sharp'),
+      (EnhanceMode.ai, '超分·AI', 'AI SR', 'AI SR'),
+      (EnhanceMode.bird, '超分·观鸟', 'Bird SR', 'Bird SR'),
+    ]) {
+      expect(chinese.enhanceLabel(mode), zh);
+      expect(chinese.enhanceLabel(mode, compact: true), zh);
+      expect(english.enhanceLabel(mode), full);
+      expect(english.enhanceLabel(mode, compact: true), compact);
+    }
+  });
+
+  test('bird enhancement labels and boost use the active language', () {
+    expect(english.text('Bird'), 'Bird');
+    expect(chinese.text('Bird'), '观鸟');
+    expect(english.text('Target boost {0}%', [60]), 'Target boost 60%');
+    expect(chinese.text('Target boost {0}%', [60]), '热斑增强 60%');
+  });
 
   test('all translations are populated and preserve numbered placeholders', () {
     final pattern = RegExp(r'\{\d+\}');
@@ -163,9 +193,9 @@ void main() {
     'all twelve shortcut names, short labels and settings copy translate',
     () {
       const names = [
-        ('Palette', '调色板'),
-        ('Enhance', '图像增强'),
-        ('Anti-sky', '冷天空压制'),
+        ('Palette', '滤镜'),
+        ('Super-res', '超分算法'),
+        ('Anti-sky', '动态均衡'),
         ('Crosshair', '电子准星'),
         ('Screen orientation', '屏幕方向'),
         ('AE lock', '锁温标'),
@@ -177,10 +207,14 @@ void main() {
         ('Dual camera', '双摄寻鸟'),
       ];
       const short = {
+        QuickAction.enhanceMode: ('SR', '超分'),
         QuickAction.dualCamera: ('Dual', '双摄'),
-        QuickAction.orientation: ('Orientation', '方向'),
+        QuickAction.plateauHe: ('Sky', '动态均衡'),
+        QuickAction.crosshair: ('Aim', '准星'),
+        QuickAction.highlight: ('Heat', '高亮'),
+        QuickAction.orientation: ('Turn', '方向'),
         QuickAction.focusAssist: ('Focus', '对焦'),
-        QuickAction.nightUi: ('Night UI', '夜观'),
+        QuickAction.nightUi: ('Night', '夜观'),
       };
       expect(QuickAction.values, hasLength(names.length));
       for (final action in QuickAction.values) {
@@ -234,7 +268,7 @@ void main() {
         expect(chinese.text(en), zh);
       }
       expect(english.text('Hi {0}%', [15]), 'Hi 15%');
-      expect(chinese.text('Hi {0}%', [15]), '高亮 15%');
+      expect(chinese.text('Hi {0}%', [15]), '高亮15%');
     },
   );
 
@@ -258,7 +292,7 @@ void main() {
       'Paused while fixed temperature scale is active': '固定温标开启时暂不生效',
       'Appearance & enhancement': '画面外观与画质增强',
       'Adjust palette, highlight band, super-resolution, sharpening, DDE, anti-sky, label outline and layout via the top-right edit button on the main screen.':
-          '滤镜、高亮带、超分/锐化/DDE、冷天空压制、标签描边与画面布局，请在主界面右上角编辑按钮中实时调整。',
+          '滤镜、高亮带、超分/锐化/DDE、动态均衡、标签描边与画面布局，请在主界面右上角编辑按钮中实时调整。',
       'Available after connecting the camera': '连接热像仪后可用',
       'Measure lens shading first to enable': '尚未测量，请先完成一次镜头阴影测量',
       'Wait for the current camera operation to finish': '请等待当前热像仪操作完成',

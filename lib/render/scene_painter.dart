@@ -268,11 +268,17 @@ void _paintCrosshair(Canvas canvas, Size size, SceneData data, double unit) {
   canvas.save();
   canvas.clipRect(Offset.zero & size);
 
+  final style = data.layout.crosshairStyle;
   void draw(Color color, double width, double dot) {
     paint
       ..color = color
       ..strokeWidth = width * unit
       ..strokeCap = StrokeCap.round;
+    if (style == CrosshairStyle.dot || style == CrosshairStyle.ring) {
+      paint.style = style == CrosshairStyle.ring ? PaintingStyle.stroke : PaintingStyle.fill;
+      canvas.drawCircle(center, (style == CrosshairStyle.ring ? 5 : dot + 1) * unit, paint);
+      return;
+    }
     for (final Offset direction in const [
       Offset(1, 0),
       Offset(-1, 0),
@@ -285,12 +291,12 @@ void _paintCrosshair(Canvas canvas, Size size, SceneData data, double unit) {
         paint,
       );
     }
-    canvas.drawCircle(center, dot * unit, paint);
+    if (style == CrosshairStyle.crossDot) canvas.drawCircle(center, dot * unit, paint);
   }
 
   final Color accent = data.nightUi
       ? const Color(0xFFB71C1C)
-      : Colors.cyanAccent;
+      : Color(data.layout.crosshairColor.argb);
   draw(Colors.black, 2.6, 2);
   draw(accent, 1.2, 1.2);
   if (data.editing) {
@@ -311,7 +317,7 @@ void _paintCrosshair(Canvas canvas, Size size, SceneData data, double unit) {
       size,
       data,
       center,
-      18 * unit,
+      (style == CrosshairStyle.dot ? 6 : 18) * unit,
       data.crosshairTemp!,
       accent,
       unit,
@@ -442,7 +448,14 @@ void _paintImage(
     final ui.Image pal = data.paletteImage!;
     final ui.FragmentShader shader = data.enhanceProgram!.fragmentShader();
     try {
-      final double modeFloat = data.effectiveEnhanceMode == EnhanceMode.v2
+      final mode = data.effectiveEnhanceMode;
+      final doubled = scalar.width == data.image.width * 2;
+      final gain = switch (mode) {
+        EnhanceMode.bird => .30,
+        EnhanceMode.ai => doubled ? .20 : 1.0,
+        _ => 1.0,
+      };
+      final double modeFloat = mode == EnhanceMode.v2
           ? 2.0
           : 1.0;
       shader
@@ -452,7 +465,8 @@ void _paintImage(
         ..setFloat(3, scalar.height.toDouble())
         ..setFloat(4, (data.quarterTurns % 4).toDouble())
         ..setFloat(5, data.mirror ? 1.0 : 0.0)
-        ..setFloat(6, data.enhanceStrength.clamp(0.0, 1.0))
+        ..setFloat(6, data.enhanceStrength.clamp(0.0, 1.0) *
+            gain)
         ..setFloat(7, opacity.clamp(0.0, 1.0))
         ..setFloat(8, modeFloat)
         ..setFloat(9, crop.left)
@@ -766,49 +780,6 @@ const instrumentStroke = .8;
 const instrumentTrackWidth = 9.0;
 const instrumentNightInk = Color(0xFFEF9A9A);
 const instrumentNightBorder = Color(0xFFB71C1C);
-
-class MarginColourScalePainter extends CustomPainter {
-  const MarginColourScalePainter({
-    required this.palette,
-    required this.low,
-    required this.high,
-    required this.nightUi,
-  });
-
-  final Palette palette;
-  final double low;
-  final double high;
-  final bool nightUi;
-
-  @override
-  void paint(Canvas canvas, Size size) {
-    final ink = nightUi ? instrumentNightInk : Colors.white70;
-    final geometry = _colourScaleGeometry(
-      1,
-      instrumentTrackWidth,
-      0,
-      low,
-      high,
-      margin: size,
-      ink: ink,
-    );
-    _paintColourScale(
-      canvas,
-      geometry,
-      palette,
-      1,
-      ink: ink,
-      plateBorder: nightUi ? instrumentNightBorder : Colors.white38,
-    );
-  }
-
-  @override
-  bool shouldRepaint(MarginColourScalePainter oldDelegate) =>
-      palette != oldDelegate.palette ||
-      low != oldDelegate.low ||
-      high != oldDelegate.high ||
-      nightUi != oldDelegate.nightUi;
-}
 
 List<Color> colourScaleStops(Palette palette) => [
   for (int i = 255; i >= 0; i -= 17) Color(_rgbaToArgb(palette.rgba[i])),

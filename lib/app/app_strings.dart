@@ -1,5 +1,6 @@
 import 'package:flutter/widgets.dart';
 
+import '../render/thermal_enhance.dart' show EnhanceMode;
 import 'quick_actions.dart';
 
 enum AppLanguage {
@@ -43,28 +44,17 @@ class AppStrings {
     AppLanguage.en => 'English',
   };
 
-  String quickActionName(QuickAction action) => text(switch (action) {
-    QuickAction.palette => 'Palette',
-    QuickAction.enhanceMode => 'Enhance',
-    QuickAction.plateauHe => 'Anti-sky',
-    QuickAction.crosshair => 'Crosshair',
-    QuickAction.orientation => 'Screen orientation',
-    QuickAction.fixedScale => 'AE lock',
-    QuickAction.zoom => 'Zoom',
-    QuickAction.focusAssist => 'Focus assist',
-    QuickAction.nightUi => 'Night vision UI',
-    QuickAction.highlight => 'Highlight',
-    QuickAction.shutter => 'Shutter',
-    QuickAction.dualCamera => 'Dual camera',
-  });
-
-  String quickActionShortName(QuickAction action) => switch (action) {
-    QuickAction.orientation => text('Orientation'),
-    QuickAction.focusAssist => text('Focus'),
-    QuickAction.nightUi => text('Night UI'),
-    QuickAction.dualCamera => text('Dual'),
-    _ => quickActionName(action),
+  String enhanceLabel(EnhanceMode mode, {bool compact = false}) => switch (mode) {
+    EnhanceMode.off => isZh ? '原图' : 'Off',
+    EnhanceMode.v1 => text(compact ? 'Smooth' : 'Smooth SR'),
+    EnhanceMode.v2 => text(compact ? 'Sharp' : 'Sharp SR'),
+    EnhanceMode.ai => text('AI SR'),
+    EnhanceMode.bird => text('Bird SR'),
   };
+
+  String quickActionName(QuickAction action) => text(action.metadata.name);
+
+  String quickActionShortName(QuickAction action) => text(action.metadata.short);
 
   String orientationName(String mode, {bool short = false}) =>
       text(switch (mode) {
@@ -144,7 +134,7 @@ class AppStrings {
     'Paused while fixed temperature scale is active': '固定温标开启时暂不生效',
     'Appearance & enhancement': '画面外观与画质增强',
     'Adjust palette, highlight band, super-resolution, sharpening, DDE, anti-sky, label outline and layout via the top-right edit button on the main screen.':
-        '滤镜、高亮带、超分/锐化/DDE、冷天空压制、标签描边与画面布局，请在主界面右上角编辑按钮中实时调整。',
+        '滤镜、高亮带、超分/锐化/DDE、动态均衡、标签描边与画面布局，请在主界面右上角编辑按钮中实时调整。',
     'Available after connecting the camera': '连接热像仪后可用',
     'Measure lens shading first to enable': '尚未测量，请先完成一次镜头阴影测量',
     'Wait for the current camera operation to finish': '请等待当前热像仪操作完成',
@@ -183,7 +173,7 @@ class AppStrings {
     'Lock portrait': '锁定竖屏',
     'Landscape': '横屏',
     'Portrait': '竖屏',
-    'Palette': '调色板',
+    'Palette': '滤镜',
     'Lens shading not set up': '尚未校准镜头阴影',
     'Like most thermal cameras, this one reads the edges of the picture a few degrees warmer than the centre. A one-time measurement on an evenly warm surface corrects this. You can also do it later in Settings.':
         '这台热像仪在画面边缘的读数比中心高几度。对均匀温热的表面进行一次校准即可修正，也可以稍后在设置中操作。',
@@ -199,6 +189,16 @@ class AppStrings {
     'LIVE · {0}': '直播 · {0}',
     'LIVE': '直播',
     'Shutter…': '快门校准中…',
+    'On': '开启',
+    'Dot': '小圆点',
+    'Cross + dot': '十字加点',
+    'Cross': '纯十字',
+    'Ring': '空心环',
+    'Cyan': '青色',
+    'Green': '亮绿',
+    'White': '纯白',
+    'Amber': '暖黄',
+    'Red': '鲜红',
     'Off': '关闭',
     'Fixed scale': '固定温标',
     'At most {0} points': '最多添加 {0} 个测温点',
@@ -248,11 +248,20 @@ class AppStrings {
     'Crosshair': '电子准星',
     'Image': '热像画面',
     'Mirror': '镜像',
-    'Enhance': '图像增强',
-    'Anti-sky': '冷天空压制',
+    'Super-res': '超分算法',
+    'SR': '超分',
+    'Smooth': '超分·柔和',
+    'Smooth SR': '超分·柔和',
+    'Sharp': '超分·锐利',
+    'Sharp SR': '超分·锐利',
+    'AI SR': '超分·AI',
+    'Bird SR': '超分·观鸟',
+    'Anti-sky': '动态均衡',
     'Highlight': '高亮带',
     'Highlight {0}%': '高亮带 {0}%',
     'Sharpness {0}%': '锐化 {0}%',
+    'Bird': '观鸟',
+    'Target boost {0}%': '热斑增强 {0}%',
     'Detail {0}%': '细节 {0}%',
     'Label outline': '标签描边',
     'Shadow': '阴影',
@@ -269,15 +278,16 @@ class AppStrings {
     'Display': '显示',
     'Language': '语言',
     'Screen orientation': '屏幕方向',
-    'Viewer shortcuts': '主界面快捷栏',
+    'Tap to cycle. Long press for direct selection.': '短按切换，长按展开直选悬浮条。',
+    'Viewer shortcuts': '主界面快捷操作',
     'Toolbar shortcut button': '拍照键旁快捷按钮',
     'Shown in the margin bar next to the shutter; scrolls when full.':
         '显示在拍照区旁的黑边栏中，超出时可滑动。',
     'Orientation': '方向',
     'Focus': '对焦',
     'Night UI': '夜观',
-    'Hi {0}%': '高亮 {0}%',
-    'Palette, rotation, mirroring, labels, layout': '调色板、旋转、镜像、标签和布局',
+    'Hi {0}%': '高亮{0}%',
+    'Palette, rotation, mirroring, labels, layout': '滤镜、旋转、镜像、标签和布局',
     'Tap the edit button at the top right of the main screen: all changes show live in the image.':
         '点按主界面右上方的编辑按钮，调整会实时显示在热像画面上。',
     'Fixed temperature scale': '固定温标',
@@ -297,7 +307,7 @@ class AppStrings {
     'RCAS edge contrast boost: {0} %': 'RCAS 边缘对比度提升 {0}%',
     'Detail enhancement (DDE)': '细节增强（DDE）',
     'Noise-gated temperature-domain detail boost: {0} %': '抑制噪声后增强温度细节 {0}%',
-    'Anti-cold-sky contrast (Plateau HE)': '冷天空压制（Plateau HE）',
+    'Anti-cold-sky contrast (Plateau HE)': '动态均衡',
     'Compresses cold sky to highlight canopy and wildlife': '压缩冷天空的色阶，突出树冠和动物',
     'Off: standard linear percentile scale': '关闭，使用标准线性百分位温标',
     'Automatic shutter': '自动快门校准',
@@ -383,6 +393,25 @@ class AppStrings {
     'Ironbow owl': '铁红萌鸮',
     'Forest owl': '森系萌鸮',
     'Could not change app icon': '无法切换应用图标',
+    'View & display': '取景与显示',
+    'Keys & shortcuts': '按键与快捷操作',
+    'Temperature & data': '测温与数据',
+    'Appearance & general': '外观与通用',
+    'Portrait scale in margin': '竖屏温标外置',
+    'Immersive pure view': '纯屏隐藏系统栏',
+    'Double-tap or Back to exit': '双击 / 返回退出',
+    'Tap exit or Back': '轻触退出按钮 / 返回退出',
+    'Pure view': '纯屏',
+    'Exit pure view': '退出纯屏',
+    'Undo': '撤销',
+    'Primary button': '已设为主按钮',
+    'Launcher refresh may take a few seconds.': '桌面图标刷新可能需要几秒。',
+    'Sky': '动态均衡',
+    'Aim': '准星',
+    'Drag the clock or crosshair to move it.': '拖动时钟或准星即可移动。',
+    'Turn': '方向',
+    'Night': '夜观',
+    'Heat': '高亮',
     'About': '关于',
     'Point the camera at a surface that has the same temperature everywhere: a plain wall, a closed door, or a sheet of paper held a few centimetres in front of the lens (blurry is fine). Keep it filling the whole picture and hold still for about three seconds.':
         '将热像仪对准温度均匀的平墙、关闭的门，或放在镜头前几厘米的纸张。让表面填满整个画面（模糊也可以），保持静止约三秒。',
@@ -421,7 +450,7 @@ class AppStrings {
     'Serial {0}{1}': '序列号 {0}{1}',
     ' (from frame metadata)': '（来自帧元数据）',
     'Enhance {0}  •  sharp {1}%{2}  •  anti-sky {3}  •  shader {4}':
-        '增强 {0} · 锐化 {1}%{2} · 冷天空压制 {3} · 着色器 {4}',
+        '增强 {0} · 锐化 {1}%{2} · 动态均衡 {3} · 着色器 {4}',
     'on': '开启',
     'off': '关闭',
     'ready': '就绪',

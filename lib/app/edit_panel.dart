@@ -1,17 +1,19 @@
+import 'dart:async';
 import 'package:flutter/material.dart';
 
 import '../probe/probe_controller.dart';
 import '../render/palette.dart';
 import 'night_ui.dart';
+import 'ui_tokens.dart';
 import '../render/geometry.dart';
 import '../render/scene_layout.dart';
 import '../render/thermal_enhance.dart';
 import 'app_strings.dart';
 
-const Color _gold = Color(0xFFD4A84B);
-const BorderRadius _radius = BorderRadius.all(Radius.circular(6));
+const Color _gold = amber;
+const BorderRadius _radius = chipRadius;
 
-enum EditPanelDock { top, left, right }
+enum EditPanelDock { bottom, left, right }
 
 /// Edit mode controls: every display setting with a live preview in the
 /// image below. Clock and colour bar are moved by dragging them there.
@@ -25,7 +27,7 @@ class EditPanel extends StatefulWidget {
     this.onCalibrate,
     required this.maxHeight,
     this.maxWidth,
-    this.dock = EditPanelDock.top,
+    this.dock = EditPanelDock.bottom,
   });
 
   final double maxHeight;
@@ -44,6 +46,14 @@ class EditPanel extends StatefulWidget {
 
 class _EditPanelState extends State<EditPanel> {
   bool _collapsed = false;
+  int _step = 1;
+  Timer? _repeat;
+
+  @override
+  void dispose() {
+    _repeat?.cancel();
+    super.dispose();
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -52,14 +62,14 @@ class _EditPanelState extends State<EditPanel> {
     void layout(SceneLayout v) => c.setLayout(v, persist: false);
 
     final bool left = widget.dock == EditPanelDock.left;
-    final bool side = widget.dock != EditPanelDock.top;
+    final bool side = widget.dock != EditPanelDock.bottom;
     final Widget collapseBtn = IconButton(
       tooltip: AppStrings.of(
         context,
       ).text(_collapsed ? 'Expand editing' : 'Collapse editing'),
       onPressed: () => setState(() => _collapsed = !_collapsed),
       icon: Icon(switch (widget.dock) {
-        EditPanelDock.top => _collapsed ? Icons.expand_more : Icons.expand_less,
+        EditPanelDock.bottom => _collapsed ? Icons.expand_less : Icons.expand_more,
         EditPanelDock.left =>
           _collapsed ? Icons.chevron_right : Icons.chevron_left,
         EditPanelDock.right =>
@@ -79,12 +89,15 @@ class _EditPanelState extends State<EditPanel> {
       children: [collapseBtn, doneBtn],
     );
     final Widget resetBtn = TextButton(
-      onPressed: () => layout(
-        const SceneLayout().copyWith(
+      onPressed: () {
+        layout(const SceneLayout().copyWith(
+          crosshairStyle: l.crosshairStyle,
+          crosshairColor: l.crosshairColor,
           showCrosshair: l.showCrosshair,
           crosshairPos: l.crosshairPos,
-        ),
-      ),
+        ));
+        offerUndo(context, 'Reset layout', () => c.setLayout(l));
+      },
       child: Text(AppStrings.of(context).text('Reset layout')),
     );
 
@@ -98,7 +111,7 @@ class _EditPanelState extends State<EditPanel> {
         padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
         decoration: BoxDecoration(
           color: nightColor(context, const Color(0xD9161619), Colors.black87),
-          borderRadius: const BorderRadius.all(Radius.circular(10)),
+          borderRadius: panelRadius,
           border: Border.all(
             color: nightColor(
               context,
@@ -124,21 +137,22 @@ class _EditPanelState extends State<EditPanel> {
               Wrap(
                 alignment: WrapAlignment.spaceBetween,
                 crossAxisAlignment: WrapCrossAlignment.center,
-                children: [collapseBtn, if (!_collapsed) resetBtn, doneBtn],
+                children: [collapseBtn, doneBtn],
               ),
+            if (!_collapsed) const SizedBox(height: 4),
             if (!_collapsed)
               Flexible(
-                child: SingleChildScrollView(
+                child: ClipRect(child: SingleChildScrollView(
+                  clipBehavior: Clip.hardEdge,
                   padding: const EdgeInsets.fromLTRB(4, 0, 4, 8),
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.stretch,
                     children: [
-                      if (side)
-                        Align(alignment: Alignment.centerLeft, child: resetBtn),
                       Text(
                         AppStrings.of(context).text(
                           side
                               ? 'Drag the clock or crosshair to move it. Colour bar sits in the margin in landscape.'
+                              : c.marginScale ? 'Drag the clock or crosshair to move it.'
                               : 'Drag the clock, colour bar or crosshair to move it.',
                         ),
                         style: TextStyle(
@@ -193,6 +207,9 @@ class _EditPanelState extends State<EditPanel> {
                             onTap: () =>
                                 layout(l.copyWith(showScale: !l.showScale)),
                           ),
+                          if (!side && l.showScale)
+                            _Toggle(label: AppStrings.of(context).text('Portrait scale in margin'),
+                              on: c.marginScale, onTap: () => c.setMarginScale(!c.marginScale)),
                           _Toggle(
                             icon: Icons.change_history,
                             label: AppStrings.of(context).text('Max'),
@@ -201,7 +218,8 @@ class _EditPanelState extends State<EditPanel> {
                                 layout(l.copyWith(showHottest: !l.showHottest)),
                           ),
                           _Toggle(
-                            icon: Icons.details,
+                            icon: Icons.change_history,
+                            flipIcon: true,
                             label: AppStrings.of(context).text('Min'),
                             on: l.showColdest,
                             onTap: () =>
@@ -309,24 +327,14 @@ class _EditPanelState extends State<EditPanel> {
                           ),
                         ),
                       _Section(
-                        title: AppStrings.of(context).text('Enhance'),
+                        title: AppStrings.of(context).text('Super-res'),
                         children: <Widget>[
-                          _Toggle(
-                            label: AppStrings.of(context).text('Off'),
-                            on: c.enhanceMode == EnhanceMode.off,
-                            onTap: () => c.setEnhanceMode(EnhanceMode.off),
-                          ),
-                          _Toggle(
-                            label: 'V1',
-                            on: c.enhanceMode == EnhanceMode.v1,
-                            onTap: () => c.setEnhanceMode(EnhanceMode.v1),
-                          ),
-                          _Toggle(
-                            icon: Icons.auto_fix_high,
-                            label: 'V2',
-                            on: c.enhanceMode == EnhanceMode.v2,
-                            onTap: () => c.setEnhanceMode(EnhanceMode.v2),
-                          ),
+                          for (final mode in EnhanceMode.values)
+                            _Toggle(
+                              label: AppStrings.of(context).enhanceLabel(mode),
+                              on: c.enhanceMode == mode,
+                              onTap: () => c.setEnhanceMode(mode),
+                            ),
                           _Toggle(
                             icon: Icons.filter_hdr,
                             label: AppStrings.of(context).text('Anti-sky'),
@@ -388,7 +396,7 @@ class _EditPanelState extends State<EditPanel> {
                             ],
                           ),
                         ),
-                      if (c.enhanceMode == EnhanceMode.v2)
+                      if (c.enhanceMode == EnhanceMode.v2 || c.enhanceMode == EnhanceMode.bird)
                         Padding(
                           padding: const EdgeInsets.only(top: 2),
                           child: Row(
@@ -396,7 +404,8 @@ class _EditPanelState extends State<EditPanel> {
                               SizedBox(
                                 width: 108,
                                 child: Text(
-                                  AppStrings.of(context).text('Detail {0}%', [
+                                  AppStrings.of(context).text(c.enhanceMode == EnhanceMode.bird
+                                      ? 'Target boost {0}%' : 'Detail {0}%', [
                                     (c.ddeStrength * 100).round(),
                                   ]),
                                   style: TextStyle(
@@ -456,9 +465,10 @@ class _EditPanelState extends State<EditPanel> {
                             ),
                         ],
                       ),
+                      Align(alignment: Alignment.centerLeft, child: resetBtn),
                     ],
                   ),
-                ),
+                )),
               ),
           ],
         ),
@@ -516,31 +526,47 @@ class _EditPanelState extends State<EditPanel> {
             c.layout.copyWith(showCrosshairTemp: !c.layout.showCrosshairTemp),
           ),
         ),
-        for (final (String arrow, String direction, int x, int y) in const [
-          ('↑', 'Up', 0, -1),
-          ('↓', 'Down', 0, 1),
-          ('←', 'Left', -1, 0),
-          ('→', 'Right', 1, 0),
-        ])
-          Tooltip(
-            message: strings.text(direction),
-            child: OutlinedButton(
-              style: OutlinedButton.styleFrom(
-                minimumSize: const Size(36, 36),
-                padding: EdgeInsets.zero,
-                tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-              ),
-              onPressed: width == 0 || height == 0 ? null : () => nudge(x, y),
-              child: Text(arrow),
-            ),
-          ),
+        for (final style in CrosshairStyle.values)
+          _Toggle(label: strings.text(style.label), on: c.layout.crosshairStyle == style,
+            onTap: () => c.setLayout(c.layout.copyWith(crosshairStyle: style))),
+        for (final color in CrosshairColor.values)
+          _Toggle(label: strings.text(color.label), on: c.layout.crosshairColor == color,
+            onTap: () => c.setLayout(c.layout.copyWith(crosshairColor: color))),
+        SizedBox.square(dimension: 144, child: Stack(children: [
+          for (final (arrow, direction, x, y) in const [
+            ('↑', 'Up', 0, -1), ('↓', 'Down', 0, 1),
+            ('←', 'Left', -1, 0), ('→', 'Right', 1, 0),
+          ])
+            Align(alignment: Alignment(x.toDouble(), y.toDouble()),
+              child: GestureDetector(
+                onLongPressStart: width == 0 || height == 0 ? null : (_) {
+                  _repeat?.cancel();
+                  _repeat = Timer.periodic(const Duration(milliseconds: 95),
+                    (_) => nudge(x * _step, y * _step));
+                },
+                onLongPressEnd: (_) => _repeat?.cancel(),
+                onLongPressCancel: () => _repeat?.cancel(),
+                child: SizedBox.square(dimension: 48, child: OutlinedButton(
+                  style: OutlinedButton.styleFrom(padding: EdgeInsets.zero),
+                  onPressed: width == 0 || height == 0 ? null : () => nudge(x * _step, y * _step),
+                  child: Text(arrow, semanticsLabel: strings.text(direction)),
+                )),
+              )),
+          Center(child: SizedBox.square(dimension: 48, child: TextButton(
+            style: TextButton.styleFrom(padding: EdgeInsets.zero),
+            onPressed: () => setState(() => _step = _step == 1 ? 5 : 1),
+            child: Text('$_step px'),
+          ))),
+        ])),
         Text(
           'ΔX ${signed((pos.dx - .5) * width)}, ΔY ${signed((pos.dy - .5) * height)} px',
         ),
         TextButton(
-          onPressed: () => c.setLayout(
-            c.layout.copyWith(crosshairPos: const Offset(.5, .5)),
-          ),
+          onPressed: () {
+            c.setLayout(c.layout.copyWith(crosshairPos: const Offset(.5, .5)));
+            offerUndo(context, 'Centre crosshair',
+              () => c.setLayout(c.layout.copyWith(crosshairPos: pos)));
+          },
           child: Text(strings.text('Centre crosshair')),
         ),
       ],
@@ -594,6 +620,7 @@ class _Toggle extends StatelessWidget {
     required this.on,
     required this.onTap,
     this.icon,
+    this.flipIcon = false,
     this.swatch,
   });
 
@@ -601,6 +628,7 @@ class _Toggle extends StatelessWidget {
   final bool on;
   final VoidCallback? onTap;
   final IconData? icon;
+  final bool flipIcon;
   final Palette? swatch;
 
   @override
@@ -633,7 +661,7 @@ class _Toggle extends StatelessWidget {
             mainAxisSize: MainAxisSize.min,
             children: <Widget>[
               if (icon != null) ...<Widget>[
-                Icon(icon, size: 16, color: fg),
+                Transform.flip(flipY: flipIcon, child: Icon(icon, size: 16, color: fg)),
                 const SizedBox(width: 6),
               ],
               if (swatch != null) ...<Widget>[

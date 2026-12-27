@@ -199,7 +199,7 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('Dual lens'), findsOneWidget);
     await _tap(tester, 'App icon');
-    expect(find.descendant(of: find.byType(AlertDialog), matching: find.byType(Image)), findsNWidgets(4));
+    expect(find.descendant(of: find.byType(BottomSheet), matching: find.byType(Image)), findsNWidgets(4));
     await tester.tap(find.text('Forest owl'));
     await tester.pumpAndSettle();
     expect(current, 'scops_forest');
@@ -212,11 +212,10 @@ void main() {
       await _mount(tester);
       for (final label in [
         'No camera connected',
-        'Viewing & controls',
-        'Image & temperature',
-        'Appearance & enhancement',
-        'Hardware & sharing',
-        'General',
+        'View & display',
+        'Keys & shortcuts',
+        'Temperature & data',
+        'Appearance & general',
       ]) {
         await _show(tester, find.text(label));
         expect(find.text(label).hitTestable(), findsOneWidget);
@@ -231,7 +230,7 @@ void main() {
       }
       await _tap(tester, 'About');
       expect(find.byType(AboutDialog), findsOneWidget);
-      expect(find.text('1.12.0'), findsOneWidget);
+      expect(find.text('1.13.0'), findsOneWidget);
       expect(find.text('GNU General Public License v3.0'), findsOneWidget);
     },
   );
@@ -248,6 +247,7 @@ void main() {
     );
     expect(c.orientationMode, ScreenOrientationMode.portrait);
     expect(prefs.getString('orientationMode'), 'portrait');
+    await _tap(tester, 'Viewer shortcuts');
     await _choose(
       tester,
       'Toolbar shortcut button',
@@ -256,6 +256,12 @@ void main() {
     );
     expect(c.primaryToolbarAction, QuickAction.highlight);
     expect(prefs.getString('primaryToolbarAction'), 'highlight');
+    await tester.tap(find.byType(BackButton));
+    await tester.pumpAndSettle();
+    await _tap(tester, 'Portrait scale in margin');
+    await _tap(tester, 'Immersive pure view');
+    expect(prefs.getBool('marginScale'), isFalse);
+    expect(prefs.getBool('immersivePure'), isTrue);
     await _tap(tester, 'Night vision UI');
     await _tap(tester, 'Focus assist');
     await _tap(tester, 'Volume key shortcuts');
@@ -315,6 +321,7 @@ void main() {
         );
         final l = AppStrings.forLocale(language.locale!);
         final name = l.quickActionName(QuickAction.dualCamera);
+        await _tap(tester, l.text('Viewer shortcuts'));
         await _choose(
           tester,
           l.text('Toolbar shortcut button'),
@@ -322,10 +329,12 @@ void main() {
           selected: l.quickActionName(QuickAction.palette),
         );
         expect(prefs.getString('primaryToolbarAction'), 'dualCamera');
-        expect(find.text(name), findsOneWidget);
+        expect(find.text(l.text('Primary button')), findsOneWidget);
         expect(c.quickActions, QuickAction.defaults);
-        await _tap(tester, l.text('Viewer shortcuts'));
-        await _tap(tester, name);
+        final check = find.widgetWithText(CheckboxListTile, name);
+        await _show(tester, check);
+        await tester.tap(check);
+        await tester.pumpAndSettle();
         expect(prefs.getStringList('quickActions'), [
           ...QuickAction.encode(QuickAction.defaults),
           'dualCamera',
@@ -345,12 +354,12 @@ void main() {
     expect(c.dualCenterGuide, isTrue);
     expect(prefs.containsKey('dualCenterGuide'), isFalse);
     expect(c.dualGuidePos, const Offset(.5, .5));
-    expect(find.text('Alignment ring position'), findsOneWidget);
+    expect(find.textContaining('Centered ·'), findsOneWidget);
     await c.setDualGuidePos(const Offset(.6, .4));
     await tester.pumpAndSettle();
     expect(find.textContaining('Calibrated ·'), findsOneWidget);
     await _tap(tester, 'Visible alignment ring');
-    expect(find.text('Alignment ring position'), findsNothing);
+    expect(find.textContaining('Calibrated ·'), findsNothing);
     expect(prefs.getBool('dualCenterGuide'), isFalse);
     expect(c.viewSettings()['dualCenterGuide'], isFalse);
     final restored = _Controller();
@@ -372,13 +381,28 @@ void main() {
     expect(prefs.getDouble('dualGuideY'), .5);
   });
 
+  testWidgets('shortcut order persists and restoring defaults can be undone', (tester) async {
+    final (:c, :prefs, capture: _) = await _mount(tester);
+    await _tap(tester, 'Viewer shortcuts');
+    final order = tester.widget<ReorderableListView>(find.byType(ReorderableListView));
+    order.onReorderItem!(0, 2);
+    await tester.pumpAndSettle();
+    expect(c.quickActions[2], QuickAction.palette);
+    expect(prefs.getStringList('quickActions'), QuickAction.encode(c.quickActions));
+    await _tap(tester, 'Reset defaults');
+    expect(c.quickActions, QuickAction.defaults);
+    await _tap(tester, 'Undo');
+    expect(c.quickActions[2], QuickAction.palette);
+  });
+
   testWidgets('shortcut page persists selection, updates summary and resets', (
     tester,
   ) async {
     final (:c, :prefs, capture: _) = await _mount(tester);
     await _tap(tester, 'Viewer shortcuts');
     expect(find.byType(CheckboxListTile), findsNWidgets(12));
-    await _tap(tester, 'Palette');
+    await tester.tap(find.widgetWithText(CheckboxListTile, 'Palette'));
+    await tester.pumpAndSettle();
     expect(prefs.getStringList('quickActions'), isNot(contains('palette')));
     await tester.tap(find.byType(BackButton));
     await tester.pumpAndSettle();
@@ -407,7 +431,7 @@ void main() {
       expect(find.text('Measure lens shading first to enable'), findsOneWidget);
       c.simulateConnection(busy: true);
       await tester.pumpAndSettle();
-      expect(find.text('Test thermal camera'), findsOneWidget);
+      expect(find.text('Test thermal camera'), findsNothing);
       expect(
         find.text('Wait for the current camera operation to finish'),
         findsOneWidget,
@@ -426,8 +450,8 @@ void main() {
       await tester.pumpAndSettle();
       await tester.tap(find.byType(BackButton));
       await tester.pumpAndSettle();
-      await _show(tester, find.text('Auto shutter off · Shading not set'));
-      expect(find.text('Auto shutter off · Shading not set'), findsOneWidget);
+      await _show(tester, find.text('Test thermal camera'));
+      expect(find.text('Test thermal camera'), findsOneWidget);
     },
   );
 
@@ -543,6 +567,7 @@ void main() {
           }
 
           checkList();
+          await _tap(tester, l.text('Viewer shortcuts'));
           await _tap(tester, l.text('Toolbar shortcut button'));
           final sheet = find.byType(BottomSheet);
           final choices = find.descendant(
@@ -554,9 +579,11 @@ void main() {
           expect(rect.center.dx, closeTo(size.width / 2, 1));
           Navigator.of(tester.element(sheet)).pop();
           await tester.pumpAndSettle();
+          await tester.tap(find.byType(BackButton));
+          await tester.pumpAndSettle();
           for (final label in [
             'Viewer shortcuts',
-            'Device & calibration',
+            'No camera connected',
             'Recording & sharing',
           ]) {
             await _tap(tester, l.text(label));
@@ -565,7 +592,7 @@ void main() {
               'Viewer shortcuts' => find.text(
                 l.quickActionName(QuickAction.shutter),
               ),
-              'Device & calibration' => find.text(l.text('Diagnostics')),
+              'No camera connected' => find.text(l.text('Diagnostics')),
               _ => find.byKey(const ValueKey('stream-pin')),
             };
             await _show(tester, last);

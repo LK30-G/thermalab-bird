@@ -503,8 +503,8 @@ void _interactionTests() {
                 tester.getRect(pill).overlaps(tester.getRect(pip)),
                 isFalse,
               );
-              expect(tester.getRect(pill).height, lessThanOrEqualTo(30));
-              expect(tester.getRect(pill).top, t == 2 ? 8 : 483);
+              expect(tester.getRect(pill).height, 40);
+              expect(tester.getRect(pill).top, t == 2 ? 16 : 464);
               await tester.tap(pip);
               await tester.pump();
               expect(tester.getRect(thermal), original);
@@ -541,14 +541,17 @@ void _interactionTests() {
         await tester.pump(const Duration(milliseconds: 60));
         await tester.tap(texture);
         await tester.pumpAndSettle();
+        expect(doubles, 0);
+        expect(focus, isNotEmpty);
+        await tester.tap(key('pure'));
         expect(doubles, 1);
-        expect(focus, isEmpty);
+        focus.clear();
         Future<void> tapFocus() async {
           final rect = tester.getRect(texture);
           await tester.tapAt(
             rect.topLeft + Offset(.25 * rect.width, .65 * rect.height),
           );
-          await tester.pump(const Duration(milliseconds: 350));
+          await tester.pump();
           await tester.pumpAndSettle();
           expect(focus.last['x'], closeTo(.25, .001));
           expect(focus.last['y'], closeTo(.65, .001));
