@@ -13,6 +13,7 @@ import 'package:share_plus/share_plus.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import '../app/app_strings.dart';
+import '../app/theme_color.dart';
 import '../app/quick_actions.dart';
 import '../capture/raw_capture.dart';
 import '../render/display_meter.dart';
@@ -437,7 +438,7 @@ class ProbeController extends ChangeNotifier {
 
   Future<void> setAppLanguage(AppLanguage value) async {
     appLanguage = value;
-    if (!_disposed) appThemeTick.value = (appLanguage, nightUi);
+    if (!_disposed) appThemeTick.value = (appLanguage, nightUi, themeColor);
     notifyListeners();
     final SharedPreferences prefs = await SharedPreferences.getInstance();
     await prefs.setString('appLanguage', value.name);
@@ -488,9 +489,10 @@ class ProbeController extends ChangeNotifier {
   int _nextPointId = 1;
   static const int maxMeasurePoints = 8;
 
-  final appThemeTick = ValueNotifier<(AppLanguage, bool)>((
+  final appThemeTick = ValueNotifier<(AppLanguage, bool, AppThemeColor)>((
     AppLanguage.system,
     false,
+    AppThemeColor.iceBlue,
   ));
   final overlayTick = ValueNotifier<int>(0);
 
@@ -565,6 +567,15 @@ class ProbeController extends ChangeNotifier {
 
   bool volumeKeysEnabled = true;
   bool nightUi = false;
+  AppThemeColor themeColor = AppThemeColor.iceBlue;
+
+  Future<void> setThemeColor(AppThemeColor value) async {
+    themeColor = value;
+    if (!_disposed) appThemeTick.value = (appLanguage, nightUi, themeColor);
+    notifyListeners();
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setString('themeColor', value.name);
+  }
 
   void setZoomFactor(double value) {
     final double zoom = value.clamp(1.0, 4.0);
@@ -933,8 +944,12 @@ class ProbeController extends ChangeNotifier {
     volumeKeysEnabled =
         _read('volumeKeysEnabled', () => prefs.getBool('volumeKeysEnabled')) ??
         true;
+    themeColor = AppThemeColor.values.firstWhere(
+      (color) => color.name == prefs.get('themeColor'),
+      orElse: () => AppThemeColor.iceBlue,
+    );
     nightUi = _read('nightUi', () => prefs.getBool('nightUi')) ?? false;
-    if (!_disposed) appThemeTick.value = (appLanguage, nightUi);
+    if (!_disposed) appThemeTick.value = (appLanguage, nightUi, themeColor);
     fixedScale =
         _read('fixedScale', () => prefs.getBool('fixedScale')) ?? false;
     fixedMin = _read('fixedMin', () => prefs.getDouble('fixedMin')) ?? 15;
@@ -1067,7 +1082,7 @@ class ProbeController extends ChangeNotifier {
       case 'nightUi':
         if (value is! bool) return;
         nightUi = value;
-        if (!_disposed) appThemeTick.value = (appLanguage, nightUi);
+        if (!_disposed) appThemeTick.value = (appLanguage, nightUi, themeColor);
         await prefs.setBool(key, value);
       case 'fixedScale':
         if (value is! bool) return;

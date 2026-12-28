@@ -610,7 +610,7 @@ class _RearProbeViewState extends State<RearProbeView>
 
   bool get _inverted => widget.turns == 2;
   Color get _ink => nightColor(context, Colors.white, const Color(0xFFD32F2F));
-  Color get _accent => nightColor(context, amber, const Color(0xFFD32F2F));
+  Color get _accent => BirdUiTokens.of(context).accent;
   BoxDecoration get _pill => BoxDecoration(
     color: nightColor(
       context,

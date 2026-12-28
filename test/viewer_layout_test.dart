@@ -364,6 +364,14 @@ void main() {
       final bar = key('quick-actions');
       final menu = key('action-menu');
       await c.setFocusAssistEnabled(true);
+      // Exercise a non-central anchor in both toolbar directions.
+      await c.setQuickActions([
+        QuickAction.palette,
+        QuickAction.plateauHe,
+        QuickAction.enhanceMode,
+        QuickAction.crosshair,
+        QuickAction.highlight,
+      ]);
       for (var turns = 0; turns < 4; turns++) {
         capture.recording = false;
         c.deviceUiTurns = turns;
@@ -391,6 +399,7 @@ void main() {
           expect(rect(border).overlaps(frame), isFalse);
           if (![
             QuickAction.palette,
+            QuickAction.plateauHe,
             QuickAction.crosshair,
             QuickAction.enhanceMode,
           ].contains(action)) {
@@ -409,33 +418,81 @@ void main() {
           final shape =
               tester.widget<Material>(menu).shape! as RoundedRectangleBorder;
           expect(shape.side.style, BorderStyle.solid);
+          final card = rect(menu);
           expect(
-            tester.getSize(menu).height,
-            action == QuickAction.crosshair ? 104 : 56,
+            turns == 2
+                ? card.top - rect(bar).bottom
+                : rect(bar).top - card.bottom,
+            closeTo(8, .001),
           );
-          if (turns.isOdd) expect(rect(menu).height, greaterThan(500));
+          expect(
+            card.height,
+            closeTo(
+              action == QuickAction.crosshair
+                  ? (turns.isOdd ? 134 : 108)
+                  : turns.isOdd
+                  ? (action == QuickAction.palette ? 88 : 84)
+                  : 58,
+              .001,
+            ),
+          );
+          if (action == QuickAction.plateauHe) {
+            expect(card.width, lessThan(safe.width / 2));
+            expect(card.center.dx, closeTo(rect(tile).center.dx, .001));
+          }
           final rails = find.descendant(
             of: menu,
             matching: find.byType(SingleChildScrollView),
           );
           expect(rails, findsNWidgets(action == QuickAction.crosshair ? 2 : 1));
           for (final rail in tester.widgetList<SingleChildScrollView>(rails)) {
-            expect(rail.scrollDirection, Axis.horizontal);
+            expect(
+              rail.scrollDirection,
+              turns.isOdd ? Axis.vertical : Axis.horizontal,
+            );
           }
           if (action == QuickAction.crosshair) {
             final aim = key('aim-switch');
             expect(tester.getSize(aim), const Size(72, 40));
             expect(tester.widget<Container>(aim).child, isA<Row>());
-            inside(rect(rails.first), rect(aim));
+            final styles = rect(turns == 3 ? rails.first : rails.last);
+            final colors = rect(turns == 3 ? rails.last : rails.first);
+            inside(styles, rect(aim));
+            expect(styles.overlaps(colors), isFalse);
+            expect(
+              turns == 2 ? styles.bottom : colors.bottom,
+              lessThan(turns == 2 ? colors.top : styles.top),
+            );
+            for (final style in CrosshairStyle.values) {
+              inside(styles, rect(key(style)));
+            }
+            for (final color in CrosshairColor.values) {
+              inside(colors, rect(key(color)));
+            }
           } else {
             final options = find.descendant(
               of: menu,
               matching: find.byType(AnimatedContainer),
             );
+            if (action == QuickAction.palette) {
+              expect(options, findsNWidgets(6));
+              expect(card.width, closeTo(turns.isOdd ? 318 : 334, .001));
+              final swatches = find.descendant(
+                of: menu,
+                matching: find.byType(PaletteSwatch),
+              );
+              for (var i = 0; i < 6; i++) {
+                expect(tester.getSize(swatches.at(i)).width, 64);
+                inside(rect(options.at(i)), rect(swatches.at(i)));
+              }
+            }
+            if (action == QuickAction.plateauHe) {
+              expect(options, findsNWidgets(2));
+            }
             for (var i = 0; i < options.evaluate().length; i++) {
               final option = options.at(i);
               if (action == QuickAction.palette) {
-                expect(tester.getSize(option).width, greaterThanOrEqualTo(64));
+                expect(tester.getSize(option), const Size(76, 46));
                 if (turns.isOdd) inside(rect(rails.first), rect(option));
               }
               await tester.ensureVisible(option);
@@ -1686,20 +1743,14 @@ void main() {
               expect(find.byType(Dialog), findsNothing);
               final strip = _paintRect(tester, menu);
               final bar = tester.getRect(quick);
-              expect(tester.getSize(menu).height, 104);
+              expect(strip.height, closeTo(turns.isOdd ? 134 : 108, .001));
               expect(strip.contains(scene.center), isFalse);
-              if (turns.isEven) {
-                expect(strip.left, closeTo(12, .001));
-                expect(
-                  turns == 2 ? strip.top - bar.bottom : bar.top - strip.bottom,
-                  closeTo(12, .001),
-                );
-              } else {
-                expect(
-                  turns == 1 ? strip.left : size.width - strip.right,
-                  closeTo(12, .001),
-                );
-              }
+              expect(strip.left, greaterThanOrEqualTo(12 - .001));
+              expect(strip.right, lessThanOrEqualTo(size.width - 12 + .001));
+              expect(
+                turns == 2 ? strip.top - bar.bottom : bar.top - strip.bottom,
+                closeTo(8, .001),
+              );
               expect(find.byKey(const ValueKey('aim-switch')), findsOneWidget);
               expect(tester.getSize(cross), const Size.square(60));
               expect(
@@ -1740,7 +1791,10 @@ void main() {
                   find.byKey(const ValueKey(QuickAction.plateauHe)),
                 );
                 await tester.pumpAndSettle();
-                expect(tester.getSize(menu).width, greaterThan(320));
+                expect(
+                  _paintRect(tester, menu).width,
+                  lessThan(size.width / 2),
+                );
                 final before = c.plateauHe;
                 await tester.tap(
                   find.descendant(
@@ -2160,7 +2214,7 @@ void main() {
       await configure('Dual camera');
       expect(find.text('Dual camera'), findsOneWidget);
       expect(find.text('Dual'), findsOneWidget);
-      final active = const Color(0xff272013);
+      final active = const Color(0xff12263a);
       await tester.tap(primary);
       await tester.pumpAndSettle();
       expect(color(primary), active);
@@ -2397,7 +2451,7 @@ void main() {
         (tester.widget<AnimatedContainer>(primarySurface).decoration
                 as BoxDecoration)
             .color,
-        const Color(0xff272013),
+        const Color(0xff12263a),
       );
       await tester.tap(primary);
       await tester.pumpAndSettle();

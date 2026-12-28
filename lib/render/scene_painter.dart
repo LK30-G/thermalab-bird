@@ -79,6 +79,7 @@ class SceneData {
     this.pureView = false,
     this.suppressScale = false,
     this.nightUi = false,
+    this.editAccent = const Color(0xFF7CC4FA),
     this.crosshairTemp,
     this.highlightedMarker,
     this.layout = const SceneLayout(),
@@ -103,6 +104,7 @@ class SceneData {
   final bool pureView;
   final bool suppressScale;
   final bool nightUi;
+  final Color editAccent;
 
   Rect get crop => zoomCropRect(layout.crosshairPos, zoomFactor);
   final double? crosshairTemp;
@@ -175,6 +177,7 @@ class SceneData {
     pureView: pureView,
     suppressScale: suppressScale,
     nightUi: nightUi,
+    editAccent: editAccent,
     crosshairTemp: crosshairTemp,
     palette: palette,
     scaleLow: scaleLow,
@@ -239,9 +242,7 @@ void paintScene(Canvas canvas, Size size, SceneData data) {
     final Paint frame = Paint()
       ..style = PaintingStyle.stroke
       ..strokeWidth = 1.5 * unit
-      ..color = data.nightUi
-          ? const Color(0xFFB71C1C)
-          : const Color(0xFFD9AE54);
+      ..color = data.nightUi ? const Color(0xFFB71C1C) : data.editAccent;
     if (data.layout.showScale && !data.suppressScale) {
       _dashedRect(canvas, scaleRect(size, data).inflate(2 * unit), frame, unit);
     }
@@ -301,7 +302,7 @@ void _paintCrosshair(Canvas canvas, Size size, SceneData data, double unit) {
   draw(accent, 1.2, 1.2);
   if (data.editing) {
     paint
-      ..color = data.nightUi ? const Color(0xFFB71C1C) : const Color(0xFFD9AE54)
+      ..color = data.nightUi ? const Color(0xFFB71C1C) : data.editAccent
       ..style = PaintingStyle.stroke
       ..strokeWidth = 1.5 * unit;
     final Rect ring = Rect.fromCircle(center: center, radius: 22 * unit);

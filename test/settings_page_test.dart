@@ -136,7 +136,7 @@ Future<_Fixture> _mount(
         // ignore: deprecated_member_use
         localizationsDelegates: GlobalMaterialLocalizations.delegates,
         locale: c.appLanguage.locale,
-        theme: birdTheme(nightUi: c.nightUi),
+        theme: birdTheme(nightUi: c.nightUi, themeColor: c.themeColor),
         home: child,
       ),
     ),
@@ -188,6 +188,56 @@ Future<void> _choose(
 }
 
 void main() {
+  testWidgets(
+    'Theme picker updates controls, persists and isolates night vision',
+    (tester) async {
+      final f = await _mount(tester);
+      expect(f.c.themeColor, AppThemeColor.iceBlue);
+      ThemeData theme() => Theme.of(tester.element(find.byType(SettingsPage)));
+      const selected = {WidgetState.selected};
+      for (final color in AppThemeColor.values) {
+        await _tap(tester, 'Theme color');
+        final choice = find.text(color.description);
+        await tester.ensureVisible(choice);
+        await tester.pumpAndSettle();
+        await tester.tap(choice);
+        await tester.pumpAndSettle();
+        expect(f.prefs.getString('themeColor'), color.name);
+        final t = theme();
+        final ui = t.extension<BirdUiTokens>()!;
+        expect(ui.tonal, color.tonal);
+        expect(ui.activeBorder.color, color.border);
+        expect(t.colorScheme.primary, color.accent);
+        expect(t.sliderTheme.thumbColor, color.accent);
+        expect(t.switchTheme.trackColor!.resolve(selected), color.accent);
+        if (color == AppThemeColor.leicaSilver) {
+          expect(t.colorScheme.onPrimary, const Color(0xff0c0d10));
+          expect(
+            t.switchTheme.thumbColor!.resolve(selected),
+            const Color(0xff0c0d10),
+          );
+        }
+      }
+      final restored = _Controller();
+      addTearDown(restored.dispose);
+      await restored.loadPreferences();
+      expect(restored.themeColor, AppThemeColor.softIris);
+      await f.c.applySetting('nightUi', true);
+      for (final color in AppThemeColor.values) {
+        await f.c.setThemeColor(color);
+        await tester.pumpAndSettle();
+        final t = theme();
+        expect(t.colorScheme.primary, const Color(0xffd32f2f));
+        expect(t.extension<BirdUiTokens>()!.tonal, const Color(0xff260909));
+        expect(
+          t.switchTheme.trackColor!.resolve(selected),
+          t.colorScheme.primary,
+        );
+        expect(t.sliderTheme.activeTrackColor, t.colorScheme.primary);
+      }
+    },
+  );
+
   test(
     'AMOLED themes use tonal controls, tabular digits and current release',
     () {
@@ -200,7 +250,7 @@ void main() {
         final ui = theme.extension<BirdUiTokens>()!;
         expect(theme.scaffoldBackgroundColor, Colors.black);
         expect(ui.low, Color(night ? 0xff100404 : 0xff121216));
-        expect(ui.tonal, Color(night ? 0xff260909 : 0xff272013));
+        expect(ui.tonal, Color(night ? 0xff260909 : 0xff12263a));
         expect(ui.accent, isNot(ui.tonal));
         expect(
           theme.textTheme.bodyMedium!.fontFeatures,

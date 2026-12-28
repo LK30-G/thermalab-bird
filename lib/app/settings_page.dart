@@ -266,6 +266,13 @@ class SettingsPage extends StatelessWidget {
               title: l.text('Appearance & general'),
               icon: Symbols.settings_rounded,
               children: [
+                _ChoiceRow<AppThemeColor>(
+                  title: l.text('Theme color'),
+                  value: c.themeColor,
+                  options: AppThemeColor.values,
+                  label: (color) => l.text(color.label),
+                  onChanged: c.setThemeColor,
+                ),
                 _ChoiceRow<AppLanguage>(
                   title: l.text('Language'),
                   value: c.appLanguage,
@@ -1223,11 +1230,25 @@ class _ChoiceRow<T> extends StatelessWidget {
   final String Function(T) label;
   final ValueChanged<T> onChanged;
 
+  Widget _dot(BuildContext context, AppThemeColor color) {
+    final ui = BirdUiTokens.of(context);
+    return Container(
+      width: 16,
+      height: 16,
+      decoration: BoxDecoration(
+        shape: BoxShape.circle,
+        color: ui.night ? ui.accent : color.accent,
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) => ListTile(
     title: Text(title),
     leading: _RowIcon(
-      T == AppLanguage
+      T == AppThemeColor
+          ? Symbols.palette_rounded
+          : T == AppLanguage
           ? Symbols.language_rounded
           : T == QuickAction
           ? Symbols.touch_app_rounded
@@ -1236,11 +1257,17 @@ class _ChoiceRow<T> extends StatelessWidget {
     trailing: Row(
       mainAxisSize: MainAxisSize.min,
       children: [
+        if (value case final AppThemeColor color) ...[
+          _dot(context, color),
+          const SizedBox(width: 6),
+        ],
         ConstrainedBox(
           constraints: BoxConstraints(
-            maxWidth: MediaQuery.sizeOf(context).width * .26,
+            maxWidth:
+                MediaQuery.sizeOf(context).width *
+                (T == AppThemeColor ? .34 : .26),
           ),
-          child: ValuePill(label(value)),
+          child: ValuePill(label(value), active: T == AppThemeColor),
         ),
         const Icon(Symbols.chevron_right_rounded),
       ],
@@ -1268,10 +1295,19 @@ class _ChoiceRow<T> extends StatelessWidget {
               ),
               for (final option in options)
                 ListTile(
+                  leading: option is AppThemeColor
+                      ? _dot(context, option)
+                      : null,
                   title: Text(label(option)),
+                  subtitle: option is AppThemeColor
+                      ? Text(AppStrings.of(context).text(option.description))
+                      : null,
                   selected: option == value,
                   trailing: option == value
-                      ? const Icon(Symbols.check_rounded)
+                      ? Icon(
+                          Symbols.check_rounded,
+                          color: BirdUiTokens.of(context).accent,
+                        )
                       : null,
                   onTap: () => Navigator.pop(context, option),
                 ),

@@ -460,6 +460,7 @@ class _ViewerPageState extends State<ViewerPage> with WidgetsBindingObserver {
           body: SafeArea(
             child: LayoutBuilder(
               builder: (context, bounds) => Stack(
+                key: _viewerKey,
                 fit: StackFit.expand,
                 children: [
                   Column(
@@ -517,16 +518,21 @@ class _ViewerPageState extends State<ViewerPage> with WidgetsBindingObserver {
                                   onTap: _closeMenu,
                                 ),
                               ),
-                              RotatedBox(
-                                quarterTurns: uiTurns,
-                                child: Align(
-                                  alignment: Alignment.bottomCenter,
-                                  child: Padding(
-                                    padding: const EdgeInsets.all(12),
-                                    child: _watchZoom(
-                                      action,
-                                      () => _actionStrip(action, sceneReady),
-                                    ),
+                              CustomSingleChildLayout(
+                                delegate: _MenuPosition(
+                                  _anchorX,
+                                  upsideDown,
+                                  paletteExtent: action == QuickAction.palette
+                                      ? (sideways
+                                            ? _optionHeight
+                                            : _paletteWidth)
+                                      : null,
+                                ),
+                                child: RotatedBox(
+                                  quarterTurns: uiTurns,
+                                  child: _watchZoom(
+                                    action,
+                                    () => _actionStrip(action, sceneReady),
                                   ),
                                 ),
                               ),
@@ -1022,6 +1028,8 @@ class _ViewerPageState extends State<ViewerPage> with WidgetsBindingObserver {
     );
   }
 
+  static const _optionHeight = 46.0;
+  static const _paletteWidth = 76.0;
   static const _tileSize = 60.0;
   static const _halo = 6.0;
   Widget _quickBar(bool ready, {required bool upsideDown}) {
@@ -1081,8 +1089,21 @@ class _ViewerPageState extends State<ViewerPage> with WidgetsBindingObserver {
     );
   }
 
+  final _viewerKey = GlobalKey();
+  double _anchorX = 0;
   bool _primaryMenu = false;
-  void _actionMenu(QuickAction action, {bool primary = false}) {
+  void _actionMenu(
+    BuildContext source,
+    QuickAction action, {
+    bool primary = false,
+  }) {
+    final tile = source.findRenderObject()! as RenderBox;
+    _anchorX = tile
+        .localToGlobal(
+          tile.size.center(Offset.zero),
+          ancestor: _viewerKey.currentContext!.findRenderObject(),
+        )
+        .dx;
     _primaryMenu = primary;
     HapticFeedback.mediumImpact();
     if (action == QuickAction.rawCapture) {
@@ -1102,6 +1123,8 @@ class _ViewerPageState extends State<ViewerPage> with WidgetsBindingObserver {
     final ink = _night(Colors.white, instrumentNightInk);
     final ui = BirdUiTokens.of(context);
     final accent = ui.accent;
+    final turns = c.effectiveUiTurns;
+    final vertical = turns.isOdd;
     final rows = <Widget>[];
     final colors = <Widget>[];
 
@@ -1127,10 +1150,18 @@ class _ViewerPageState extends State<ViewerPage> with WidgetsBindingObserver {
               duration: BirdUiTokens.motion,
               curve: BirdUiTokens.curve,
               alignment: Alignment.center,
-              padding: const EdgeInsets.symmetric(horizontal: 6),
+              padding: const EdgeInsets.symmetric(horizontal: 5),
+              width: action == QuickAction.palette
+                  ? _paletteWidth
+                  : vertical
+                  ? 72
+                  : null,
+              height: _optionHeight,
               constraints: BoxConstraints(
-                minWidth: action == QuickAction.palette ? 64 : 44,
-                minHeight: 44,
+                minWidth: 48,
+                maxWidth: !vertical && action == QuickAction.crosshair
+                    ? 62
+                    : double.infinity,
               ),
               decoration: BoxDecoration(
                 borderRadius: chipRadius,
@@ -1181,7 +1212,7 @@ class _ViewerPageState extends State<ViewerPage> with WidgetsBindingObserver {
         for (final p in Palette.all) {
           final swatch = PaletteSwatch(
             p,
-            width: 42,
+            width: 64,
             borderColor: ink.withValues(alpha: .2),
           );
           option(
@@ -1270,7 +1301,7 @@ class _ViewerPageState extends State<ViewerPage> with WidgetsBindingObserver {
             ),
           ),
         );
-        rows.add(Container(color: ui.line, width: 1, height: 30));
+
         for (final style in CrosshairStyle.values) {
           final selected = c.layout.crosshairStyle == style;
           option(
@@ -1289,9 +1320,18 @@ class _ViewerPageState extends State<ViewerPage> with WidgetsBindingObserver {
           );
         }
         colors.add(
-          Text(
-            strings.isZh ? '配色' : 'Color',
-            style: TextStyle(fontSize: 11, color: ink.withValues(alpha: .6)),
+          SizedBox(
+            width: 44,
+            child: FittedBox(
+              fit: BoxFit.scaleDown,
+              child: Text(
+                strings.isZh ? '配色' : 'Color',
+                style: TextStyle(
+                  fontSize: 11,
+                  color: ink.withValues(alpha: .6),
+                ),
+              ),
+            ),
           ),
         );
         for (final color in CrosshairColor.values) {
@@ -1384,42 +1424,20 @@ class _ViewerPageState extends State<ViewerPage> with WidgetsBindingObserver {
       case QuickAction.rawCapture:
         toggle();
     }
-    // Layout always runs in the viewer's reading direction. Only the
-    // enclosing RotatedBox knows which physical edge is down.
-    Widget rail(List<Widget> children) => Expanded(
-      child: LayoutBuilder(
-        builder: (_, bounds) {
-          const gap = 2.0;
-          // Fit whole swatches at both ends of the scroll range.
-          final slots = ((bounds.maxWidth + gap) / (64 + gap)).floor().clamp(
-            1,
-            children.length,
-          );
-          return SingleChildScrollView(
-            key: ValueKey((action, children == colors)),
-            scrollDirection: Axis.horizontal,
-            child: ConstrainedBox(
-              constraints: BoxConstraints(minWidth: bounds.maxWidth),
-              child: Row(
-                spacing: gap,
-                mainAxisAlignment: MainAxisAlignment.spaceEvenly,
-                children: action == QuickAction.palette
-                    ? [
-                        for (final child in children)
-                          SizedBox(
-                            width: (bounds.maxWidth + gap) / slots - gap,
-                            child: Center(
-                              child: SizedBox(width: 64, child: child),
-                            ),
-                          ),
-                      ]
-                    : children,
-              ),
-            ),
-          );
-        },
+    // The scroll axis follows the physical toolbar after rotation.
+    final axis = vertical ? Axis.vertical : Axis.horizontal;
+    Widget rail(List<Widget> children) => SingleChildScrollView(
+      key: ValueKey((action, children == colors)),
+      scrollDirection: axis,
+      child: Flex(
+        direction: axis,
+        mainAxisSize: MainAxisSize.min,
+        spacing: BirdUiTokens.gap,
+        children: children,
       ),
     );
+    // Place the style controls on the edge closest to the shortcut.
+    final stylesFirst = turns == 3;
     return TweenAnimationBuilder<double>(
       duration: BirdUiTokens.motion,
       curve: BirdUiTokens.curve,
@@ -1430,7 +1448,6 @@ class _ViewerPageState extends State<ViewerPage> with WidgetsBindingObserver {
         child: child,
       ),
       child: Container(
-        height: colors.isEmpty ? 56 : 104,
         decoration: const BoxDecoration(
           borderRadius: panelRadius,
           boxShadow: [
@@ -1450,9 +1467,16 @@ class _ViewerPageState extends State<ViewerPage> with WidgetsBindingObserver {
           ),
           clipBehavior: Clip.antiAlias,
           child: Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
-            child: Column(
-              children: [rail(rows), if (colors.isNotEmpty) rail(colors)],
+            padding: const EdgeInsets.all(BirdUiTokens.gap),
+            child: Flex(
+              direction: vertical ? Axis.horizontal : Axis.vertical,
+              mainAxisSize: MainAxisSize.min,
+              spacing: BirdUiTokens.gap,
+              children: [
+                if (colors.isNotEmpty && !stylesFirst) rail(colors),
+                rail(rows),
+                if (colors.isNotEmpty && stylesFirst) rail(colors),
+              ],
             ),
           ),
         ),
@@ -1471,7 +1495,7 @@ class _ViewerPageState extends State<ViewerPage> with WidgetsBindingObserver {
       label: item.label,
       active: item.active,
       onPressed: item.tap,
-      onLongPress: () => _actionMenu(action),
+      onLongPress: (source) => _actionMenu(source, action),
     );
   });
 
@@ -1867,7 +1891,7 @@ class _ViewerPageState extends State<ViewerPage> with WidgetsBindingObserver {
     final Color color = ratio >= .85
         ? _night(Colors.lightGreenAccent, instrumentNightInk)
         : ratio >= .70
-        ? _night(Colors.amber, const Color(0xFFB71C1C))
+        ? _night(BirdUiTokens.of(context).accent, const Color(0xFFB71C1C))
         : _night(Colors.deepOrangeAccent, const Color(0xFF7F1D1D));
     final trackLength = length;
     final ink = _night(Colors.white, instrumentNightInk);
@@ -2011,7 +2035,7 @@ class _ViewerPageState extends State<ViewerPage> with WidgetsBindingObserver {
     final bool ready = c.streaming && c.image != null && !c.calibrationPending;
     final bool recording = capture.recording;
     final Duration d = capture.recordingDuration;
-    final Color gold = nightColor(context, amber, const Color(0xFFD32F2F));
+    final accent = BirdUiTokens.of(context).accent;
 
     Widget orientedText(Widget text) => FittedBox(
       fit: BoxFit.scaleDown,
@@ -2035,7 +2059,7 @@ class _ViewerPageState extends State<ViewerPage> with WidgetsBindingObserver {
                 text,
                 style: TextStyle(
                   color: selected
-                      ? gold
+                      ? accent
                       : _night(Colors.white70, const Color(0xFF7F1D1D)),
                   fontSize: 13,
                   fontWeight: FontWeight.w600,
@@ -2129,7 +2153,8 @@ class _ViewerPageState extends State<ViewerPage> with WidgetsBindingObserver {
           label: primary.label,
           active: primary.active,
           onPressed: primary.tap,
-          onLongPress: () => _actionMenu(c.primaryToolbarAction, primary: true),
+          onLongPress: (source) =>
+              _actionMenu(source, c.primaryToolbarAction, primary: true),
         );
       }),
       _ReleaseButton(
@@ -2214,8 +2239,12 @@ class _ReleaseButtonState extends State<_ReleaseButton> {
 
   @override
   Widget build(BuildContext context) {
-    final Color gold = nightColor(context, amber, const Color(0xFFD32F2F));
-    final red = nightColor(context, const Color(0xFFD9342B), instrumentNightInk);
+    final accent = BirdUiTokens.of(context).accent;
+    final red = nightColor(
+      context,
+      const Color(0xFFD9342B),
+      instrumentNightInk,
+    );
     final bool enabled = widget.onPressed != null;
     final _ReleaseMode mode = widget.mode;
     final Color photo = nightColor(
@@ -2223,7 +2252,7 @@ class _ReleaseButtonState extends State<_ReleaseButton> {
       Colors.white,
       const Color(0xFFB71C1C),
     );
-    final Color ring = mode == _ReleaseMode.photo ? photo : gold;
+    final Color ring = mode == _ReleaseMode.photo ? photo : accent;
     final Widget inner = switch (mode) {
       _ReleaseMode.photo => Container(
         key: const ValueKey<String>('photo'),
@@ -2289,6 +2318,45 @@ class _ReleaseButtonState extends State<_ReleaseButton> {
   }
 }
 
+// Position in SafeArea coordinates before rotating the menu contents.
+class _MenuPosition extends SingleChildLayoutDelegate {
+  const _MenuPosition(this.anchorX, this.inverted, {this.paletteExtent});
+  final double? paletteExtent;
+  final double anchorX;
+  final bool inverted;
+
+  @override
+  BoxConstraints getConstraintsForChild(BoxConstraints constraints) {
+    final available = constraints.loosen().deflate(
+      const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+    );
+    // Keep whole swatches at both ends of the scroll range.
+    final extent = paletteExtent;
+    if (extent == null) return available;
+    const gap = BirdUiTokens.gap;
+    const padding = 2 * gap;
+    final slots = ((available.maxWidth - padding + gap) / (extent + gap))
+        .floor();
+    if (slots < 1) return available;
+    return available.copyWith(maxWidth: padding + slots * (extent + gap) - gap);
+  }
+
+  @override
+  Offset getPositionForChild(Size size, Size childSize) => Offset(
+    (anchorX - childSize.width / 2).clamp(
+      12.0,
+      math.max(12.0, size.width - childSize.width - 12),
+    ),
+    inverted ? 8 : size.height - childSize.height - 8,
+  );
+
+  @override
+  bool shouldRelayout(_MenuPosition oldDelegate) =>
+      oldDelegate.anchorX != anchorX ||
+      oldDelegate.inverted != inverted ||
+      oldDelegate.paletteExtent != paletteExtent;
+}
+
 class _QuickTile extends _ToolButton {
   const _QuickTile({
     required super.turns,
@@ -2322,7 +2390,7 @@ class _ToolButton extends StatelessWidget {
   final int? turns;
   bool get compact => turns != null;
   final bool anchored;
-  final VoidCallback? onLongPress;
+  final ValueChanged<BuildContext>? onLongPress;
   final String label;
   final VoidCallback? onPressed;
 
@@ -2424,7 +2492,7 @@ class _ToolButton extends StatelessWidget {
         child: InkWell(
           borderRadius: tileRadius,
           onTap: onPressed,
-          onLongPress: onLongPress,
+          onLongPress: onLongPress == null ? null : () => onLongPress!(context),
           child: Stack(
             fit: StackFit.expand,
             children: [
@@ -2531,7 +2599,11 @@ class _StreamAlertBanner extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final strings = AppStrings.of(context);
-    final ink = nightColor(context, Colors.amber, instrumentNightInk);
+    final ink = nightColor(
+      context,
+      BirdUiTokens.of(context).accent,
+      instrumentNightInk,
+    );
     return Material(
       color: Colors.black87,
       borderRadius: BorderRadius.circular(8),

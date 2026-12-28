@@ -68,6 +68,7 @@ SceneData? buildScene(
     pureView: pureView,
     suppressScale: suppressScale || c.coldPreview,
     nightUi: c.nightUi,
+    editAccent: c.themeColor.accent,
     crosshairTemp: layout.showCrosshair && layout.showCrosshairTemp
         ? c.temperatureAt(
             (layout.crosshairPos.dx * f.width).floor().clamp(0, f.width - 1),

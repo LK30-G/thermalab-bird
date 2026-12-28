@@ -233,7 +233,7 @@ void main() {
       await c.setAppLanguage(AppLanguage.zh);
       await c.applySetting('nightUi', true);
       expect(themes, 2);
-      expect(c.appThemeTick.value, (AppLanguage.zh, true));
+      expect(c.appThemeTick.value, (AppLanguage.zh, true, c.themeColor));
     },
   );
 

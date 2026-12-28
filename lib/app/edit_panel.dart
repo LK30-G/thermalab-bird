@@ -11,7 +11,6 @@ import '../render/scene_layout.dart';
 import '../render/thermal_enhance.dart';
 import 'app_strings.dart';
 
-const Color _gold = amber;
 const BorderRadius _radius = chipRadius;
 
 enum EditPanelDock { bottom, left, right }
@@ -503,11 +502,6 @@ class _EditPanelState extends State<EditPanel> {
                                         min: 0.0,
                                         max: 1.0,
                                         divisions: 20,
-                                        activeColor: nightColor(
-                                          context,
-                                          _gold,
-                                          Theme.of(context).colorScheme.primary,
-                                        ),
                                         onChanged: (double v) =>
                                             c.setEnhanceStrength(
                                               v,
@@ -562,11 +556,6 @@ class _EditPanelState extends State<EditPanel> {
                                         min: 0.0,
                                         max: 1.0,
                                         divisions: 20,
-                                        activeColor: nightColor(
-                                          context,
-                                          _gold,
-                                          Theme.of(context).colorScheme.primary,
-                                        ),
                                         onChanged: (double v) =>
                                             c.setDdeStrength(v, persist: false),
                                         onChangeEnd: (double v) =>

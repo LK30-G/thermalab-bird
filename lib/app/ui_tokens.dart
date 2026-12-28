@@ -2,7 +2,9 @@
 import 'package:flutter/material.dart';
 import 'app_strings.dart';
 
-const amber = Color(0xFFD9AE54);
+import 'theme_color.dart';
+export 'theme_color.dart';
+
 const chipRadius = BorderRadius.all(Radius.circular(10));
 const cardRadius = BorderRadius.all(Radius.circular(20));
 const panelRadius = BorderRadius.all(Radius.circular(20));
@@ -14,7 +16,11 @@ const digits = [FontFeature.tabularFigures()];
 
 @immutable
 class BirdUiTokens extends ThemeExtension<BirdUiTokens> {
-  const BirdUiTokens({required this.night});
+  const BirdUiTokens({
+    required this.night,
+    this.themeColor = AppThemeColor.iceBlue,
+  });
+  final AppThemeColor themeColor;
   final bool night;
   static BirdUiTokens of(BuildContext context) =>
       Theme.of(context).extension<BirdUiTokens>() ??
@@ -35,17 +41,21 @@ class BirdUiTokens extends ThemeExtension<BirdUiTokens> {
   Color get low => Color(night ? 0xff100404 : 0xff121216);
   Color get well => Color(night ? 0xff140505 : 0xff17171c);
   Color get raised => Color(night ? 0xff1d0808 : 0xff222228);
-  Color get tonal => Color(night ? 0xff260909 : 0xff272013);
-  Color get chip => Color(night ? 0xff290a0a : 0xff2b2314);
-  Color get accent => Color(night ? 0xffd32f2f : 0xfff0ca75);
+  Color get tonal => night ? const Color(0xff260909) : themeColor.tonal;
+  Color get chip => night ? const Color(0xff290a0a) : tonal;
+  Color get accent => night ? const Color(0xffd32f2f) : themeColor.accent;
   Color get line => Color(night ? 0xff390e0e : 0x1cffffff);
   Color get online => Color(night ? 0xffb71c1c : 0xff71cf92);
   Color get menu => Color(night ? 0xf0120404 : 0xf0141418);
-  BorderSide get activeBorder =>
-      BorderSide(color: accent.withValues(alpha: .58));
+  BorderSide get activeBorder => BorderSide(
+    color: night ? accent.withValues(alpha: .58) : themeColor.border,
+  );
   @override
-  BirdUiTokens copyWith({bool? night}) =>
-      BirdUiTokens(night: night ?? this.night);
+  BirdUiTokens copyWith({bool? night, AppThemeColor? themeColor}) =>
+      BirdUiTokens(
+        night: night ?? this.night,
+        themeColor: themeColor ?? this.themeColor,
+      );
   @override
   BirdUiTokens lerp(BirdUiTokens? other, double t) =>
       other == null || t < .5 ? this : other;

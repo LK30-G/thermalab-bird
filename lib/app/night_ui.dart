@@ -8,13 +8,17 @@ const _red = Color(0xFFB71C1C);
 const _brightRed = Color(0xFFD32F2F);
 const _mutedRed = Color(0xFF7F1D1D);
 
-ThemeData birdTheme({required bool nightUi}) {
-  const normal = ColorScheme.dark(
-    primary: amber,
-    onPrimary: Colors.black,
-    secondary: amber,
+ThemeData birdTheme({
+  required bool nightUi,
+  AppThemeColor themeColor = AppThemeColor.iceBlue,
+}) {
+  const darkInk = Color(0xFF0C0D10);
+  final normal = ColorScheme.dark(
+    primary: themeColor.accent,
+    onPrimary: darkInk,
+    secondary: themeColor.accent,
     onSecondary: Colors.black,
-    tertiary: amber,
+    tertiary: themeColor.accent,
     surface: Colors.black,
     surfaceContainerLowest: Colors.black,
     surfaceContainerHighest: Color(0xFF29292C),
@@ -42,7 +46,7 @@ ThemeData birdTheme({required bool nightUi}) {
     error: _brightRed,
     onError: Colors.black,
   );
-  final ui = BirdUiTokens(night: nightUi);
+  final ui = BirdUiTokens(night: nightUi, themeColor: themeColor);
   final colors = (nightUi ? scheme : normal).copyWith(
     surfaceContainerLow: ui.low,
     surfaceContainer: ui.well,
@@ -86,14 +90,23 @@ ThemeData birdTheme({required bool nightUi}) {
       ),
     ),
 
+    switchTheme: SwitchThemeData(
+      trackColor: WidgetStateProperty.resolveWith(
+        (states) => states.contains(WidgetState.selected) ? ui.accent : null,
+      ),
+      thumbColor: WidgetStateProperty.resolveWith(
+        (states) =>
+            states.contains(WidgetState.selected) ? colors.onPrimary : null,
+      ),
+    ),
     sliderTheme: SliderThemeData(
       trackHeight: 4,
-      thumbColor: nightUi ? _brightRed : amber,
-      activeTrackColor: nightUi ? _brightRed : amber,
+      thumbColor: ui.accent,
+      activeTrackColor: ui.accent,
       inactiveTrackColor: nightUi
           ? scheme.outlineVariant
           : normal.outlineVariant,
-      overlayColor: (nightUi ? _brightRed : amber).withValues(alpha: .12),
+      overlayColor: ui.accent.withValues(alpha: .12),
     ),
     bottomSheetTheme: BottomSheetThemeData(
       backgroundColor: colors.surfaceContainer,
