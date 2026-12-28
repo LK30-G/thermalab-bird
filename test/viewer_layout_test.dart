@@ -27,6 +27,7 @@ import 'package:t2s_thermal/app/night_ui.dart';
 import 'package:t2s_thermal/app/quick_actions.dart';
 import 'package:t2s_thermal/app/rear_probe.dart';
 import 'package:t2s_thermal/app/scene_builder.dart';
+import 'package:t2s_thermal/app/theme_color.dart';
 import 'package:t2s_thermal/app/viewer_page.dart';
 import 'package:t2s_thermal/capture/capture_service.dart';
 import 'package:t2s_thermal/capture/csv_logger.dart';
@@ -1109,7 +1110,10 @@ void main() {
         listenable: c,
         child: ViewerPage(controller: c, capture: capture, overlay: overlay),
         builder: (context, child) => MaterialApp(
-          theme: birdTheme(nightUi: c.nightUi),
+          theme: birdTheme(
+            nightUi: c.nightUi,
+            themeColor: AppThemeColor.iceBlue,
+          ),
           home: child,
         ),
       ),
@@ -1165,6 +1169,22 @@ void main() {
     );
     expect(reset, findsOneWidget);
     expect(reset.hitTestable(), findsOneWidget);
+    final progress = find.byWidgetPredicate(
+      (w) => w is LinearProgressIndicator && w.semanticsLabel == 'Focus assist',
+    );
+    for (final (ratio, color) in const [
+      (.69, Colors.deepOrangeAccent),
+      (.70, Colors.amber),
+      (.75, Colors.amber),
+      (.85, Colors.lightGreenAccent),
+    ]) {
+      c.focusRatio = ratio;
+      c.frameTick.value++;
+      await tester.pump();
+      final bar = tester.widget<LinearProgressIndicator>(progress);
+      expect(bar.value, ratio);
+      expect(bar.color, color);
+    }
     c.focusRatio = 1;
     await tester.tap(reset);
     await tester.pumpAndSettle(const Duration(milliseconds: 350));
@@ -1271,12 +1291,10 @@ void main() {
 
     c.setZoomFactor(2);
     await tester.pumpAndSettle();
-    final progress = find.byWidgetPredicate(
-      (w) => w is LinearProgressIndicator && w.semanticsLabel == 'Focus assist',
-    );
     for (final (ratio, color) in const [
       (.69, Color(0xFF7F1D1D)),
       (.70, Color(0xFFB71C1C)),
+      (.75, Color(0xFFB71C1C)),
       (.85, Color(0xFFD32F2F)),
     ]) {
       c.focusRatio = ratio;

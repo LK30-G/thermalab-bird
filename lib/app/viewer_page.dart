@@ -882,7 +882,9 @@ class _ViewerPageState extends State<ViewerPage> with WidgetsBindingObserver {
               Icon(
                 Symbols.circle_rounded,
                 fill: 1,
-                color: c.streamStalled ? ui.accent : ui.online,
+                color: c.streamStalled
+                    ? _night(Colors.amber, instrumentNightInk)
+                    : ui.online,
                 size: 6,
               ),
               const SizedBox(width: 4),
@@ -1891,7 +1893,7 @@ class _ViewerPageState extends State<ViewerPage> with WidgetsBindingObserver {
     final Color color = ratio >= .85
         ? _night(Colors.lightGreenAccent, instrumentNightInk)
         : ratio >= .70
-        ? _night(BirdUiTokens.of(context).accent, const Color(0xFFB71C1C))
+        ? _night(Colors.amber, const Color(0xFFB71C1C))
         : _night(Colors.deepOrangeAccent, const Color(0xFF7F1D1D));
     final trackLength = length;
     final ink = _night(Colors.white, instrumentNightInk);
