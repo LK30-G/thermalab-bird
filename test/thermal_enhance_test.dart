@@ -88,7 +88,7 @@ void main() {
       final out = Float32List(w * h);
       filter.enhanceBirdToNormalized(
         temps: input, width: w, height: h, loTemp: -20, hiTemp: 35,
-        strength: .6, warmRefTemp: 11, outNormalized: out,
+        strength: .6, outNormalized: out,
       );
       return out;
     }
@@ -235,6 +235,27 @@ void main() {
           greaterThan(0.96));
     });
 
+    test('flat indoor bins respect the configured cap and the resampling guard', () {
+      final counts = Uint16List.fromList([
+        for (int i = 0; i < 4096; i++) 500 + i % 3,
+      ]);
+      for (final limit in [1.0, 1.6, 2.2]) {
+        final eq = PlateauEqualizer(maxSlope: limit);
+        for (final span in [100, 400]) {
+          final curve = eq.updateFromCounts(
+            counts: counts, loCount: 500 - span, hiCount: 500 + span,
+          );
+          expect(curve.first, 0);
+          expect(curve.last, 1);
+          for (int i = 1; i < curve.length; i++) {
+            final slope = (curve[i] - curve[i - 1]) * (curve.length - 1);
+            expect(slope, greaterThan(0));
+            expect(slope, lessThanOrEqualTo((span == 100 ? limit : 2.6) + .0001));
+          }
+        }
+      }
+    });
+
     test('compresses large cold-sky background and stays strictly monotonic', () {
       final TemperatureTable table = TemperatureTable.linear(
         const ModelSettings(revision: HardwareRevision.v1),
@@ -355,7 +376,7 @@ void main() {
       final math.Random rng = math.Random(42);
 
       // Left half: flat background at 18.0 °C + simulated 50 mK Gaussian noise.
-      // Right half: subtle 0.45 °C warm structure (18.45 °C) inside a 15 °C display span.
+      // Right half: subtle 1.5 °C warm structure (19.5 °C) inside a 15 °C display span.
       double gaussian() {
         final double u1 = math.max(1e-7, rng.nextDouble());
         final double u2 = rng.nextDouble();
@@ -364,7 +385,7 @@ void main() {
 
       for (int y = 0; y < h; y++) {
         for (int x = 0; x < w; x++) {
-          final double base = (x >= 32 && x < 48 && y >= 12 && y < 36) ? 18.45 : 18.0;
+          final double base = (x >= 32 && x < 36 && y >= 12 && y < 36) ? 19.5 : 18.0;
           temps[y * w + x] = base + 0.05 * gaussian();
         }
       }
@@ -374,7 +395,7 @@ void main() {
       final Float32List linearOut = Float32List(n);
       final Float32List ddeOut = Float32List(n);
 
-      filter.enhanceToNormalized(
+      filter.enhanceBirdToNormalized(
         temps: temps,
         width: w,
         height: h,
@@ -383,7 +404,7 @@ void main() {
         strength: 0.0,
         outNormalized: linearOut,
       );
-      filter.enhanceToNormalized(
+      filter.enhanceBirdToNormalized(
         temps: temps,
         width: w,
         height: h,
@@ -409,7 +430,7 @@ void main() {
       final double flatStdDde = _stdDev(flatDde);
       expect(flatStdDde, lessThanOrEqualTo(flatStdLinear));
 
-      // Subtle 0.45 °C step edge at x=32 (y in 16..32): DDE must boost local contrast.
+      // Subtle 1.5 °C step edge at x=32 (y in 16..32): DDE must boost local contrast.
       double edgeContrastLinear = 0;
       double edgeContrastDde = 0;
       int samples = 0;
@@ -436,16 +457,8 @@ void main() {
       temps[5 * w + 5] = double.nan;
 
       final GuidedDdeFilter filter = GuidedDdeFilter();
-      final Float32List out = Float32List(n);
-      filter.enhanceToNormalized(
-        temps: temps,
-        width: w,
-        height: h,
-        loTemp: 5.0,
-        hiTemp: 30.0,
-        strength: 0.8,
-        outNormalized: out,
-      );
+      final (base, _) = filter.decompose(temps, w, h);
+      final out = base.map((v) => (v - 5) / 25).toList();
 
       // NaN stays NaN and neighbors stay finite.
       expect(out[5 * w + 5].isNaN, isTrue);
@@ -465,7 +478,7 @@ void main() {
   });
 
   group('thermal_upscale.frag shader & ScenePainter integration', () {
-    test('V1 and V2 shaders compile, preserve all rotations/mirrors, and support fallback', () async {
+    test('Scalar shader compiles, preserves all rotations/mirrors, and supports fallback', () async {
       final ui.FragmentProgram program = await ui.FragmentProgram.fromAsset(
         ProbeController.enhanceShaderAsset,
       );
@@ -497,7 +510,7 @@ void main() {
       );
 
       try {
-        for (final EnhanceMode mode in <EnhanceMode>[EnhanceMode.v1, EnhanceMode.v2, EnhanceMode.bird]) {
+        for (final EnhanceMode mode in <EnhanceMode>[EnhanceMode.v1, EnhanceMode.bird]) {
           for (final bool mirror in <bool>[false, true]) {
             for (int turns = 0; turns < 4; turns++) {
               final SceneData data = SceneData(
@@ -593,7 +606,7 @@ void main() {
       }
     });
 
-    test('CPU, V1 and V2 agree on a clamped zoom crop after rotation and mirror', () async {
+    test('CPU and scalar shader agree on a clamped zoom crop after rotation and mirror', () async {
       const int n = 16;
       final lut = await Palette.whiteHot.loadLutImage();
       final program = await ui.FragmentProgram.fromAsset(ProbeController.enhanceShaderAsset);
@@ -733,121 +746,20 @@ void main() {
       }
     });
 
-    test('V2 SGSR reconstructs 45-degree diagonal edges without ringing and smoother than bilinear', () async {
-      final ui.FragmentProgram program = await ui.FragmentProgram.fromAsset(
-        ProbeController.enhanceShaderAsset,
-      );
-      final ui.Image lut = await Palette.whiteHot.loadLutImage();
-
-      // 16x16 crisp 45-degree diagonal step edge: x + y < 16 -> 0.2, else 0.8.
-      const int n = 16;
-      final Uint32List scalarPx = Uint32List(n * n);
-      final Uint32List fallbackPx = Uint32List(n * n);
-      for (int y = 0; y < n; y++) {
-        for (int x = 0; x < n; x++) {
-          final double v = (x + y) < n ? 0.2 : 0.8;
-          scalarPx[y * n + x] = packScalar16(v);
-          fallbackPx[y * n + x] = Palette.whiteHot.rgba[(v * 255).round()];
-        }
-      }
-      final ui.Image scalarImg = await _decodeRgba(scalarPx, n, n);
-      final ui.Image fallbackImg = await _decodeRgba(fallbackPx, n, n);
-
-      const SceneLayout cleanLayout = SceneLayout(
-        showClock: false,
-        showScale: false,
-        showCrosshair: false,
-        showHottest: false,
-        showColdest: false,
-      );
-
-      Future<Uint8List> renderGrid(EnhanceMode mode, double strength) async {
-        final SceneData data = SceneData(
-          image: fallbackImg,
-          sensorWidth: n,
-          sensorHeight: n,
-          quarterTurns: 0,
-          palette: Palette.whiteHot,
-          scaleLow: 0,
-          scaleHigh: 100,
-          markers: const <SceneMarker>[],
-          timestamp: DateTime(2026, 12, 9),
-          layout: cleanLayout,
-          scalarImage: scalarImg,
-          paletteImage: lut,
-          enhanceProgram: program,
-          enhanceEnabled: mode != EnhanceMode.off,
-          enhanceMode: mode,
-          enhanceStrength: strength,
-        );
-        final ui.Image img = await renderScene(data, const ui.Size(64, 64));
-        final ByteData bytes =
-            (await img.toByteData(format: ui.ImageByteFormat.rawRgba))!;
-        final Uint8List gray = Uint8List(64 * 64);
-        for (int i = 0; i < 64 * 64; i++) {
-          gray[i] = bytes.getUint8(i * 4);
-        }
-        img.dispose();
-        return gray;
-      }
-
-      try {
-        final Uint8List sgsrPure = await renderGrid(EnhanceMode.v2, 0.0);
-        final Uint8List sgsrSharp = await renderGrid(EnhanceMode.v2, 0.7);
-        final Uint8List bilinear = await renderGrid(EnhanceMode.off, 0.0);
-
-        // Pure SGSR (strength=0) must strictly stay within [0.2, 0.8] (zero ringing).
-        final int minExpected = (0.2 * 255).floor() - 2;
-        final int maxExpected = (0.8 * 255).ceil() + 2;
-        for (final int v in sgsrPure) {
-          expect(v, greaterThanOrEqualTo(minExpected));
-          expect(v, lessThanOrEqualTo(maxExpected));
-        }
-
-        // Along the anti-diagonal (x + y == 63, x in 16..48), a stair-stepped
-        // filter oscillates strongly; directional SGSR must stay smooth along
-        // the edge while keeping a sharper cross-edge transition than bilinear.
-        double alongVariation(Uint8List g) {
-          double total = 0;
-          for (int x = 17; x <= 46; x++) {
-            final int y = 63 - x;
-            final int prevY = 63 - (x - 1);
-            total += (g[y * 64 + x] - g[prevY * 64 + (x - 1)]).abs();
-          }
-          return total / 30.0;
-        }
-
-        int crossPeakGrad(Uint8List g) {
-          int peak = 0;
-          for (int k = 16; k < 48; k++) {
-            final int d = (g[(k + 1) * 64 + (k + 1)] - g[k * 64 + k]).abs();
-            if (d > peak) peak = d;
-          }
-          return peak;
-        }
-
-        // Cross-edge transition of SGSR+RCAS must be strictly crisper than bilinear.
-        expect(crossPeakGrad(sgsrPure), greaterThanOrEqualTo(crossPeakGrad(bilinear)));
-        expect(crossPeakGrad(sgsrSharp), greaterThan(crossPeakGrad(bilinear)));
-        // Along-edge oscillation stays low (no jagged stair-stepping artifacts).
-        expect(alongVariation(sgsrPure), lessThan(20.0));
-        // Flat corners remain undisturbed.
-        expect((sgsrSharp[4 * 64 + 4] - sgsrPure[4 * 64 + 4]).abs(), lessThanOrEqualTo(2));
-        expect((sgsrSharp[59 * 64 + 59] - sgsrPure[59 * 64 + 59]).abs(), lessThanOrEqualTo(2));
-      } finally {
-        scalarImg.dispose();
-        fallbackImg.dispose();
-      }
-    });
   });
 
   group('Enhancement settings persistence & migration', () {
-    test('defaults to V2 and round-trips all modes, strengths, and plateauHe', () async {
+    test('defaults to V1 and round-trips all modes, strengths, and plateauHe', () async {
       SharedPreferences.setMockInitialValues(<String, Object>{});
       final SharedPreferences prefs = await SharedPreferences.getInstance();
 
       final ThermalEnhanceConfig defaults = ThermalEnhanceConfig.fromPrefs(prefs);
-      expect(defaults.enhanceMode, EnhanceMode.v2);
+      expect(defaults.enhanceMode, EnhanceMode.v1);
+      expect(EnhanceMode.values.map((m) => m.name), ['off','v1','bird']);
+      await prefs.setString(ThermalEnhanceConfig.keyEnhanceMode, 'ai');
+      expect(ThermalEnhanceConfig.fromPrefs(prefs).enhanceMode, EnhanceMode.v1);
+      await prefs.setString(ThermalEnhanceConfig.keyEnhanceMode, 'v2');
+      expect(ThermalEnhanceConfig.fromPrefs(prefs).enhanceMode, EnhanceMode.v1);
       expect(defaults.enhanceEnabled, isTrue);
       expect(defaults.enhanceStrength, kDefaultEnhanceStrength);
       expect(defaults.ddeStrength, kDefaultDdeStrength);
@@ -863,14 +775,14 @@ void main() {
       expect(updated.ddeStrength, 0.0);
 
       final ThermalEnhanceConfig saved = updated.copyWith(
-        enhanceMode: EnhanceMode.v2,
+        enhanceMode: EnhanceMode.bird,
         enhanceStrength: 0.65,
         ddeStrength: 0.75,
       );
       await saved.saveToPrefs(prefs);
 
       final ThermalEnhanceConfig reloaded = ThermalEnhanceConfig.fromPrefs(prefs);
-      expect(reloaded.enhanceMode, EnhanceMode.v2);
+      expect(reloaded.enhanceMode, EnhanceMode.bird);
       expect(reloaded.enhanceEnabled, isTrue);
       expect(reloaded.enhanceStrength, closeTo(0.65, 1e-6));
       expect(reloaded.ddeStrength, closeTo(0.75, 1e-6));
@@ -897,7 +809,7 @@ void main() {
       expect(migrated.ddeStrength, kDefaultDdeStrength);
       expect(migrated.plateauHe, isFalse);
 
-      // Legacy user who had enhancement ON upgrades smoothly to V2 while keeping strength.
+      // Legacy user who had enhancement ON keeps V1 while keeping strength.
       SharedPreferences.setMockInitialValues(<String, Object>{
         ThermalEnhanceConfig.keyEnhanceEnabled: true,
         ThermalEnhanceConfig.keyEnhanceStrength: 0.8,
@@ -905,7 +817,7 @@ void main() {
       });
       prefs = await SharedPreferences.getInstance();
       migrated = ThermalEnhanceConfig.fromPrefs(prefs);
-      expect(migrated.enhanceMode, EnhanceMode.v2);
+      expect(migrated.enhanceMode, EnhanceMode.v1);
       expect(migrated.enhanceEnabled, isTrue);
       expect(migrated.enhanceStrength, closeTo(0.8, 1e-6));
       expect(migrated.plateauHe, isTrue);

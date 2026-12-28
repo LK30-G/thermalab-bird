@@ -142,7 +142,7 @@ class SceneData {
   /// Whether GPU scalar-domain enhancement is enabled.
   final bool enhanceEnabled;
 
-  /// Explicit enhancement mode (`v1` or `v2`); when null, derived from
+  /// Explicit enhancement mode; when null, derived from
   /// [enhanceEnabled] (`v1` if true, `off` if false).
   final EnhanceMode? enhanceMode;
 
@@ -449,15 +449,6 @@ void _paintImage(
     final ui.FragmentShader shader = data.enhanceProgram!.fragmentShader();
     try {
       final mode = data.effectiveEnhanceMode;
-      final doubled = scalar.width == data.image.width * 2;
-      final gain = switch (mode) {
-        EnhanceMode.bird => .30,
-        EnhanceMode.ai => doubled ? .20 : 1.0,
-        _ => 1.0,
-      };
-      final double modeFloat = mode == EnhanceMode.v2
-          ? 2.0
-          : 1.0;
       shader
         ..setFloat(0, size.width)
         ..setFloat(1, size.height)
@@ -466,13 +457,12 @@ void _paintImage(
         ..setFloat(4, (data.quarterTurns % 4).toDouble())
         ..setFloat(5, data.mirror ? 1.0 : 0.0)
         ..setFloat(6, data.enhanceStrength.clamp(0.0, 1.0) *
-            gain)
+            (mode == EnhanceMode.bird ? .30 : 1.0))
         ..setFloat(7, opacity.clamp(0.0, 1.0))
-        ..setFloat(8, modeFloat)
-        ..setFloat(9, crop.left)
-        ..setFloat(10, crop.top)
-        ..setFloat(11, crop.width)
-        ..setFloat(12, crop.height)
+        ..setFloat(8, crop.left)
+        ..setFloat(9, crop.top)
+        ..setFloat(10, crop.width)
+        ..setFloat(11, crop.height)
         ..setImageSampler(0, scalar, filterQuality: FilterQuality.none)
         ..setImageSampler(1, pal, filterQuality: FilterQuality.low);
       canvas.drawRect(Offset.zero & size, Paint()..shader = shader);
@@ -920,30 +910,31 @@ class ScenePainter extends CustomPainter {
   bool shouldRepaint(ScenePainter oldDelegate) => true;
 }
 
-/// Renders [data] off-screen at [size] (for photos, video and streaming).
-///
-/// Draws from a private copy of the thermal image, because the live image
-/// is replaced (and disposed) by the next camera frame while this runs.
-Future<ui.Image> renderScene(SceneData data, Size size) async {
-  final ui.Image own = data.image.clone();
-  final ui.Image? ownScalar = data.scalarImage?.clone();
-  final ui.Image? ownPalette = data.paletteImage?.clone();
-  final OverlayLayer? o = data.overlay;
-  final ui.Image? ownOverlay = o?.image.clone();
+/// Keep every input alive until the entire operation (including retries) ends.
+Future<T> withSceneSnapshot<T>(
+  SceneData data,
+  Future<T> Function(SceneData) use,
+) async {
+  final handles = <ui.Image>[];
+  ui.Image retain(ui.Image image) {
+    final handle = image.clone();
+    handles.add(handle);
+    return handle;
+  }
+
+  ui.Image? retainOptional(ui.Image? image) =>
+      image == null ? null : retain(image);
   try {
-    final ui.PictureRecorder recorder = ui.PictureRecorder();
-    final Canvas canvas = Canvas(recorder);
-    paintScene(
-      canvas,
-      size,
+    final o = data.overlay;
+    return await use(
       data.withImage(
-        own,
-        scalarImage: ownScalar,
-        paletteImage: ownPalette,
+        retain(data.image),
+        scalarImage: retainOptional(data.scalarImage),
+        paletteImage: retainOptional(data.paletteImage),
         overlay: o == null
             ? null
             : OverlayLayer(
-                image: ownOverlay!,
+                image: retain(o.image),
                 centerX: o.centerX,
                 centerY: o.centerY,
                 width: o.width,
@@ -953,16 +944,29 @@ Future<ui.Image> renderScene(SceneData data, Size size) async {
               ),
       ),
     );
-    final ui.Picture picture = recorder.endRecording();
-    try {
-      return await picture.toImage(size.width.round(), size.height.round());
-    } finally {
-      picture.dispose();
-    }
   } finally {
-    own.dispose();
-    ownScalar?.dispose();
-    ownPalette?.dispose();
-    ownOverlay?.dispose();
+    for (final handle in handles.reversed) {
+      handle.dispose();
+    }
+  }
+}
+
+Future<ui.Image> renderScene(SceneData data, Size size) =>
+    withSceneSnapshot(data, (snapshot) => renderSnapshot(snapshot, size));
+
+/// Caller owns the snapshot through completion.
+Future<ui.Image> renderSnapshot(SceneData snapshot, Size size) async {
+  final recorder = ui.PictureRecorder();
+  try {
+    paintScene(Canvas(recorder), size, snapshot);
+  } catch (_) {
+    recorder.endRecording().dispose();
+    rethrow;
+  }
+  final picture = recorder.endRecording();
+  try {
+    return await picture.toImage(size.width.round(), size.height.round());
+  } finally {
+    picture.dispose();
   }
 }

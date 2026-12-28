@@ -173,7 +173,10 @@ class MainActivity : FlutterActivity() {
                             require(path.isNotBlank())
                             val width = requireNotNull(call.argument<Int>("width"))
                             val height = requireNotNull(call.argument<Int>("height"))
-                            takeEncoder()?.finish()
+                            // The channel queue is serial. Only destruction can race start.
+                            synchronized(videoLock) {
+                                check(!videoDestroyed && encoder == null) { "Video encoder unavailable" }
+                            }
                             val next = VideoEncoder(path, width, height, call.argument<Int>("fps") ?: 15)
                             // Destruction can race with construction on the task queue.
                             val accepted = synchronized(videoLock) {

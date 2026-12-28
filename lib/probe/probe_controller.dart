@@ -14,10 +14,10 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import '../app/app_strings.dart';
 import '../app/quick_actions.dart';
+import '../render/display_meter.dart';
 import '../render/focus_assist_meter.dart';
 import '../render/palette.dart';
 import '../render/scene_layout.dart';
-import '../render/thermal_ai_sr.dart';
 import '../render/thermal_enhance.dart';
 import '../t2s/camera_catalog.dart';
 import '../t2s/flat_field.dart';
@@ -123,6 +123,8 @@ class ProbeController extends ChangeNotifier {
     UvcCamera? camera,
     SharePlus? share,
     DateTime Function()? now,
+    Duration Function()? monotonic,
+    this.decodePixels = _decodePixels,
     Duration stallTimeout = defaultStallTimeout,
     Duration calibrationTimeout = defaultCalibrationTimeout,
     Duration rawModeDelay = const Duration(milliseconds: 500),
@@ -131,7 +133,8 @@ class ProbeController extends ChangeNotifier {
     Duration shutterKeepAliveDelay = const Duration(milliseconds: 400),
     Duration shutterSettleTimeout = const Duration(seconds: 8),
     Duration shutterCollectTimeout = const Duration(seconds: 5),
-  }) : _now = now ?? DateTime.now,
+  }) : _monotonic = monotonic,
+       _now = now ?? DateTime.now,
        _stallTimeout = stallTimeout,
        _calibrationTimeout = calibrationTimeout,
        _rawModeDelay = rawModeDelay,
@@ -184,7 +187,36 @@ class ProbeController extends ChangeNotifier {
   final Duration _shutterCollectTimeout;
   bool streamStalled = false;
   DateTime? _streamStartedAt;
-  DateTime? _lastFrameAt;
+  final Duration Function()? _monotonic;
+  Duration get _elapsed => _monotonic?.call() ?? _connectedFor.elapsed;
+  Duration? _delivered, _decoded, _published;
+  Duration _grace = Duration.zero;
+  bool _heldColdFrame = false;
+  Duration? _sourceTime;
+  DateTime? lastPublishedAt;
+  int _source = 0, _publishedSource = 0;
+  final Future<ui.Image> Function(Uint8List, int, int) decodePixels;
+
+  static Future<ui.Image> _decodePixels(Uint8List bytes, int w, int h) async {
+    final buffer = await ui.ImmutableBuffer.fromUint8List(bytes);
+    ui.ImageDescriptor? descriptor;
+    ui.Codec? codec;
+    try {
+      descriptor = ui.ImageDescriptor.raw(
+        buffer,
+        width: w,
+        height: h,
+        pixelFormat: ui.PixelFormat.rgba8888,
+      );
+      codec = await descriptor.instantiateCodec();
+      return (await codec.getNextFrame()).image;
+    } finally {
+      codec?.dispose();
+      descriptor?.dispose();
+      buffer.dispose();
+    }
+  }
+
   int _consecutiveStreamErrors = 0;
   String? calibrationError;
   bool _rawModeFailed = false;
@@ -322,7 +354,6 @@ class ProbeController extends ChangeNotifier {
     await prefs.setString('appLanguage', value.name);
   }
 
-
   // Processing state.
   // Wall measurements (2026-11-06): with the closed shutter anchored at the
   // model level, taking the shutter temperature from the sensor reads about
@@ -395,20 +426,27 @@ class ProbeController extends ChangeNotifier {
   Future<void> setMarginScale(bool enabled) async {
     marginScale = enabled;
     notifyListeners();
-    await (await SharedPreferences.getInstance()).setBool('marginScale', enabled);
+    await (await SharedPreferences.getInstance()).setBool(
+      'marginScale',
+      enabled,
+    );
   }
 
   Future<void> setImmersivePure(bool enabled) async {
     immersivePure = enabled;
     notifyListeners();
-    await (await SharedPreferences.getInstance()).setBool('immersivePure', enabled);
+    await (await SharedPreferences.getInstance()).setBool(
+      'immersivePure',
+      enabled,
+    );
   }
 
   bool focusAssistEnabled = true;
   bool dualCenterGuide = true;
   ui.Offset dualGuidePos = const ui.Offset(.5, .5);
   bool get dualGuideIsCentered =>
-      (dualGuidePos.dx - .5).abs() < 1e-4 && (dualGuidePos.dy - .5).abs() < 1e-4;
+      (dualGuidePos.dx - .5).abs() < 1e-4 &&
+      (dualGuidePos.dy - .5).abs() < 1e-4;
 
   static double _guideAxis(Object? value) =>
       value is num && value.isFinite ? value.clamp(.05, .95).toDouble() : .5;
@@ -550,7 +588,7 @@ class ProbeController extends ChangeNotifier {
   double enhanceStrength = kDefaultEnhanceStrength;
   double ddeStrength = kDefaultDdeStrength;
 
-  /// Backwards-compatible boolean getter (`true` for V1 or V2).
+  /// Backwards-compatible boolean getter.
   bool get enhanceEnabled => enhanceMode != EnhanceMode.off;
 
   /// Plateau Histogram Equalization to compress cold-sky dynamic range.
@@ -567,14 +605,25 @@ class ProbeController extends ChangeNotifier {
   bool get coldShutterFailed => _coldGuard.shutterFailed;
   bool get coldPreview => _coldGuard.active;
   int _coldHeld = 0;
-  double _p85Temp = double.nan;
+  final _meter = DisplayMeter();
+  Float32List _noise = Float32List(0);
+  Duration? _exposureTime, _exposureResume;
+  void _resetExposure() {
+    _exposureTime = null;
+
+    _plateau.reset();
+    _meter.reset();
+    _lastToneCurve = null;
+  }
+
   final GuidedDdeFilter _ddeFilter = GuidedDdeFilter();
-  ThermalAiSr? _ai;
-  late final _srInput = Float32List(256 * 192);
-  late final _srPixels = Uint32List(512 * 384);
   Float32List _tempScratch = Float32List(0);
   Float32List _normScratch = Float32List(0);
   Float32List? _lastToneCurve;
+  @visibleForTesting
+  List<double>? get displayCurve => _lastToneCurve?.toList();
+  @visibleForTesting
+  bool get hasDisplayCurve => _lastToneCurve != null;
   bool _enhancerInitStarted = false;
 
   /// Hottest/coldest marker positions in sensor pixels, smoothed so they
@@ -624,7 +673,25 @@ class ProbeController extends ChangeNotifier {
   int _lastSequence = -1;
   final Stopwatch _fpsWatch = Stopwatch();
   int _fpsFrames = 0;
-  bool _rendering = false;
+  int _renderGeneration = 0;
+  Duration? _renderStarted;
+  bool get _rendering => _renderStarted != null;
+  ui.Image? _pendingRgba, _pendingScalar;
+
+  void _invalidateRender() {
+    _renderGeneration++;
+    if (_rendering) {
+      // An abandoned decoder may still be reading either scratch buffer.
+      _rgbaScratch = Uint32List(0);
+      _scalarScratch = Uint32List(0);
+    }
+    _renderStarted = null;
+    _pendingRgba?.dispose();
+    _pendingScalar?.dispose();
+    _pendingRgba = _pendingScalar = null;
+    _renderDirty = false;
+  }
+
   bool _renderDirty = false;
   // Zero releases the shutter. Never reuse a token while a previous
   // keepalive may still be asleep on this same connection.
@@ -684,7 +751,7 @@ class ProbeController extends ChangeNotifier {
 
   /// The shutter takes a moment to open again; frames in that window still
   /// show the shutter and are not displayed.
-  DateTime? _v1ReadyAt;
+  Duration? _v1ReadyAt;
   final Stopwatch _shutterReleased = Stopwatch();
 
   /// Sensor temperature change that triggers a new shutter correction.
@@ -710,9 +777,11 @@ class ProbeController extends ChangeNotifier {
       if (_disposed) return;
       devices = found;
       for (final UvcUsbDevice d in devices) {
-        log('Found ${d.displayName} ${usbId(d.vendorId, d.productId)} '
-            'manufacturer="${d.manufacturerName}" product="${d.productName}" '
-            'serial="${d.serialNumber}"');
+        log(
+          'Found ${d.displayName} ${usbId(d.vendorId, d.productId)} '
+          'manufacturer="${d.manufacturerName}" product="${d.productName}" '
+          'serial="${d.serialNumber}"',
+        );
       }
       if (devices.isEmpty) log('No UVC device found');
     } catch (e) {
@@ -723,8 +792,20 @@ class ProbeController extends ChangeNotifier {
     notifyListeners();
   }
 
-  /// Lists devices and connects right away when exactly one known T2S+
-  /// (or exactly one camera at all) is attached.
+  /// Isolate malformed persisted fields so other preferences still load.
+  T? _read<T>(String key, T? Function() read) {
+    try {
+      final value = read();
+      if (value is double && !value.isFinite) {
+        throw const FormatException('nonfinite');
+      }
+      return value;
+    } catch (e) {
+      log('Invalid stored $key (${e.runtimeType}); using default');
+      return null;
+    }
+  }
+
   Future<void> loadPreferences() async {
     final SharedPreferences prefs = await SharedPreferences.getInstance();
     orientationMode = ScreenOrientationMode.parse(prefs.get('orientationMode'));
@@ -732,38 +813,68 @@ class ProbeController extends ChangeNotifier {
       _guideAxis(prefs.get('dualGuideX')),
       _guideAxis(prefs.get('dualGuideY')),
     );
-    dualCenterGuide = prefs.getBool('dualCenterGuide') ?? true;
-    marginScale = prefs.getBool('marginScale') ?? true;
-    immersivePure = prefs.getBool('immersivePure') ?? false;
-    focusAssistEnabled = prefs.getBool('focusAssistEnabled') ?? true;
+    dualCenterGuide =
+        _read('dualCenterGuide', () => prefs.getBool('dualCenterGuide')) ??
+        true;
+    marginScale =
+        _read('marginScale', () => prefs.getBool('marginScale')) ?? true;
+    immersivePure =
+        _read('immersivePure', () => prefs.getBool('immersivePure')) ?? false;
+    focusAssistEnabled =
+        _read(
+          'focusAssistEnabled',
+          () => prefs.getBool('focusAssistEnabled'),
+        ) ??
+        true;
     appLanguage = AppLanguage.parse(prefs.get('appLanguage'));
-    primaryToolbarAction = QuickAction.parsePrimary(prefs.get('primaryToolbarAction'));
+    primaryToolbarAction = QuickAction.parsePrimary(
+      prefs.get('primaryToolbarAction'),
+    );
     final Object? savedQuickActions = prefs.get('quickActions');
     quickActions = QuickAction.decode(
       savedQuickActions is List
           ? savedQuickActions.whereType<String>().toList()
           : null,
     );
-    quarterTurns = prefs.getInt('quarterTurns') ?? 1;
-    minSpan = prefs.getDouble('minSpan') ?? 10.0;
-    autoShutter = prefs.getBool('autoShutter') ?? true;
-    volumeKeysEnabled = prefs.getBool('volumeKeysEnabled') ?? true;
-    nightUi = prefs.getBool('nightUi') ?? false;
+    quarterTurns =
+        _read('quarterTurns', () => prefs.getInt('quarterTurns')) ?? 1;
+    minSpan = _read('minSpan', () => prefs.getDouble('minSpan')) ?? 10.0;
+    autoShutter =
+        _read('autoShutter', () => prefs.getBool('autoShutter')) ?? true;
+    volumeKeysEnabled =
+        _read('volumeKeysEnabled', () => prefs.getBool('volumeKeysEnabled')) ??
+        true;
+    nightUi = _read('nightUi', () => prefs.getBool('nightUi')) ?? false;
     if (!_disposed) appThemeTick.value = (appLanguage, nightUi);
-    fixedScale = prefs.getBool('fixedScale') ?? false;
-    fixedMin = prefs.getDouble('fixedMin') ?? 15;
-    fixedMax = prefs.getDouble('fixedMax') ?? 40;
-    final String? layoutJson = prefs.getString('layout');
-    final int? oldCorner = prefs.getInt('timestampCorner');
+    fixedScale =
+        _read('fixedScale', () => prefs.getBool('fixedScale')) ?? false;
+    fixedMin = _read('fixedMin', () => prefs.getDouble('fixedMin')) ?? 15;
+    fixedMax = _read('fixedMax', () => prefs.getDouble('fixedMax')) ?? 40;
+    final String? layoutJson = _read('layout', () => prefs.getString('layout'));
+    final int? oldCorner = _read(
+      'timestampCorner',
+      () => prefs.getInt('timestampCorner'),
+    );
     layout = layoutJson != null
-        ? SceneLayout.fromJson(jsonDecode(layoutJson) as Map<String, dynamic>)
+        ? _read(
+                'layout',
+                () => SceneLayout.fromJson(
+                  jsonDecode(layoutJson) as Map<String, dynamic>,
+                ),
+              ) ??
+              const SceneLayout()
         : (oldCorner != null
               ? SceneLayout.fromTimestampCorner(oldCorner)
               : const SceneLayout());
-    labelOutline = prefs.getInt('labelOutline') ?? 1;
-    mirror = prefs.getBool('mirror') ?? false;
-    flatFieldEnabled = prefs.getBool('flatFieldEnabled') ?? true;
-    final ThermalEnhanceConfig enhance = ThermalEnhanceConfig.fromPrefs(prefs);
+    labelOutline =
+        _read('labelOutline', () => prefs.getInt('labelOutline')) ?? 1;
+    mirror = _read('mirror', () => prefs.getBool('mirror')) ?? false;
+    flatFieldEnabled =
+        _read('flatFieldEnabled', () => prefs.getBool('flatFieldEnabled')) ??
+        true;
+    final enhance =
+        _read('enhancement', () => ThermalEnhanceConfig.fromPrefs(prefs)) ??
+        const ThermalEnhanceConfig();
     enhanceMode = enhance.enhanceMode;
     if (enhanceMode != EnhanceMode.off) {
       _lastActiveEnhanceMode = enhanceMode;
@@ -771,13 +882,16 @@ class ProbeController extends ChangeNotifier {
     enhanceStrength = enhance.enhanceStrength;
     ddeStrength = enhance.ddeStrength;
     plateauHe = enhance.plateauHe;
-    final String? paletteName = prefs.getString('palette');
+    final String? paletteName = _read(
+      'palette',
+      () => prefs.getString('palette'),
+    );
     _palette = Palette.all.firstWhere(
       (Palette p) => p.name == paletteName,
       orElse: () => Palette.iron,
     );
     _highlightSpan = _normalizeHighlightSpan(
-      prefs.getDouble('highlightSpan') ?? 0.0,
+      _read('highlightSpan', () => prefs.getDouble('highlightSpan')) ?? 0.0,
     );
     if (highlightSpan > 0) _lastHighlightSpan = highlightSpan;
     final Future<void> lutReady = _syncActivePaletteLut();
@@ -955,6 +1069,9 @@ class ProbeController extends ChangeNotifier {
   }
 
   Future<void> setEnhanceMode(EnhanceMode mode) async {
+    final autoEnable = mode == EnhanceMode.bird && enhanceMode != mode;
+    if (enhanceMode != mode) _resetExposure();
+    if (autoEnable) plateauHe = true;
     enhanceMode = mode;
     if (mode != EnhanceMode.off) {
       _lastActiveEnhanceMode = mode;
@@ -962,6 +1079,9 @@ class ProbeController extends ChangeNotifier {
     _reRenderCurrent();
     notifyListeners();
     final SharedPreferences prefs = await SharedPreferences.getInstance();
+    if (autoEnable) {
+      await prefs.setBool(ThermalEnhanceConfig.keyPlateauHe, plateauHe);
+    }
     await prefs.setString(ThermalEnhanceConfig.keyEnhanceMode, mode.name);
     await prefs.setBool(ThermalEnhanceConfig.keyEnhanceEnabled, enhanceEnabled);
   }
@@ -987,16 +1107,12 @@ class ProbeController extends ChangeNotifier {
     notifyListeners();
     if (!persist) return;
     final SharedPreferences prefs = await SharedPreferences.getInstance();
-    await prefs.setDouble(
-      ThermalEnhanceConfig.keyDdeStrength,
-      ddeStrength,
-    );
+    await prefs.setDouble(ThermalEnhanceConfig.keyDdeStrength, ddeStrength);
   }
 
   Future<void> setPlateauHe(bool value) async {
     plateauHe = value;
-    _plateau.reset();
-    _lastToneCurve = null;
+    _resetExposure();
     _reRenderCurrent();
     notifyListeners();
     final SharedPreferences prefs = await SharedPreferences.getInstance();
@@ -1013,10 +1129,22 @@ class ProbeController extends ChangeNotifier {
     final TemperatureTable? t = table;
     final FrameStats? s = stats;
     if (f == null || counts == null || t == null || s == null) return;
-    final bool showTemp = !coldPreview &&
-        displaySource == DisplaySource.temperature && !s.centerTemp.isNaN;
-    final Uint16List shown =
-        displaySource == DisplaySource.rawCounts ? f.counts : counts;
+    final bool showTemp =
+        !coldPreview && displaySource == DisplaySource.temperature;
+    final Uint16List shown = displaySource == DisplaySource.rawCounts
+        ? f.counts
+        : counts;
+    if (_holdShutter ||
+        _v1ReadyAt != null ||
+        (_shutterReleased.isRunning &&
+            _shutterReleased.elapsed < const Duration(milliseconds: 800))) {
+      return;
+    }
+    if (_exposureTime == null &&
+        !coldPreview &&
+        !_meterDisplay(f, shown, t, showTemp)) {
+      return;
+    }
     _render(
       shown,
       f.width,
@@ -1025,7 +1153,7 @@ class ProbeController extends ChangeNotifier {
       showTemp,
       scaleLow,
       scaleHigh,
-      toneCurve: plateauHe && !fixedScale ? _lastToneCurve : null,
+      toneCurve: plateauHe && !coldPreview ? _lastToneCurve : null,
     );
   }
 
@@ -1109,20 +1237,23 @@ class ProbeController extends ChangeNotifier {
     }
     if (!_isCurrent(gen) || !_usbForeground || streaming || busy) return;
     final List<UvcUsbDevice> known = devices
-        .where((UvcUsbDevice d) =>
-            knownCamera(
-              usbId(d.vendorId, d.productId),
-              product: d.productName,
-              serial: d.serialNumber,
-            ) !=
-            null)
+        .where(
+          (UvcUsbDevice d) =>
+              knownCamera(
+                usbId(d.vendorId, d.productId),
+                product: d.productName,
+                serial: d.serialNumber,
+              ) !=
+              null,
+        )
         .toList();
     final List<UvcUsbDevice> pick = known.isNotEmpty ? known : devices;
     if (pick.length == 1) {
       log('Auto-connecting to ${pick.first.displayName}');
       await connect(pick.first);
       // Do not re-request access after a permission dialog or explicit disconnect.
-      if (!_isCurrent(gen + 1) || !pick.first.hasPermission ||
+      if (!_isCurrent(gen + 1) ||
+          !pick.first.hasPermission ||
           (status != 'Connect failed' && status != 'Stream did not start')) {
         return;
       }
@@ -1130,8 +1261,10 @@ class ProbeController extends ChangeNotifier {
       return;
     }
     if (retries > 0 && _usbForeground && !busy && !streaming) {
-      _usbRetry = Timer(Duration(milliseconds: retries == 2 ? 500 : 1000),
-          () => _scanAndConnect(retries - 1));
+      _usbRetry = Timer(
+        Duration(milliseconds: retries == 2 ? 500 : 1000),
+        () => _scanAndConnect(retries - 1),
+      );
     }
   }
 
@@ -1201,16 +1334,16 @@ class ProbeController extends ChangeNotifier {
         cameraName = known?.name ?? 'Tiny1-C thermal camera';
       } else {
         final HardwareRevision? rev = known?.revision;
-        final ShutterSource? src = known?.shutterSource ??
+        final ShutterSource? src =
+            known?.shutterSource ??
             (rev != null ? defaultShutterSourceFor(rev) : null);
         _revisionPending = rev == null;
         if (rev != null || src != null) {
-          settings = settings.copyWith(
-            revision: rev,
-            shutterSource: src,
+          settings = settings.copyWith(revision: rev, shutterSource: src);
+          log(
+            'Model auto-selected: revision=${settings.revision.name}, '
+            'shutterSource=${settings.shutterSource.name}',
           );
-          log('Model auto-selected: revision=${settings.revision.name}, '
-              'shutterSource=${settings.shutterSource.name}');
         } else {
           // Unknown Xtherm unit: start from the default V2/FPA baseline until
           // _detectRevision() or metadata plausibility fallback decides.
@@ -1247,10 +1380,11 @@ class ProbeController extends ChangeNotifier {
         status = 'Stream did not start';
         return;
       }
-      _startPolling();
+      _exposureResume = null;
       _connectedFor
         ..reset()
         ..start();
+      _startPolling();
       await _loadCalibration();
       if (!_isCurrent(gen)) return;
       status = 'Streaming';
@@ -1259,7 +1393,9 @@ class ProbeController extends ChangeNotifier {
       await Future<void>.delayed(_rawModeDelay);
       if (!_isCurrent(gen) || !streaming) return;
       if (family == CameraFamily.xtherm) {
-        if (sendCommand(T2sCommand.rawMode, 'raw mode')) {
+        final sent = await sendCommand(T2sCommand.rawMode, 'raw mode');
+        if (!_isCurrent(gen) || !streaming) return;
+        if (sent) {
           _streamErrorClassifier.markRawModeSent();
         } else {
           _rawModeFailed = true;
@@ -1324,7 +1460,7 @@ class ProbeController extends ChangeNotifier {
     if (settings.revision == HardwareRevision.v2) {
       await runShutterCorrection();
     } else {
-      if (!coldPreview || autoShutter) triggerShutter(startup: true);
+      if (!coldPreview || autoShutter) await triggerShutter(startup: true);
       if (!_isCurrent(gen) || !streaming) return;
       _correctionAttempted = true;
       notifyListeners();
@@ -1348,8 +1484,10 @@ class ProbeController extends ChangeNotifier {
         revision: HardwareRevision.v2,
         shutterSource: nextSource,
       );
-      log('No frame to judge the revision; assuming V2 '
-          '(shutterSource=${settings.shutterSource.name})');
+      log(
+        'No frame to judge the revision; assuming V2 '
+        '(shutterSource=${settings.shutterSource.name})',
+      );
       return;
     }
     double sum = 0;
@@ -1362,18 +1500,18 @@ class ProbeController extends ChangeNotifier {
       }
     }
     final double pixelNoise = sum / n;
-    final HardwareRevision rev =
-        pixelNoise > 40 ? HardwareRevision.v2 : HardwareRevision.v1;
+    final HardwareRevision rev = pixelNoise > 40
+        ? HardwareRevision.v2
+        : HardwareRevision.v1;
     final ShutterSource nextSource = _manualShutterSource
         ? settings.shutterSource
         : defaultShutterSourceFor(rev);
-    settings = settings.copyWith(
-      revision: rev,
-      shutterSource: nextSource,
+    settings = settings.copyWith(revision: rev, shutterSource: nextSource);
+    log(
+      'Revision ${rev.name} detected (pixel-to-pixel noise '
+      '${pixelNoise.toStringAsFixed(1)} counts, '
+      'shutterSource=${settings.shutterSource.name})',
     );
-    log('Revision ${rev.name} detected (pixel-to-pixel noise '
-        '${pixelNoise.toStringAsFixed(1)} counts, '
-        'shutterSource=${settings.shutterSource.name})');
   }
 
   Future<void> _setupTiny1c() async {
@@ -1451,7 +1589,12 @@ class ProbeController extends ChangeNotifier {
     streamStalled = false;
     calibrationError = null;
     _rawModeFailed = false;
-    _lastFrameAt = null;
+    _delivered = _decoded = _published = null;
+    lastPublishedAt = null;
+    _source = _publishedSource = 0;
+    _heldColdFrame = false;
+    _sourceTime = null;
+    _invalidateRender();
     _streamStartedAt = null;
     _consecutiveStreamErrors = 0;
     fps = 0;
@@ -1477,8 +1620,7 @@ class ProbeController extends ChangeNotifier {
     image = null;
     scalarImage?.dispose();
     scalarImage = null;
-    _plateau.reset();
-    _lastToneCurve = null;
+    _resetExposure();
     _streamErrorClassifier.reset();
     correction = null;
     framesReceived = 0;
@@ -1496,10 +1638,16 @@ class ProbeController extends ChangeNotifier {
   // Commands
   // ---------------------------------------------------------------------
 
-  bool sendCommand(int value, String label, {bool quiet = false}) {
+  Future<bool> sendCommand(
+    int value,
+    String label, {
+    bool quiet = false,
+  }) async {
+    final gen = _connectGen;
     try {
       final Stopwatch sw = Stopwatch()..start();
-      _camera.setControl(UvcControlId.zoomAbs, value);
+      await _camera.setControlAsync(UvcControlId.zoomAbs, value);
+      if (!_isCurrent(gen)) return false;
       final int ms = sw.elapsedMilliseconds;
       if (!quiet) log('Sent $label (0x${value.toRadixString(16)}) in $ms ms');
       if (quiet && ms > 100) {
@@ -1507,28 +1655,36 @@ class ProbeController extends ChangeNotifier {
       }
       return true;
     } catch (e) {
+      if (!_isCurrent(gen)) return false;
       log('Command $label (0x${value.toRadixString(16)}) failed: $e');
       return false;
     }
   }
 
-  void triggerShutter({bool startup = false}) {
+  Future<void> triggerShutter({bool startup = false}) async {
     final gen = _connectGen;
     final failed = coldShutterFailed;
-    final sent = _coldGuard.tryShutter(
+    final sent = await _coldGuard.tryShutter(
       _connectedFor.elapsed,
       () => sendCommand(T2sCommand.shutter, 'shutter'),
       () => _isCurrent(gen) && streaming,
     );
+    if (!_isCurrent(gen) || !streaming) return;
     if (sent) {
-      if (startup) _v1ReadyAt = _now().add(const Duration(milliseconds: 1200));
+      _resetExposure();
+      if (startup) {
+        _v1ReadyAt = _elapsed + const Duration(milliseconds: 1200);
+      } else if (!coldPreview) {
+        _exposureResume =
+            _connectedFor.elapsed + const Duration(milliseconds: 800);
+      }
       if (coldPreview) {
         _shutterReleased
           ..reset()
           ..start();
       }
     }
-    if (_isCurrent(gen) && failed != coldShutterFailed) {
+    if (failed != coldShutterFailed) {
       _overlayChanged();
       notifyListeners();
     }
@@ -1556,6 +1712,7 @@ class ProbeController extends ChangeNotifier {
   /// Writes emissivity 0.95, 20 °C ambient/reflected, 1 m distance and
   /// commits them. Needed once on units that still report emissivity 0.02.
   Future<void> writeDefaultParameters() async {
+    final gen = _connectGen;
     final List<(String, List<int>)> writes = <(String, List<int>)>[
       ('emissivity 0.95', encodeFloat(T2sParameter.emissivity, 0.95)),
       ('reflected 20 °C', encodeFloat(T2sParameter.reflectedTemp, 20)),
@@ -1565,12 +1722,14 @@ class ProbeController extends ChangeNotifier {
     for (final (String label, List<int> words) in writes) {
       bool ok = true;
       for (final int w in words) {
-        ok &= sendCommand(w, label, quiet: true);
+        if (!_isCurrent(gen)) return;
+        ok &= await sendCommand(w, label, quiet: true);
         await Future<void>.delayed(const Duration(milliseconds: 20));
       }
       log('Parameter $label ${ok ? 'sent' : 'FAILED'}');
     }
-    sendCommand(T2sCommand.saveParameters, 'save parameters');
+    if (!_isCurrent(gen)) return;
+    await sendCommand(T2sCommand.saveParameters, 'save parameters');
   }
 
   /// Closes the shutter, waits until the picture stops changing and
@@ -1589,17 +1748,34 @@ class ProbeController extends ChangeNotifier {
       return;
     }
     if (settings.revision == HardwareRevision.v1) {
-      triggerShutter();
+      await triggerShutter();
       return;
     }
     final int holdToken = ++_nextShutterHoldToken;
+    _resetExposure();
     _shutterHoldToken = holdToken;
     busy = true;
+    Timer? keepAlive;
+    Future<bool>? inFlight;
+    void scheduleKeepAlive() {
+      keepAlive = Timer(_shutterKeepAliveDelay, () async {
+        if (!_isCurrent(gen) || _shutterHoldToken != holdToken) return;
+        inFlight = sendCommand(T2sCommand.shutter, 'shutter', quiet: true);
+        await inFlight;
+        inFlight = null;
+        if (_isCurrent(gen) && _shutterHoldToken == holdToken) {
+          scheduleKeepAlive();
+        }
+      });
+    }
+
     status = 'Shutter correction…';
     notifyListeners();
     try {
       final T2sFrame open = frame!;
-      unawaited(_keepShutterClosed(gen, holdToken));
+      await sendCommand(T2sCommand.shutter, 'shutter', quiet: true);
+      if (!_isCurrent(gen) || _shutterHoldToken != holdToken) return;
+      scheduleKeepAlive();
 
       final Stopwatch settle = Stopwatch()..start();
       Uint16List? previous;
@@ -1615,12 +1791,17 @@ class ProbeController extends ChangeNotifier {
         if (previous != null) {
           change = blockStdDev(_diff(f.counts, previous), f.width, f.height);
         }
-        final double vsOpen =
-            blockStdDev(_diff(f.counts, open.counts), f.width, f.height);
-        debugPrint('[probe]   t=${settle.elapsedMilliseconds} ms '
-            'change=${change.toStringAsFixed(1)} '
-            'vsOpen=${vsOpen.toStringAsFixed(1)} '
-            'mean=${countsMean(f.counts).toStringAsFixed(1)}');
+        final double vsOpen = blockStdDev(
+          _diff(f.counts, open.counts),
+          f.width,
+          f.height,
+        );
+        debugPrint(
+          '[probe]   t=${settle.elapsedMilliseconds} ms '
+          'change=${change.toStringAsFixed(1)} '
+          'vsOpen=${vsOpen.toStringAsFixed(1)} '
+          'mean=${countsMean(f.counts).toStringAsFixed(1)}',
+        );
         previous = f.counts;
         final bool still = change.isFinite && change < 4.0;
         stable = settle.elapsedMilliseconds > 600 && still ? stable + 1 : 0;
@@ -1635,10 +1816,12 @@ class ProbeController extends ChangeNotifier {
       );
       final double meanShift =
           countsMean(closed.counts) - countsMean(open.counts);
-      log('Shutter ${stable >= 3 ? 'settled' : 'NOT settled'} after '
-          '${settle.elapsedMilliseconds} ms; closed vs open: structure '
-          '${vsOpen.toStringAsFixed(1)}, mean shift '
-          '${meanShift.toStringAsFixed(1)}');
+      log(
+        'Shutter ${stable >= 3 ? 'settled' : 'NOT settled'} after '
+        '${settle.elapsedMilliseconds} ms; closed vs open: structure '
+        '${vsOpen.toStringAsFixed(1)}, mean shift '
+        '${meanShift.toStringAsFixed(1)}',
+      );
 
       final List<Uint16List> refs = <Uint16List>[];
       final Stopwatch collect = Stopwatch()..start();
@@ -1681,6 +1864,11 @@ class ProbeController extends ChangeNotifier {
       calibrationError = 'Shutter calibration failed';
       log('Shutter correction failed: $e');
     } finally {
+      keepAlive?.cancel();
+      if (_isCurrent(gen) && inFlight != null) {
+        await inFlight;
+        keepAlive?.cancel();
+      }
       if (_isCurrent(gen)) {
         if (_shutterHoldToken == holdToken) _shutterHoldToken = 0;
         if (!_correctionAttempted) {
@@ -1712,13 +1900,6 @@ class ProbeController extends ChangeNotifier {
     return out;
   }
 
-  Future<void> _keepShutterClosed(int gen, int holdToken) async {
-    while (_isCurrent(gen) && _shutterHoldToken == holdToken) {
-      sendCommand(T2sCommand.shutter, 'shutter', quiet: true);
-      await Future<void>.delayed(_shutterKeepAliveDelay);
-    }
-  }
-
   /// V2 frames drift as the camera warms up. Take a new reference when the
   /// sensor temperature moved, or after a while: every minute during the
   /// first five minutes, every three minutes after that.
@@ -1742,7 +1923,9 @@ class ProbeController extends ChangeNotifier {
     // fast; never click the shutter more often than this.
     final bool tooSoon = _correctionAge.elapsed < minReNucInterval;
     if (!tooSoon && (fpaMoved || tooOld)) {
-      log('Auto shutter correction (${fpaMoved ? 'sensor ${_correctionFpa.toStringAsFixed(2)} → ${fpa.toStringAsFixed(2)} °C' : 'after ${_correctionAge.elapsed.inSeconds} s'})');
+      log(
+        'Auto shutter correction (${fpaMoved ? 'sensor ${_correctionFpa.toStringAsFixed(2)} → ${fpa.toStringAsFixed(2)} °C' : 'after ${_correctionAge.elapsed.inSeconds} s'})',
+      );
       unawaited(runShutterCorrection());
     }
   }
@@ -1784,6 +1967,7 @@ class ProbeController extends ChangeNotifier {
   }
 
   void setDisplaySource(DisplaySource source) {
+    _resetExposure();
     displaySource = source;
     _reRenderCurrent();
     notifyListeners();
@@ -1877,16 +2061,28 @@ class ProbeController extends ChangeNotifier {
     final int gen = _connectGen;
     final SharedPreferences prefs = await SharedPreferences.getInstance();
     if (!_isCurrent(gen)) return;
-    final String? json = prefs.getString(_flatFieldKey) ??
-        prefs.getString(_flatFieldFor(''));
+    final String? json =
+        _read(_flatFieldKey, () => prefs.getString(_flatFieldKey)) ??
+        _read(_flatFieldFor(''), () => prefs.getString(_flatFieldFor('')));
     flatField = null;
     if (json == null || json.isEmpty) return;
-    final Map<String, dynamic> m = jsonDecode(json) as Map<String, dynamic>;
-    flatField = FlatField.fromCoefficients(
-      (m['w'] as num).toInt(),
-      (m['h'] as num).toInt(),
-      <double>[for (final Object? v in m['c'] as List<dynamic>) (v! as num).toDouble()],
-    );
+    flatField = _read('flat field', () {
+      final m = jsonDecode(json) as Map<String, dynamic>;
+      final w = m['w'] as int, h = m['h'] as int;
+      final coeff = m['c'] as List;
+      if (w < 2 ||
+          h < 2 ||
+          w > 1024 ||
+          h > 1024 ||
+          coeff.length != 15 ||
+          coeff.any((v) => v is! num || !v.isFinite)) {
+        throw const FormatException();
+      }
+      return FlatField.fromCoefficients(w, h, [
+        for (final v in coeff) (v as num).toDouble(),
+      ]);
+    });
+    if (flatField == null) return;
     log('Loaded lens shading correction');
   }
 
@@ -1954,14 +2150,18 @@ class ProbeController extends ChangeNotifier {
       final TemperatureTable? t = table;
       String size = '${ff.maxOffset.toStringAsFixed(0)} counts';
       if (t != null && processedCounts != null) {
-        final int centre =
-            _spotCount(processedCounts!, f.width, f.height, (f.width ~/ 2, f.height ~/ 2));
+        final int centre = _spotCount(processedCounts!, f.width, f.height, (
+          f.width ~/ 2,
+          f.height ~/ 2,
+        ));
         final double dT =
             (t.lookup(centre + ff.maxOffset.round()) - t.lookup(centre)).abs();
         if (dT.isFinite) size = '${dT.toStringAsFixed(1)} °C';
       }
-      log('Lens shading measured from ${frames.length} frames, '
-          'largest correction $size');
+      log(
+        'Lens shading measured from ${frames.length} frames, '
+        'largest correction $size',
+      );
       return 'Lens shading corrected (up to $size at the edges)';
     } finally {
       if (_isCurrent(gen)) {
@@ -1982,16 +2182,20 @@ class ProbeController extends ChangeNotifier {
     if (!_isCurrent(gen)) return;
     final SharedPreferences prefs = await SharedPreferences.getInstance();
     if (!_isCurrent(gen)) return;
-    final String? json = prefs.getString(_calibrationKey) ??
-        prefs.getString(_calibrationFor(''));
+    final String? json =
+        _read(_calibrationKey, () => prefs.getString(_calibrationKey)) ??
+        _read(_calibrationFor(''), () => prefs.getString(_calibrationFor('')));
     double shutterOffset = 0;
     double userOffset = 0;
     if (json != null) {
-      final Map<String, dynamic> m = jsonDecode(json) as Map<String, dynamic>;
-      shutterOffset = (m['shutterOffset'] as num?)?.toDouble() ?? 0;
-      userOffset = (m['userOffset'] as num?)?.toDouble() ?? 0;
-      log('Loaded calibration: shutterOffset=$shutterOffset '
-          'userOffset=$userOffset');
+      final offsets = _read('calibration', () {
+        final m = jsonDecode(json) as Map<String, dynamic>;
+        final a = (m['shutterOffset'] as num?)?.toDouble() ?? 0.0;
+        final b = (m['userOffset'] as num?)?.toDouble() ?? 0.0;
+        if (!a.isFinite || !b.isFinite) throw const FormatException();
+        return (a, b);
+      });
+      if (offsets != null) (shutterOffset, userOffset) = offsets;
     }
     settings = settings.copyWith(
       shutterOffset: shutterOffset,
@@ -2029,13 +2233,17 @@ class ProbeController extends ChangeNotifier {
         targetCelsius: knownCelsius,
       );
       if (solved == null) {
-        log('Calibration failed: model gives no value (NaN). '
-            'Write default parameters first.');
+        log(
+          'Calibration failed: model gives no value (NaN). '
+          'Write default parameters first.',
+        );
         return;
       }
       settings = settings.copyWith(shutterOffset: solved, userOffset: 0);
-      log('Calibrated: shutterOffset=${solved.toStringAsFixed(2)} '
-          'for ${knownCelsius.toStringAsFixed(1)} °C at $at');
+      log(
+        'Calibrated: shutterOffset=${solved.toStringAsFixed(2)} '
+        'for ${knownCelsius.toStringAsFixed(1)} °C at $at',
+      );
     } else {
       final double current = f.meta == null
           ? count.clamp(0, kTableSize - 1) / kLinearCountsPerC - kLinearOffsetC
@@ -2066,7 +2274,8 @@ class ProbeController extends ChangeNotifier {
   // ---------------------------------------------------------------------
 
   void _startPolling() {
-    _streamStartedAt = _lastFrameAt = _now();
+    _streamStartedAt = _now();
+    _grace = _elapsed;
     _fpsWatch
       ..reset()
       ..start();
@@ -2077,29 +2286,50 @@ class ProbeController extends ChangeNotifier {
     );
   }
 
-  void _poll() {
-    final UvcRawFrame? raw = _camera.copyLatestRawFrame();
-    if (raw == null || raw.sequence == _lastSequence) {
-      if (!streamStalled &&
-          !busy &&
-          !calibrationPending &&
-          _lastFrameAt != null &&
-          _now().difference(_lastFrameAt!) >= _stallTimeout) {
-        streamStalled = true;
-        fps = 0;
-        status = 'Camera stream stalled';
-        log(
-          'Stream stalled: no new frames for ${_stallTimeout.inMilliseconds} ms',
-        );
-      }
+  void _watchStream(Duration now) {
+    if (_rendering && now - _renderStarted! >= _stallTimeout) {
+      _invalidateRender();
+    }
+    if (busy ||
+        calibrationPending ||
+        _holdShutter ||
+        _coldGuard.sending ||
+        (_v1ReadyAt != null && now < _v1ReadyAt!) ||
+        (_exposureResume != null && _connectedFor.elapsed < _exposureResume!) ||
+        (_shutterReleased.isRunning &&
+            _shutterReleased.elapsed < const Duration(milliseconds: 800))) {
+      _grace = now;
       return;
     }
-    _lastFrameAt = _now();
-    if (streamStalled) {
-      streamStalled = false;
-      if (!busy) status = calibrationError ?? 'Streaming';
-      log('Stream resumed');
+    if (streamStalled || now - _grace < _stallTimeout) return;
+    bool expired(Duration? time) => time == null || now - time >= _stallTimeout;
+    final stage = expired(_delivered)
+        ? 'delivery'
+        : expired(_decoded)
+        ? 'decode'
+        : expired(_published)
+        ? 'publication'
+        : null;
+    if (stage == null) return;
+    // Alternating low frames cannot grant unlimited grace to a stuck decoder.
+    if (stage == 'publication' &&
+        _heldColdFrame &&
+        now - (_published ?? _grace) < _stallTimeout + T2ColdGuard.maxHold) {
+      return;
     }
+    streamStalled = true;
+    fps = 0;
+    status = 'Camera stream stalled';
+    log('Stream stalled at $stage for ${_stallTimeout.inMilliseconds} ms');
+  }
+
+  void _poll() {
+    final now = _elapsed;
+    _watchStream(now);
+    if (!streaming || _disposed) return;
+    final UvcRawFrame? raw = _camera.copyLatestRawFrame();
+    if (raw == null || raw.sequence == _lastSequence) return;
+    _delivered = now;
     if (_lastSequence >= 0 && raw.sequence > _lastSequence + 1) {
       sequenceGaps += raw.sequence - _lastSequence - 1;
     }
@@ -2107,7 +2337,9 @@ class ProbeController extends ChangeNotifier {
     framesReceived++;
     _fpsFrames++;
     if (_fpsWatch.elapsedMilliseconds > 1000) {
-      fps = _fpsFrames * 1000 / _fpsWatch.elapsedMilliseconds;
+      fps = streamStalled
+          ? 0
+          : _fpsFrames * 1000 / _fpsWatch.elapsedMilliseconds;
       _fpsFrames = 0;
       _fpsWatch
         ..reset()
@@ -2126,11 +2358,23 @@ class ProbeController extends ChangeNotifier {
       }
       return;
     }
+    // A skipped latest-slot sequence is normal. Reset only after a real
+    // interruption, and otherwise integrate the actual time between frames.
+    if (_decoded != null &&
+        now - _decoded! >= const Duration(milliseconds: 500)) {
+      _resetExposure();
+    }
+    _decoded = now;
     _consecutiveStreamErrors = 0;
-    if (_v1ReadyAt != null && _now().isBefore(_v1ReadyAt!)) return;
+    if (_coldGuard.sending) return;
+    if (_v1ReadyAt != null && now < _v1ReadyAt!) return;
     _v1ReadyAt = null;
-    if (!_acceptColdFrame(decoded)) return;
-    final firstSerial = resolvedSerial.isEmpty &&
+    if (!_acceptColdFrame(decoded)) {
+      _heldColdFrame = true;
+      return;
+    }
+    final firstSerial =
+        resolvedSerial.isEmpty &&
         (decoded.meta?.serialNumber.isNotEmpty ?? false);
     frame = decoded;
     if (firstSerial) unawaited(_loadCalibration());
@@ -2142,7 +2386,9 @@ class ProbeController extends ChangeNotifier {
   bool _acceptColdFrame(T2sFrame f) {
     final meta = f.meta;
     final wasCold = coldPreview;
-    if (meta == null || f.width != 256 || f.height != 192 ||
+    if (meta == null ||
+        f.width != 256 ||
+        f.height != 192 ||
         knownModel?.usbId != '1514:0001' ||
         knownModel?.revision != HardwareRevision.v1 ||
         settings.revision != HardwareRevision.v1 ||
@@ -2153,11 +2399,14 @@ class ProbeController extends ChangeNotifier {
       }
       return true;
     }
-    if (!wasCold && (meta.fpaRaw < T2ColdGuard.coldStart ||
-        meta.shutterRaw < 2400 || meta.shutterRaw > 3600)) {
+    if (!wasCold &&
+        (meta.fpaRaw < T2ColdGuard.coldStart ||
+            meta.shutterRaw < 2400 ||
+            meta.shutterRaw > 3600)) {
       return true;
     }
-    if (wasCold && _shutterReleased.isRunning &&
+    if (wasCold &&
+        _shutterReleased.isRunning &&
         _shutterReleased.elapsed < const Duration(milliseconds: 800)) {
       return false;
     }
@@ -2177,24 +2426,27 @@ class ProbeController extends ChangeNotifier {
       allowShutter: _correctionAttempted && autoShutter && !busy,
     );
     if (coldPreview != wasCold) {
-      _plateau.reset();
-      _lastToneCurve = null;
+      _resetExposure();
       _hotTarget = _coldTarget = null;
       hotMarker = coldMarker = null;
       _overlayChanged();
-      log('T2 cold preview ${coldPreview ? "on" : "off"} '
-          'raw=${meta.fpaRaw} mean=${mean.round()} held=$_coldHeld');
+      log(
+        'T2 cold preview ${coldPreview ? "on" : "off"} '
+        'raw=${meta.fpaRaw} mean=${mean.round()} held=$_coldHeld',
+      );
     }
     if (const bool.fromEnvironment('BIRD_COLD_TRACE') && coldPreview) {
-      debugPrint('[probe] cold seq=$_lastSequence raw=${meta.fpaRaw} '
-          'shutter=${meta.shutterRaw} mean=${mean.round()} action=${action.name}');
+      debugPrint(
+        '[probe] cold seq=$_lastSequence raw=${meta.fpaRaw} '
+        'shutter=${meta.shutterRaw} mean=${mean.round()} action=${action.name}',
+      );
     }
     if (action == ColdAction.hold) {
       _coldHeld++;
       return false;
     }
     if (action == ColdAction.shutter) {
-      if (autoShutter && !busy) triggerShutter();
+      if (autoShutter && !busy) unawaited(triggerShutter());
       return false;
     }
     return true;
@@ -2228,18 +2480,138 @@ class ProbeController extends ChangeNotifier {
     _metadataFallbackTriggered = true;
     _revisionPending = false;
     settings = next;
-    log('Metadata plausibility fallback: '
-        'shutterTempV2=${meta.shutterTempV2.toStringAsFixed(2)} °C out of range '
-        'while shutterTempV1=${meta.shutterTempV1.toStringAsFixed(2)} °C is plausible; '
-        'switched to v1 + register');
+    log(
+      'Metadata plausibility fallback: '
+      'shutterTempV2=${meta.shutterTempV2.toStringAsFixed(2)} °C out of range '
+      'while shutterTempV1=${meta.shutterTempV1.toStringAsFixed(2)} °C is plausible; '
+      'switched to v1 + register',
+    );
     unawaited(_loadCalibration());
+  }
+
+  bool _meterDisplay(
+    T2sFrame f,
+    Uint16List shown,
+    TemperatureTable t,
+    bool showTemp,
+  ) {
+    final relative = coldPreview;
+    final histogram = _histogram;
+    final n = f.width * f.height;
+    final now = _elapsed;
+    final suspended =
+        _exposureResume != null && _connectedFor.elapsed < _exposureResume!;
+    final unsettled =
+        _holdShutter ||
+        _v1ReadyAt != null ||
+        (!relative &&
+            family == CameraFamily.xtherm &&
+            settings.revision == HardwareRevision.v1 &&
+            !_correctionAttempted);
+
+    final usePlateau = plateauHe && !relative && !unsettled && !suspended;
+    final (lowCount, highCount) = relative
+        ? (_percentile(histogram, n, .005), _percentile(histogram, n, .995))
+        : _meter.measure(
+            shown,
+            f.width,
+            f.height,
+            t,
+            temperature: showTemp,
+            equalize: usePlateau,
+            zoom: zoomFactor,
+            center: layout.crosshairPos,
+          );
+    final dt = _exposureTime == null
+        ? 0.04
+        : (now - _exposureTime!).inMicroseconds / 1e6;
+    if (!suspended && !unsettled && !relative) _exposureTime = now;
+
+    double low = !showTemp
+        ? lowCount.toDouble()
+        : _meter.samples == 0
+        ? 0
+        : t.lookup(lowCount);
+    double high = !showTemp
+        ? highCount.toDouble()
+        : _meter.samples == 0
+        ? minSpan
+        : t.lookup(highCount);
+    final minimum = showTemp
+        ? minSpan
+        : math.max(1.0, minSpan * kLinearCountsPerC);
+    if (low > high) (low, high) = (high, low);
+    final double rawSpan = high - low;
+    if (relative) {
+      // Never pass a cold phase through the folded part of the temperature
+      // curve. Centre on the scene, reject outliers and cap noise gain.
+      final mid = _percentile(histogram, n, .5);
+      final half = math.max(
+        80.0,
+        math.max(mid - lowCount, highCount - mid).toDouble(),
+      );
+      low = mid - half;
+      high = mid + half;
+    } else if (showTemp && fixedScale && fixedMax > fixedMin) {
+      low = fixedMin;
+      high = fixedMax;
+    } else if (high - low < minimum) {
+      final double mid = (high + low) / 2;
+      low = mid - minimum / 2;
+      high = mid + minimum / 2;
+    }
+    if (usePlateau && showTemp && !fixedScale) {
+      high += .04 * (high - low);
+      (low, high) = _meter.smooth(low, high, dt);
+    }
+    if (!relative && !showTemp) {
+      low = low.floorToDouble();
+      high = high.ceilToDouble();
+    }
+    scaleLow = low;
+    scaleHigh = high;
+
+    Float32List? toneCurve;
+    if (usePlateau) {
+      if (showTemp) {
+        toneCurve = _plateau.updateFromTemperatureHistogram(
+          countHistogram: _meter.histogram,
+          information: _meter.information,
+          dt: dt,
+          headroom:
+              ddeStrength > .001 &&
+              enhanceMode == EnhanceMode.bird,
+          table: t,
+          loTemp: low,
+          hiTemp: high,
+          rawSpan: rawSpan,
+          minSpan: minSpan,
+        );
+      } else {
+        toneCurve = _plateau.updateFromCounts(
+          counts: shown,
+          histogram: _meter.histogram,
+          loCount: low.round(),
+          hiCount: high.round(),
+          dt: dt,
+          rawSpan: rawSpan,
+          minSpan: minimum,
+        );
+      }
+      _lastToneCurve = toneCurve;
+    } else {
+      _lastToneCurve = null;
+    }
+
+    return !unsettled && !suspended;
   }
 
   void _process(T2sFrame f) {
     // While the shutter is closed the picture shows only the shutter; keep
     // the last image on screen like commercial cameras do.
-    if (_holdShutter || _shutterReleased.isRunning &&
-        _shutterReleased.elapsed < const Duration(milliseconds: 800)) {
+    if (_holdShutter ||
+        _shutterReleased.isRunning &&
+            _shutterReleased.elapsed < const Duration(milliseconds: 800)) {
       return;
     }
     _shutterReleased.stop();
@@ -2258,8 +2630,10 @@ class ProbeController extends ChangeNotifier {
         ff.width == f.width &&
         ff.height == f.height;
     final bool useCorrection =
-        settings.revision == HardwareRevision.v2 && correction != null &&
-        correction!.width == f.width && correction!.height == f.height;
+        settings.revision == HardwareRevision.v2 &&
+        correction != null &&
+        correction!.width == f.width &&
+        correction!.height == f.height;
     if ((useCorrection || useFlatField) && _processedScratch.length != n) {
       _processedScratch = Uint16List(n);
     }
@@ -2300,7 +2674,8 @@ class ProbeController extends ChangeNotifier {
           );
 
     final bool relative = coldPreview;
-    final bool showTemp = !relative && displaySource == DisplaySource.temperature;
+    final bool showTemp =
+        !relative && displaySource == DisplaySource.temperature;
     int valid = 0;
     int minC = 1 << 30;
     int maxC = -1;
@@ -2308,13 +2683,14 @@ class ProbeController extends ChangeNotifier {
     int maxI = 0;
     double sum = 0;
     double sumSq = 0;
-    final histogram = _histogram..fillRange(0, kTableSize, 0);
+    final histogram = _histogram;
+    if (relative) histogram.fillRange(0, kTableSize, 0);
     for (int i = 0; i < n; i++) {
       final int v = counts[i].clamp(0, kTableSize - 1);
       sum += v;
       sumSq += v.toDouble() * v;
       if (!relative && !t.values[v].isFinite) continue;
-      histogram[v]++;
+      if (relative) histogram[v]++;
       valid++;
       if (v < minC) {
         minC = v;
@@ -2328,73 +2704,18 @@ class ProbeController extends ChangeNotifier {
     final double mean = sum / n;
     final double std = math.sqrt(math.max(0, sumSq / n - mean * mean));
 
-    // Robust display range: 0.5% / 99.5% in linear mode; 0.1% / 99.9% when
-    // Plateau HE is enabled so small hot wildlife targets are not clipped
-    // while large cold-sky regions are compressed by the plateau curve.
-    if (valid == 0) {
-      minC = maxC = counts.first;
-    }
-    _p85Temp = showTemp && valid > 0
-        ? t.lookup(_percentile(histogram, valid, .85))
-        : double.nan;
-    final bool usePlateau = plateauHe && !fixedScale && !relative;
-    final int lowCount = _percentile(histogram, valid, usePlateau ? 0.001 : 0.005);
-    final int highCount = _percentile(histogram, valid, usePlateau ? 0.999 : 0.995);
-
+    if (valid == 0) minC = maxC = counts.first;
+    final shown = displaySource == DisplaySource.rawCounts ? f.counts : counts;
+    final ready = _meterDisplay(f, shown, t, showTemp);
+    final low = scaleLow, high = scaleHigh;
+    final toneCurve = _lastToneCurve;
+    _trackExtremes(counts, f.width, t, maxI, minI);
     final (int, int) center = (f.width ~/ 2, f.height ~/ 2);
     final int centerCount = _spotCount(counts, f.width, f.height, center);
     final centerAlt = alt?.evaluate(centerCount) ?? t.lookup(centerCount);
     int? pointCount;
     if (point != null) {
       pointCount = _spotCount(counts, f.width, f.height, point!);
-    }
-
-    double low = valid == 0 ? 0 : t.lookup(lowCount);
-    double high = valid == 0 ? minSpan : t.lookup(highCount);
-    if (low > high) (low, high) = (high, low);
-    final double rawSpan = high - low;
-    if (relative) {
-      // Never pass a cold phase through the folded part of the temperature
-      // curve. Centre on the scene, reject outliers and cap noise gain.
-      final mid = _percentile(histogram, n, .5);
-      final half = math.max(80.0, math.max(mid - lowCount, highCount - mid).toDouble());
-      low = mid - half;
-      high = mid + half;
-    } else if (fixedScale && fixedMax > fixedMin) {
-      low = fixedMin;
-      high = fixedMax;
-    } else if (high - low < minSpan) {
-      final double mid = (high + low) / 2;
-      low = mid - minSpan / 2;
-      high = mid + minSpan / 2;
-    }
-    scaleLow = low;
-    scaleHigh = high;
-    _trackExtremes(counts, f.width, t, maxI, minI);
-
-    Float32List? toneCurve;
-    if (usePlateau) {
-      if (showTemp) {
-        toneCurve = _plateau.updateFromTemperatureHistogram(
-          countHistogram: histogram,
-          table: t,
-          loTemp: low,
-          hiTemp: high,
-          rawSpan: rawSpan,
-          minSpan: minSpan,
-        );
-      } else {
-        final Uint16List shownForCurve =
-            displaySource == DisplaySource.rawCounts ? f.counts : counts;
-        toneCurve = _plateau.updateFromCounts(
-          counts: shownForCurve,
-          loCount: lowCount,
-          hiCount: highCount,
-        );
-      }
-      _lastToneCurve = toneCurve;
-    } else {
-      _lastToneCurve = null;
     }
 
     stats = FrameStats(
@@ -2415,8 +2736,8 @@ class ProbeController extends ChangeNotifier {
       hottest: (maxI % f.width, maxI ~/ f.width),
       coldest: (minI % f.width, minI ~/ f.width),
       nanCount: t.nanCount,
-      scaleLow: showTemp || relative ? low : lowCount.toDouble(),
-      scaleHigh: showTemp || relative ? high : highCount.toDouble(),
+      scaleLow: low,
+      scaleHigh: high,
     );
 
     if (framesReceived - _lastStatsFrame >= 75) {
@@ -2432,11 +2753,12 @@ class ProbeController extends ChangeNotifier {
                 'level=${t.shutterLevel.toStringAsFixed(0)} '
                 'refMean=${correction?.referenceMean.toStringAsFixed(0)} '
                 'eps=${meta.emissivity.toStringAsFixed(3)} ';
-      final readings = relative ? '' :
-        'centre=${t.lookup(centerCount).toStringAsFixed(2)}C '
-        'centreAlt=${centerAlt.toStringAsFixed(2)}C '
-        'min=${t.lookup(minC).toStringAsFixed(1)} '
-        'max=${t.lookup(maxC).toStringAsFixed(1)} ';
+      final readings = relative
+          ? ''
+          : 'centre=${t.lookup(centerCount).toStringAsFixed(2)}C '
+                'centreAlt=${centerAlt.toStringAsFixed(2)}C '
+                'min=${t.lookup(minC).toStringAsFixed(1)} '
+                'max=${t.lookup(maxC).toStringAsFixed(1)} ';
       debugPrint(
         '[probe] stats fps=${fps.toStringAsFixed(1)} '
         'rendered=${frameTick.value - _ticksAtLastStats} gaps=$sequenceGaps skipped=$skippedLiveRenders '
@@ -2450,14 +2772,9 @@ class ProbeController extends ChangeNotifier {
       _ticksAtLastStats = ticksNow;
     }
 
-    final Uint16List shown = displaySource == DisplaySource.rawCounts
-        ? f.counts
-        : counts;
-    // Keep decoding metadata for startup, but never display unsettled V1 frames.
-    if (_v1ReadyAt != null || (!relative && family == CameraFamily.xtherm &&
-        settings.revision == HardwareRevision.v1 && !_correctionAttempted)) {
-      return;
-    }
+    if (!ready) return;
+    _source++;
+    _sourceTime = _decoded;
     if (_rendering) skippedLiveRenders++;
     _render(
       shown,
@@ -2485,14 +2802,19 @@ class ProbeController extends ChangeNotifier {
       final v = counts[p.$2 * width + p.$1];
       return coldPreview ? v.toDouble() : t.lookup(v);
     }
+
     final (int, int) newHot = (maxIndex % width, maxIndex ~/ width);
     final (int, int) newCold = (minIndex % width, minIndex ~/ width);
     final (int, int)? hot = _hotTarget;
-    if (hot == null || tempAt(hot).isNaN || tempAt(newHot) - tempAt(hot) > markerHysteresis) {
+    if (hot == null ||
+        tempAt(hot).isNaN ||
+        tempAt(newHot) - tempAt(hot) > markerHysteresis) {
       _hotTarget = newHot;
     }
     final (int, int)? cold = _coldTarget;
-    if (cold == null || tempAt(cold).isNaN || tempAt(cold) - tempAt(newCold) > markerHysteresis) {
+    if (cold == null ||
+        tempAt(cold).isNaN ||
+        tempAt(cold) - tempAt(newCold) > markerHysteresis) {
       _coldTarget = newCold;
     }
     hotMarker = _glide(hotMarker, _hotTarget!);
@@ -2532,29 +2854,6 @@ class ProbeController extends ChangeNotifier {
     return sum ~/ k;
   }
 
-  // Measurement and CPU palette buffers always remain at sensor resolution.
-  bool _superResolve(Uint16List counts, TemperatureTable t, double lo,
-      double span, Float32List? curve) {
-    double normalize(double temp) {
-      if (!temp.isFinite) return double.nan;
-      final n = ((temp - lo) / span).clamp(0.0, 1.0);
-      return curve == null ? n : PlateauEqualizer.evaluateCurve(curve, n);
-    }
-
-
-    for (int i = 0; i < _srInput.length; i++) {
-      final temp = t.values[counts[i].clamp(0, kTableSize - 1)];
-      _srInput[i] = normalize(temp);
-    }
-    final result = (_ai ??= ThermalAiSr(256, 192)).run(_srInput);
-
-    for (int i = 0; i < result.length; i++) {
-      final valid = _srInput[(i ~/ 1024) * 256 + (i % 512) ~/ 2].isFinite;
-      _srPixels[i] = packScalar16(valid ? result[i] : null);
-    }
-    return true;
-  }
-
   void _render(
     Uint16List counts,
     int w,
@@ -2578,43 +2877,31 @@ class ProbeController extends ChangeNotifier {
     final scalarPixels = buildScalar ? _scalarScratch : null;
     if (byTemperature) {
       final double span = math.max(hi - lo, 0.5);
-      final bird = enhanceMode == EnhanceMode.bird;
-      final useDde = (bird || enhanceMode == EnhanceMode.v2) && ddeStrength > .001;
-      if (useDde) {
+      if (enhanceMode == EnhanceMode.bird && ddeStrength > .001) {
         final int n = w * h;
         if (_tempScratch.length < n) {
           _tempScratch = Float32List(n);
           _normScratch = Float32List(n);
+          _noise = Float32List(n);
         }
         final Float32List temps = _tempScratch;
         final Float32List norms = _normScratch;
         for (int i = 0; i < n; i++) {
-          temps[i] = t.values[counts[i].clamp(0, kTableSize - 1)];
+          final c = counts[i].clamp(0, kTableSize - 1);
+          temps[i] = t.values[c];
+          _noise[i] = _meter.sigma[c];
         }
-        if (bird) {
-          _ddeFilter.enhanceBirdToNormalized(
-            warmRefTemp: _p85Temp,
-            temps: temps,
-            width: w,
-            height: h,
-            loTemp: lo,
-            hiTemp: hi,
-            strength: ddeStrength,
-            toneCurve: toneCurve,
-            outNormalized: norms,
-          );
-        } else {
-          _ddeFilter.enhanceToNormalized(
-            temps: temps,
-            width: w,
-            height: h,
-            loTemp: lo,
-            hiTemp: hi,
-            strength: ddeStrength,
-            toneCurve: toneCurve,
-            outNormalized: norms,
-          );
-        }
+        _ddeFilter.enhanceBirdToNormalized(
+          temps: temps,
+          noise: _noise,
+          width: w,
+          height: h,
+          loTemp: lo,
+          hiTemp: hi,
+          strength: ddeStrength,
+          toneCurve: toneCurve,
+          outNormalized: norms,
+        );
         for (int i = 0; i < n; i++) {
           final double norm = norms[i];
           if (norm.isNaN) {
@@ -2650,15 +2937,7 @@ class ProbeController extends ChangeNotifier {
         }
       }
     } else {
-      // Plain counts, auto-ranged over this frame.
-      int loC = coldPreview ? lo.round() : 1 << 30;
-      int hiC = coldPreview ? hi.round() : -1;
-      if (!coldPreview) {
-        for (final int v in counts) {
-          loC = math.min(loC, v);
-          hiC = math.max(hiC, v);
-        }
-      }
+      final loC = lo.round(), hiC = hi.round();
       final double span = math.max(1, hiC - loC).toDouble();
       for (int i = 0; i < w * h; i++) {
         double norm = ((counts[i] - loC) / span).clamp(0.0, 1.0);
@@ -2669,65 +2948,74 @@ class ProbeController extends ChangeNotifier {
         if (scalarPixels != null) scalarPixels[i] = packScalar16(norm);
       }
     }
-    final experimental = enhanceMode == EnhanceMode.ai;
-    final eligible = buildScalar && byTemperature && !coldPreview && w == 256 && h == 192;
-    final doubled = eligible && experimental &&
-        _superResolve(counts, t, lo, math.max(hi - lo, 0.5), toneCurve);
-    final int renderGen = _connectGen;
+    final connection = _connectGen;
+    final generation = ++_renderGeneration;
+    final source = _source;
+    final sourceTime = _sourceTime;
+    final started = _renderStarted = _elapsed;
     _renderDirty = false;
-    _rendering = true;
-    ui.Image? nextRgba;
-    ui.Image? nextScalar;
-    int pending = scalarPixels != null ? 2 : 1;
+    int pending = scalarPixels == null ? 1 : 2;
 
-    void finishOne() {
-      pending--;
-      if (pending > 0) return;
-      _rendering = false;
-      if (!_isCurrent(renderGen) || !streaming) {
-        nextRgba?.dispose();
-        nextScalar?.dispose();
-        _renderDirty = false;
+    Future<void> decode(Uint32List input, {bool scalar = false}) async {
+      final ui.Image next;
+      try {
+        next = await decodePixels(input.buffer.asUint8List(), w, h);
+      } catch (error) {
+        if (generation == _renderGeneration) {
+          _invalidateRender();
+          debugPrint('[probe] render decode failed: $error');
+        }
         return;
       }
+      if (generation != _renderGeneration) {
+        next.dispose();
+        return;
+      }
+      if (!_isCurrent(connection) ||
+          !streaming ||
+          _elapsed - started >= _stallTimeout) {
+        next.dispose();
+        _invalidateRender();
+        return;
+      }
+      if (scalar) {
+        _pendingScalar = next;
+      } else {
+        _pendingRgba = next;
+      }
+      if (--pending > 0) return;
+      _renderStarted = null;
       if (_renderDirty || activePalette != renderPalette) {
-        nextRgba?.dispose();
-        nextScalar?.dispose();
-        _renderDirty = false;
+        _invalidateRender();
         _reRenderCurrent();
         return;
       }
-      final bool firstImage = image == null;
+      final firstImage = image == null;
       image?.dispose();
-      image = nextRgba;
+      image = _pendingRgba;
       scalarImage?.dispose();
-      scalarImage = nextScalar;
+      scalarImage = _pendingScalar;
+      _pendingRgba = _pendingScalar = null;
+      // Palette-only redraws must never make an old sensor frame look live.
+      final fresh =
+          source > _publishedSource &&
+          sourceTime != null &&
+          _elapsed - sourceTime < _stallTimeout;
+      final resumed = fresh && streamStalled;
+      if (fresh) {
+        _heldColdFrame = false;
+        _publishedSource = source;
+        _published = _elapsed;
+        lastPublishedAt = _now();
+        streamStalled = false;
+        if (resumed && !busy) status = calibrationError ?? 'Streaming';
+      }
       frameTick.value++;
-      if (firstImage) notifyListeners();
+      if (firstImage || resumed) notifyListeners();
     }
 
-    ui.decodeImageFromPixels(
-      pixels.buffer.asUint8List(),
-      w,
-      h,
-      ui.PixelFormat.rgba8888,
-      (ui.Image img) {
-        nextRgba = img;
-        finishOne();
-      },
-    );
-    if (scalarPixels != null) {
-      ui.decodeImageFromPixels(
-        (doubled ? _srPixels : scalarPixels).buffer.asUint8List(),
-        doubled ? w * 2 : w,
-        doubled ? h * 2 : h,
-        ui.PixelFormat.rgba8888,
-        (ui.Image img) {
-          nextScalar = img;
-          finishOne();
-        },
-      );
-    }
+    unawaited(decode(pixels));
+    if (scalarPixels != null) unawaited(decode(scalarPixels, scalar: true));
   }
 
   // ---------------------------------------------------------------------
@@ -2804,7 +3092,9 @@ class ProbeController extends ChangeNotifier {
               'stdDev': s.stdDev,
               'centerCount': s.centerCount,
               'centerTemp': s.centerTemp.isFinite ? s.centerTemp : null,
-              'centerTempAlt': s.centerTempAlt.isFinite ? s.centerTempAlt : null,
+              'centerTempAlt': s.centerTempAlt.isFinite
+                  ? s.centerTempAlt
+                  : null,
               'minTemp': s.minTemp.isFinite ? s.minTemp : null,
               'maxTemp': s.maxTemp.isFinite ? s.maxTemp : null,
               'point': point == null ? null : <int>[point!.$1, point!.$2],
@@ -2899,7 +3189,6 @@ class ProbeController extends ChangeNotifier {
 
   @override
   void dispose() {
-    _ai?.dispose();
     _disposed = true;
     _usbRetry?.cancel();
     _connectGen++;
@@ -2911,6 +3200,7 @@ class ProbeController extends ChangeNotifier {
     overlayTick.dispose();
     frameTick.dispose();
     _pollTimer?.cancel();
+    _invalidateRender();
     _deviceEventsSub?.cancel();
     _streamErrorSub?.cancel();
     image?.dispose();

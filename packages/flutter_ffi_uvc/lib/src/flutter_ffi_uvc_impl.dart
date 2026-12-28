@@ -1474,6 +1474,14 @@ class FfiUvcCamera implements UvcCamera, Finalizable {
       _check(_bindings.uvc_ctrl_set(_s, controlId.nativeValue, value));
 
   @override
+  Future<void> setControlAsync(UvcControlId controlId, int value) async {
+    final result = await _awaitRequest(
+      _bindings.uvc_request_control(_s, controlId.nativeValue, value),
+    );
+    if (result != 0) _throwRequestFailure(result, 'Control cancelled');
+  }
+
+  @override
   UvcWhiteBalanceComponent? getWhiteBalanceComponent() => _readJsonObject(
     _bindings.uvc_get_white_balance_component_json,
     UvcWhiteBalanceComponent.fromJson,

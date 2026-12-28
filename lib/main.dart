@@ -35,7 +35,21 @@ class _T2sThermalAppState extends State<T2sThermalApp> {
   @override
   void initState() {
     super.initState();
-    controller.loadPreferences().then((_) => controller.autoConnect());
+    _startProbe();
+  }
+
+  Future<void> _startProbe() async {
+    try {
+      await controller.loadPreferences();
+    } catch (e) {
+      debugPrint('Probe preferences unavailable: ${e.runtimeType}');
+    }
+    if (!mounted) return;
+    try {
+      await controller.autoConnect();
+    } catch (e) {
+      debugPrint('Automatic connection failed: $e');
+    }
   }
 
   @override

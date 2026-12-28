@@ -1209,6 +1209,19 @@ class FlutterFfiUvcBindings {
   late final _uvc_ctrl_set = _uvc_ctrl_setPtr
       .asFunction<int Function(ffi.Pointer<uvc_session_t>, int, int)>();
 
+  int uvc_request_control(ffi.Pointer<uvc_session_t> session, int ctrl_id, int value) {
+    return _uvc_request_control(session, ctrl_id, value);
+  }
+
+  late final _uvc_request_controlPtr =
+      _lookup<
+        ffi.NativeFunction<
+          ffi.Int64 Function(ffi.Pointer<uvc_session_t>, ffi.Int, ffi.Int32)
+        >
+      >('uvc_request_control');
+  late final _uvc_request_control = _uvc_request_controlPtr
+      .asFunction<int Function(ffi.Pointer<uvc_session_t>, int, int)>();
+
   /// Compound controls that cannot be represented as a single integer value.
   int uvc_get_white_balance_component_json(
     ffi.Pointer<uvc_session_t> session,
@@ -1717,6 +1730,8 @@ const int UVC_REQUEST_STOP = 4;
 const int UVC_REQUEST_CLOSE = 5;
 
 const int UVC_REQUEST_DESTROY = 6;
+
+const int UVC_REQUEST_CONTROL = 7;
 
 const int UVC_VERIFY_NONE = 0;
 

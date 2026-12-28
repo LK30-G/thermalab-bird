@@ -5,7 +5,7 @@ enum ColdAction { normal, relative, hold, shutter }
 class T2ColdGuard {
   static const coldStart = 9920;
   static const _warm = 9916;
-  static const _maxHold = Duration(milliseconds: 160);
+  static const maxHold = Duration(milliseconds: 160);
   static const _stableFrames = 15;
 
   bool get active => _reference != null;
@@ -21,6 +21,7 @@ class T2ColdGuard {
 
   void reset({bool disconnected = true}) {
     _epoch++;
+    _sending = false;
     shutterFailed = false;
     _reference = null;
     _lastHigh = null;
@@ -30,20 +31,24 @@ class T2ColdGuard {
     _sent = false;
   }
 
-  // UVC control transfers are synchronous, but logging can re-enter listeners.
-  bool tryShutter(Duration now, bool Function() send, bool Function() current) {
+  bool get sending => _sending;
+  Future<bool> tryShutter(
+    Duration now,
+    Future<bool> Function() send,
+    bool Function() current,
+  ) async {
     if (_sending || !current()) return false;
     final epoch = _epoch;
     _sending = true;
     _lastShutter = now;
     try {
-      final ok = send();
+      final ok = await send();
       if (epoch != _epoch || !current()) return false;
       shutterFailed = active && !ok;
       if (active && _stable >= _stableFrames) _sent = ok;
       return ok;
     } finally {
-      _sending = false;
+      if (epoch == _epoch) _sending = false;
     }
   }
 
@@ -72,7 +77,7 @@ class T2ColdGuard {
       // The two phases also have *different spatial shading*. Retain the
       // high phase during fast alternation. Never wait indefinitely for it.
       if (high) _lastHigh = now;
-      if (low && _lastHigh != null && now - _lastHigh! < _maxHold) {
+      if (low && _lastHigh != null && now - _lastHigh! < maxHold) {
         return ColdAction.hold;
       }
     } else if (fpaRaw <= _warm) {
