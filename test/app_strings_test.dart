@@ -203,8 +203,10 @@ void main() {
         ('Highlight', '高亮带'),
         ('Shutter', '快门校准'),
         ('Dual camera', '双摄寻鸟'),
+        ('RAW capture', 'RAW 抓帧'),
       ];
       const short = {
+        QuickAction.rawCapture: ('RAW', 'RAW'),
         QuickAction.enhanceMode: ('SR', '超分'),
         QuickAction.dualCamera: ('Dual', '双摄'),
         QuickAction.plateauHe: ('Sky', '动态均衡'),

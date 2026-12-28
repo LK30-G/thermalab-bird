@@ -622,15 +622,70 @@ class _RecordingSharingPage extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) => ListenableBuilder(
-    listenable: Listenable.merge([capture, capture.csv]),
+    listenable: Listenable.merge([
+      capture,
+      capture.csv,
+      capture.controller,
+      capture.controller.rawCapture,
+    ]),
     builder: (context, _) {
       final l = AppStrings.of(context);
+      final c = capture.controller;
+      final raw = c.rawCapture;
+      final last = raw.last;
       final csv = capture.csv;
       final url = capture.streamUrl;
       final pin = capture.streamPin;
       return _SettingsScaffold(
         title: l.text('Recording & sharing'),
         children: [
+          _SettingsGroup(
+            title: l.text('RAW capture'),
+            icon: Icons.raw_on,
+            children: [
+              ListTile(
+                title: Text(l.text('Capture RAW frame')),
+                subtitle: Text(
+                  l.text(
+                    c.canCaptureRaw
+                        ? 'Hold the RAW shortcut to record. Tap to stop.'
+                        : 'Connect a camera and wait for live frames',
+                  ),
+                ),
+                enabled: c.canCaptureRaw && !raw.busy,
+                onTap: () => c.startRaw(sequence: false),
+              ),
+              ListTile(
+                leading: Icon(
+                  raw.recording ? Icons.stop : Icons.fiber_manual_record,
+                ),
+                title: Text(
+                  l.text(
+                    raw.recording
+                        ? 'Stop RAW recording'
+                        : 'Record 5-second RAW sequence',
+                  ),
+                ),
+                enabled: raw.recording || (c.canCaptureRaw && !raw.busy),
+                onTap: () {
+                  if (raw.recording) {
+                    raw.stop();
+                  } else {
+                    c.startRaw(sequence: true);
+                  }
+                },
+                subtitle: raw.error != null
+                    ? Text(l.text('RAW save failed'))
+                    : raw.busy && !raw.recording
+                    ? Text(l.text('Saving RAW…'))
+                    : last == null
+                    ? null
+                    : SelectableText(
+                        l.text('{0} · {1} frames', [last.path, last.count]),
+                      ),
+              ),
+            ],
+          ),
           _SettingsGroup(
             title: l.text('Temperature log (CSV)'),
             icon: Icons.description_outlined,

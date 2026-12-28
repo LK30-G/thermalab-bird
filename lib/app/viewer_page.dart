@@ -113,6 +113,13 @@ class _ViewerPageState extends State<ViewerPage> with WidgetsBindingObserver {
         binding.lifecycleState == null ||
         binding.lifecycleState == AppLifecycleState.resumed;
     if (!_foreground) c.setUsbForeground(false);
+    capture.addListener(_tasksChanged);
+    capture.csv.addListener(_tasksChanged);
+    c.rawCapture.addListener(_rawChanged);
+    c.updateLifecycle(
+      binding.lifecycleState,
+      active: capture.needsThermalFrames,
+    );
     binding.addObserver(this);
     _keys.setMethodCallHandler((call) async {
       if (_keysEnabled && _canCaptureVolumeKeys) {
@@ -142,17 +149,50 @@ class _ViewerPageState extends State<ViewerPage> with WidgetsBindingObserver {
     }
   }
 
+  void _tasksChanged() =>
+      c.updateLifecycle(null, active: capture.needsThermalFrames);
+
+  void _rawChanged() {
+    _tasksChanged();
+    final raw = c.rawCapture;
+    if (!mounted || raw.busy) return;
+    final l = AppStrings.of(context);
+    final saved = raw.last;
+    _toast(
+      null,
+      raw.error != null || saved == null
+          ? l.text('RAW save failed')
+          : l.text('{0} · {1} frames', [
+              saved.path.split('/').last,
+              saved.count,
+            ]),
+    );
+  }
+
+  void _rawAction(bool sequence) {
+    if (c.rawCapture.recording) {
+      unawaited(c.rawCapture.stop());
+    } else if (!c.rawCapture.busy && !c.startRaw(sequence: sequence)) {
+      _toast(null, 'Connect a camera and wait for live frames');
+    }
+  }
+
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
     if (!mounted) return;
     _foreground = state == AppLifecycleState.resumed;
     c.setUsbForeground(_foreground);
+    c.updateLifecycle(state, active: capture.needsThermalFrames);
     _setKeyCapture(_canCaptureVolumeKeys);
   }
 
   @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
+    capture.removeListener(_tasksChanged);
+    capture.csv.removeListener(_tasksChanged);
+    c.rawCapture.removeListener(_rawChanged);
+    unawaited(c.rawCapture.stop());
     _setKeyCapture(false);
     _keys.setMethodCallHandler(null);
     c.removeListener(_guardRear);
@@ -375,6 +415,7 @@ class _ViewerPageState extends State<ViewerPage> with WidgetsBindingObserver {
         c,
         capture,
         capture.csv,
+        c.rawCapture,
         camera,
         _rearProbe,
       ]),
@@ -815,6 +856,11 @@ class _ViewerPageState extends State<ViewerPage> with WidgetsBindingObserver {
         _rearProbe.running,
         _rearProbe.toggle,
       ),
+      QuickAction.rawCapture => (
+        c.rawCapture.recording ? '■ RAW' : name,
+        c.rawCapture.recording,
+        () => _rawAction(false),
+      ),
       QuickAction.shutter => (
         name,
         false,
@@ -881,6 +927,10 @@ class _ViewerPageState extends State<ViewerPage> with WidgetsBindingObserver {
 
   void _actionMenu(QuickAction action) {
     HapticFeedback.mediumImpact();
+    if (action == QuickAction.rawCapture) {
+      _rawAction(true);
+      return;
+    }
     setState(() => _menu = action);
   }
 
@@ -990,6 +1040,7 @@ class _ViewerPageState extends State<ViewerPage> with WidgetsBindingObserver {
       case QuickAction.fixedScale:
       case QuickAction.nightUi:
       case QuickAction.dualCamera:
+      case QuickAction.rawCapture:
         toggle();
     }
     // Scroll along the physical shortcut rail, even when labels turn sideways.

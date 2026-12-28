@@ -132,8 +132,12 @@ class FfiUvcCamera implements UvcCamera, Finalizable {
     _dartLastError = null;
     _forgetOpenedDevice();
     unawaited(
-      _awaitRequest(_bindings.uvc_request_close(_s)).then((_) {
+      _awaitDrain(_bindings.uvc_request_close(_s), 'detach').then((_) {
         if (!_disposed) _afterClosed();
+      }, onError: (Object error) {
+        if (!_disposed) {
+          _streamErrorController.add(UvcStreamError(message: error.toString()));
+        }
       }),
     );
   }
@@ -729,12 +733,25 @@ class FfiUvcCamera implements UvcCamera, Finalizable {
     return _closeDevice();
   }
 
+  // Includes time queued behind an earlier operation. Never close native
+  // callables here. Dispose queues destruction behind the actual drain.
+  Future<int> _awaitDrain(int id, String stage) async {
+    final result = await _awaitRequest(id).timeout(
+      const Duration(seconds: 2),
+      onTimeout: () => UvcErrorCode.timeout.nativeValue,
+    );
+    if (result == UvcErrorCode.timeout.nativeValue) {
+      throw TimeoutException('USB $stage timed out');
+    }
+    return result;
+  }
+
   Future<void> _closeDevice() async {
     if (_disposed) return;
     _dartLastError = null;
     _forgetOpenedDevice();
     _resetStallTracking();
-    final int result = await _awaitRequest(_bindings.uvc_request_close(_s));
+    final int result = await _awaitDrain(_bindings.uvc_request_close(_s), 'close');
     if (_disposed) return;
     if (result != 0) _throwRequestFailure(result, null);
     _afterClosed();
@@ -970,7 +987,7 @@ class FfiUvcCamera implements UvcCamera, Finalizable {
     if (_disposed) return;
     _dartLastError = null;
     _resetStallTracking();
-    await _awaitRequest(_bindings.uvc_request_stop(_s));
+    await _awaitDrain(_bindings.uvc_request_stop(_s), 'stop');
     if (_disposed) return;
     _resetPreviewState();
   }

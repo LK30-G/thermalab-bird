@@ -400,7 +400,10 @@ void main() {
   ) async {
     final (:c, :prefs, capture: _) = await _mount(tester);
     await _tap(tester, 'Viewer shortcuts');
-    expect(find.byType(CheckboxListTile), findsNWidgets(12));
+    expect(
+      find.byType(CheckboxListTile),
+      findsNWidgets(QuickAction.values.length),
+    );
     await tester.tap(find.widgetWithText(CheckboxListTile, 'Palette'));
     await tester.pumpAndSettle();
     expect(prefs.getStringList('quickActions'), isNot(contains('palette')));
@@ -460,6 +463,22 @@ void main() {
     (tester) async {
       final (:capture, :prefs, c: _) = await _mount(tester);
       await _tap(tester, 'Recording & sharing');
+      expect(
+        tester
+            .widget<ListTile>(
+              find.widgetWithText(ListTile, 'Capture RAW frame'),
+            )
+            .enabled,
+        isFalse,
+      );
+      expect(
+        tester
+            .widget<ListTile>(
+              find.widgetWithText(ListTile, 'Record 5-second RAW sequence'),
+            )
+            .enabled,
+        isFalse,
+      );
       await _tap(tester, 'CSV logging');
       await _tap(tester, '5 s');
       expect(prefs.getBool('csvEnabled'), isTrue);
@@ -470,6 +489,7 @@ void main() {
       expect(find.textContaining('Live stream failed:'), findsOneWidget);
       capture.liveServer.failStart = false;
       await _tap(tester, 'Stream to browsers');
+      expect(capture.needsThermalFrames, isTrue);
       await _tap(tester, 'Allow remote control');
       await _tap(tester, '25 fps');
       expect(prefs.containsKey('streaming'), isFalse);

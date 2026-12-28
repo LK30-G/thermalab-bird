@@ -29,6 +29,7 @@ import 'package:t2s_thermal/app/scene_builder.dart';
 import 'package:t2s_thermal/app/viewer_page.dart';
 import 'package:t2s_thermal/capture/capture_service.dart';
 import 'package:t2s_thermal/capture/csv_logger.dart';
+import 'package:t2s_thermal/capture/raw_capture.dart';
 import 'package:t2s_thermal/overlay/overlay_engine.dart';
 import 'package:t2s_thermal/overlay/visible_camera.dart';
 import 'package:t2s_thermal/probe/probe_controller.dart';
@@ -88,6 +89,8 @@ class _PollingCamera extends _TestUvcCamera {
 
   @override
   Future<void> openUsbDevice(int deviceId) async {}
+  @override
+  Future<void> closeUsbDevice() async {}
 
   @override
   List<UvcCameraMode> supportedModes() => [mode];
@@ -134,7 +137,7 @@ class _InactiveVisibleCamera extends VisibleCamera {
 }
 
 class _StreamingController extends ProbeController {
-  _StreamingController() : super(camera: _TestUvcCamera()) {
+  _StreamingController({super.rawCapture}) : super(camera: _TestUvcCamera()) {
     final recorder = ui.PictureRecorder();
     ui.Canvas(recorder).drawColor(Colors.black, ui.BlendMode.src);
     final picture = recorder.endRecording();
@@ -206,6 +209,16 @@ class _StreamingController extends ProbeController {
   }
 }
 
+class _ToggleCsv extends CsvLogger {
+  _ToggleCsv(super.controller);
+  @override
+  bool recording = false;
+  void change(bool active) {
+    recording = active;
+    notifyListeners();
+  }
+}
+
 class _LiveCaptureService extends CaptureService {
   _LiveCaptureService(super.controller, super.csv, super.camera);
 
@@ -233,6 +246,60 @@ class _TestShare extends SharePlatform {
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
+
+  testWidgets(
+    'RAW shortcut taps once, holds to record, tap stops and idle background pauses',
+    (tester) async {
+      SharedPreferences.setMockInitialValues({'shadingHintShown': true});
+      var storage = Completer<Directory>();
+      final raw = RawCapture(directory: () => storage.future);
+      final c = _StreamingController(rawCapture: raw)
+        ..quickActions = [QuickAction.rawCapture];
+      final csv = _ToggleCsv(c);
+      final camera = _InactiveVisibleCamera();
+      final capture = CaptureService(c, csv, camera);
+      final overlay = OverlayEngine(c, camera);
+      addTearDown(() {
+        overlay.dispose();
+        capture.dispose();
+        csv.dispose();
+        camera.dispose();
+        c.dispose();
+      });
+      await tester.pumpWidget(
+        MaterialApp(
+          home: ViewerPage(controller: c, capture: capture, overlay: overlay),
+        ),
+      );
+      await tester.pumpAndSettle();
+      final key = find.byKey(const ValueKey(QuickAction.rawCapture));
+      await tester.tap(key);
+      expect(raw.accepting, isTrue);
+      expect(raw.recording, isFalse);
+      storage.completeError(FileSystemException('offline'));
+      await tester.pumpAndSettle();
+      storage = Completer<Directory>();
+      await tester.longPress(key);
+      await tester.pump();
+      expect(find.text('■ RAW'), findsOneWidget);
+      expect(raw.recording, isTrue);
+      expect(capture.needsThermalFrames, isTrue);
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.hidden);
+      expect(c.pollingPaused, isFalse);
+      csv.change(true);
+      await tester.tap(key);
+      expect(raw.recording, isFalse);
+      expect(c.pollingPaused, isFalse);
+      csv.change(false);
+      expect(c.pollingPaused, isTrue);
+      c.streaming = false;
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+      c.setUsbForeground(false);
+      storage.completeError(FileSystemException('offline'));
+      await tester.pumpAndSettle();
+      expect(c.pollingPaused, isFalse);
+    },
+  );
 
   for (final night in [false, true]) {
     testWidgets('stream recovery actions in all rotations, night=$night', (

@@ -1,10 +1,13 @@
 import 'dart:async';
+import 'dart:convert';
+import 'dart:io';
 import 'dart:typed_data';
 import 'dart:ui' as ui;
 
 import 'package:flutter_ffi_uvc/flutter_ffi_uvc.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+import 'package:t2s_thermal/capture/raw_capture.dart';
 import 'package:t2s_thermal/probe/probe_controller.dart';
 import 'package:t2s_thermal/render/thermal_enhance.dart';
 import 'package:t2s_thermal/t2s/t2s_commands.dart';
@@ -39,6 +42,15 @@ class _Camera implements UvcCamera {
   Completer<void>? openGate;
   Completer<void>? previewGate;
   Completer<void>? stopGate;
+  Completer<void>? closeGate;
+  bool disposed = false;
+  int polls = 0;
+  @override
+  Future<void> dispose() async {
+    await stopGate?.future;
+    await closeGate?.future;
+    disposed = true;
+  }
   Completer<void>? listGate;
   @override
   Stream<UvcDeviceEvent> get deviceEvents => const Stream.empty();
@@ -66,7 +78,10 @@ class _Camera implements UvcCamera {
   }
 
   @override
-  Future<void> closeUsbDevice() async => openedDeviceId = null;
+  Future<void> closeUsbDevice() async {
+    await closeGate?.future;
+    openedDeviceId = null;
+  }
   @override
   Future<void> stopPreview() async {
     await stopGate?.future;
@@ -103,7 +118,10 @@ class _Camera implements UvcCamera {
   }
 
   @override
-  UvcRawFrame? copyLatestRawFrame() => raw;
+  UvcRawFrame? copyLatestRawFrame() {
+    polls++;
+    return raw;
+  }
   void publish(int seq, {bool bad = false}) {
     raw = UvcRawFrame(
       frameFormat: 3,
@@ -172,10 +190,13 @@ void main() {
 
   ProbeController controller(
     WidgetTester tester, {
+    _Camera? replacement,
     bool failShutter = false,
     Future<ui.Image> Function()? decode,
   }) => ProbeController(
     camera: camera,
+    cameraFactory: () =>
+        replacement ?? (throw StateError("unexpected replacement")),
     now: tester.binding.clock.now,
     monotonic: () => ms(tester.binding.clock.now().millisecondsSinceEpoch),
     decodePixels: (_, _, _) async =>
@@ -503,6 +524,164 @@ void main() {
     camera.publishT2(2, 5530, fpa: 9700);
     await tester.pump(ms(40));
   }
+
+  for (final stop in [true, false]) {
+    testWidgets(
+      'late ${stop ? "stop" : "close"} drains behind a fresh session',
+      (tester) async {
+        final replacement = _Camera();
+        addTearDown(replacement.errors.close);
+        final c = controller(tester, replacement: replacement);
+        addTearDown(c.dispose);
+        await startV1(tester, c);
+        final gate = Completer<void>();
+        if (stop) {
+          camera.stopGate = gate;
+        } else {
+          camera.closeGate = gate;
+        }
+        final closing = c.disconnect();
+        await tester.pump();
+        await tester.pump(ms(2210));
+        await closing;
+        expect(c.status, contains('timed out'));
+        expect(camera.disposed, isFalse);
+        final opening = c.connect(device(2, v1: true));
+        replacement.publish(1);
+        await tester.pump();
+        await tester.pump(ms(200));
+        await opening;
+        expect(replacement.openedDeviceId, 2);
+        expect(c.streaming, isTrue);
+        gate.complete();
+        await tester.pump();
+        expect(camera.disposed, isTrue);
+        expect(replacement.isPreviewing, isTrue);
+        expect(c.device?.deviceId, 2);
+      },
+    );
+  }
+
+  testWidgets(
+    'inactive keeps polling, hidden freezes, resumed skips the sleep gap',
+    (tester) async {
+      final c = controller(tester);
+      addTearDown(c.dispose);
+      await startV1(tester, c);
+      c.updateLifecycle(ui.AppLifecycleState.inactive, active: false);
+      final before = camera.polls;
+      await tester.pump(ms(80));
+      expect(camera.polls, before + 2);
+      c.updateLifecycle(ui.AppLifecycleState.hidden, active: false);
+      final tick = c.frameTick.value;
+      final gaps = c.sequenceGaps;
+      camera.publishT2(1000, 5530, fpa: 9700);
+      await tester.pump(ms(10000));
+      expect(c.frameTick.value, tick);
+      expect(camera.polls, before + 2);
+      expect(c.streaming, isTrue);
+      c.updateLifecycle(ui.AppLifecycleState.resumed, active: false);
+      await tester.pump();
+      expect(c.frameTick.value, greaterThan(tick));
+      expect(c.sequenceGaps, gaps);
+      expect(c.streamStalled, isFalse);
+      await tester.pump(ms(1960));
+      expect(c.streamStalled, isFalse);
+      await tester.pump(ms(40));
+      expect(c.streamStalled, isTrue);
+    },
+  );
+
+  testWidgets(
+    'last background task pauses polling until another task or resume',
+    (tester) async {
+      final c = controller(tester);
+      addTearDown(c.dispose);
+      await startV1(tester, c);
+      c.updateLifecycle(ui.AppLifecycleState.paused, active: true);
+      final before = camera.polls;
+      await tester.pump(ms(80));
+      expect(camera.polls, before + 2);
+      c.updateLifecycle(null, active: false);
+      c.updateLifecycle(ui.AppLifecycleState.inactive, active: false);
+      await tester.pump(ms(5000));
+      expect(camera.polls, before + 2);
+      c.updateLifecycle(null, active: true);
+      expect(camera.polls, before + 3);
+      expect(c.streamStalled, isFalse);
+      c.updateLifecycle(null, active: false);
+      await c.disconnect();
+      c.updateLifecycle(ui.AppLifecycleState.resumed, active: false);
+      expect(c.streaming, isFalse);
+      expect(camera.polls, before + 3);
+    },
+  );
+
+  testWidgets('RAW actions reject an absent camera', (tester) async {
+    final c = controller(tester);
+    addTearDown(c.dispose);
+    expect(c.startRaw(sequence: false), isFalse);
+    expect(c.startRaw(sequence: true), isFalse);
+    expect(c.rawCapture.busy, isFalse);
+  });
+
+  testWidgets('resume detects an unplug missed in background and rescans', (
+    tester,
+  ) async {
+    final c = controller(tester);
+    addTearDown(c.dispose);
+    await startV1(tester, c);
+    c.updateLifecycle(ui.AppLifecycleState.paused, active: false);
+    camera.emptyScans = 1;
+    c.updateLifecycle(ui.AppLifecycleState.resumed, active: false);
+    await tester.pump();
+    await tester.pump(ms(200));
+    expect(camera.opens, 2);
+    expect(c.streaming, isTrue);
+  });
+
+  test(
+    'disconnect seals a live RAW sequence with camera and filter metadata',
+    () async {
+      final dir = await Directory.systemTemp.createTemp('raw-stream');
+      final raw = RawCapture(directory: () async => dir);
+      final c = ProbeController(
+        camera: camera,
+        rawCapture: raw,
+        rawModeDelay: Duration.zero,
+        settleDelay: ms(80),
+        decodePixels: (_, _, _) async => newImage(),
+      );
+      try {
+        camera.publishT2(1, 5530);
+        await c.connect(device(1, v1: true));
+        expect(c.startRaw(sequence: true), isTrue);
+        final received = c.framesReceived;
+        camera.publishT2(2, 5600);
+        while (c.framesReceived == received && raw.recording) {
+          await Future<void>.delayed(ms(10));
+        }
+        await c.disconnect();
+        expect(raw.recording, isFalse);
+        await raw.stop();
+        final path = raw.last!.path;
+        final frames = await RawCapture.read(File(path));
+        expect(frames.single.bytes, camera.raw!.bytes);
+        final index = jsonDecode(
+          await File(path.replaceFirst('.rawseq', '.json')).readAsString(),
+        );
+        final meta = index['frames'].single;
+        expect(meta['revision'], 'v1');
+        expect(meta['maxSlope'], 2.2);
+        expect(meta['telemetry']['shutterRaw'], 2866);
+        expect(meta['imageHeight'], 192);
+      } finally {
+        c.dispose();
+        await raw.stop();
+        await dir.delete(recursive: true);
+      }
+    },
+  );
 
   testWidgets('duplicate sequence stalls at two seconds and resumes', (
     tester,

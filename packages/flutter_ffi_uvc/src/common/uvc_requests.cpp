@@ -22,6 +22,7 @@
 #include <cstdio>
 #include <cstring>
 #include <deque>
+#include <future>
 #include <map>
 #include <memory>
 #include <mutex>
@@ -496,11 +497,22 @@ void WorkerMain(std::shared_ptr<State> state) {
           result = uvc_ctrl_set(st.session, r.ctrl_id, r.value);
           break;
         case UVC_REQUEST_STOP:
-          uvc_stop_preview(st.session);
+        case UVC_REQUEST_CLOSE: {
+          // Report the deadline once, while retaining exclusive ownership
+          // on this session's queue. Destroy cannot overtake a late drain.
+          auto drain = std::async(std::launch::async, [&] {
+            if (r.op == UVC_REQUEST_STOP) uvc_stop_preview(st.session);
+            else CloseDeviceAndRelease(st);
+          });
+          if (drain.wait_for(std::chrono::milliseconds(1500)) ==
+              std::future_status::timeout) {
+            Complete(st, r, -7);  // UVC_ERROR_TIMEOUT
+            drain.wait();
+            continue;
+          }
+          drain.get();
           break;
-        case UVC_REQUEST_CLOSE:
-          CloseDeviceAndRelease(st);
-          break;
+        }
         default:
           result = kErrorInvalidParam;
       }

@@ -13,7 +13,8 @@ enum QuickAction {
   nightUi,
   highlight,
   shutter,
-  dualCamera;
+  dualCamera,
+  rawCapture;
 
   IconData get icon => metadata.icon;
 
@@ -68,6 +69,11 @@ enum QuickAction {
       icon: Icons.shutter_speed,
       name: 'Shutter',
       short: 'Shutter',
+    ),
+    QuickAction.rawCapture => (
+      icon: Icons.raw_on,
+      name: 'RAW capture',
+      short: 'RAW',
     ),
     QuickAction.dualCamera => (
       icon: Icons.switch_video_outlined,

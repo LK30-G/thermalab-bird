@@ -1684,7 +1684,9 @@ FFI_PLUGIN_EXPORT int uvc_open_fd(uvc_session_t *s, int fd) {
   pthread_mutex_unlock(&s->mutex);
 
   if (should_stop_streaming) {
+    UVC_LOGI("UVC_NATIVE", "session=%llu %s draining", (unsigned long long)s->id, __func__);
     uvc_stop_streaming(devh_to_stop);
+    UVC_LOGI("UVC_NATIVE", "session=%llu %s drained", (unsigned long long)s->id, __func__);
     pthread_mutex_unlock(&s->usb_mutex);
   }
 
@@ -1796,7 +1798,9 @@ FFI_PLUGIN_EXPORT int uvc_start_preview(
   pthread_mutex_unlock(&s->mutex);
 
   if (should_stop_streaming) {
+    UVC_LOGI("UVC_NATIVE", "session=%llu %s draining", (unsigned long long)s->id, __func__);
     uvc_stop_streaming(devh_to_stop);
+    UVC_LOGI("UVC_NATIVE", "session=%llu %s drained", (unsigned long long)s->id, __func__);
     pthread_mutex_unlock(&s->usb_mutex);
   }
 
@@ -2211,7 +2215,9 @@ FFI_PLUGIN_EXPORT void uvc_stop_preview(uvc_session_t *s) {
 
   if (should_stop_streaming) {
     UVC_LOGD("UVC_NATIVE", "uvc_stop_preview before uvc_stop_streaming");
+    UVC_LOGI("UVC_NATIVE", "session=%llu %s draining", (unsigned long long)s->id, __func__);
     uvc_stop_streaming(devh_to_stop);
+    UVC_LOGI("UVC_NATIVE", "session=%llu %s drained", (unsigned long long)s->id, __func__);
     UVC_LOGD("UVC_NATIVE", "uvc_stop_preview after uvc_stop_streaming");
     pthread_mutex_unlock(&s->usb_mutex);
   }
@@ -2249,7 +2255,9 @@ FFI_PLUGIN_EXPORT void uvc_close_device(uvc_session_t *s) {
   pthread_mutex_unlock(&s->mutex);
 
   if (should_stop_streaming) {
+    UVC_LOGI("UVC_NATIVE", "session=%llu %s draining", (unsigned long long)s->id, __func__);
     uvc_stop_streaming(devh_to_stop);
+    UVC_LOGI("UVC_NATIVE", "session=%llu %s drained", (unsigned long long)s->id, __func__);
     pthread_mutex_unlock(&s->usb_mutex);
   }
 
