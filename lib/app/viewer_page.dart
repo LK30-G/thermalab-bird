@@ -2391,8 +2391,8 @@ class _ToolButton extends StatelessWidget {
           icon,
           color: fg,
           size: compact ? 21 : 24,
-          fill: active ? 1 : 0,
-          weight: 400,
+          fill: 0,
+          weight: active ? 500 : 400,
           opticalSize: compact ? 20 : 24,
         );
     final well = BoxDecoration(

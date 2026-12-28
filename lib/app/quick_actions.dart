@@ -26,7 +26,7 @@ enum QuickAction {
       short: 'Palette',
     ),
     QuickAction.enhanceMode => (
-      icon: Symbols.hd_rounded,
+      icon: Symbols.auto_awesome_rounded,
       name: 'Super-res',
       short: 'SR',
     ),
@@ -66,7 +66,7 @@ enum QuickAction {
       short: 'Night',
     ),
     QuickAction.highlight => (
-      icon: Symbols.whatshot_rounded,
+      icon: Symbols.local_fire_department_rounded,
       name: 'Highlight',
       short: 'Heat',
     ),
@@ -81,7 +81,7 @@ enum QuickAction {
       short: 'RAW',
     ),
     QuickAction.dualCamera => (
-      icon: Symbols.switch_video_rounded,
+      icon: Symbols.cameraswitch_rounded,
       name: 'Dual camera',
       short: 'Dual',
     ),

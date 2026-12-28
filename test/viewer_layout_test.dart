@@ -1836,14 +1836,22 @@ void main() {
           await tester.tap(last);
           expect(c.shutterCalls, 1);
           final highlight = find.byKey(const ValueKey(QuickAction.highlight));
+          final flame = find.descendant(
+            of: highlight,
+            matching: find.byIcon(Symbols.local_fire_department_rounded),
+          );
           await tester.runAsync(() => c.setHighlightSpan(.25));
           await tester.pumpAndSettle();
           await tester.tap(highlight);
           await tester.pumpAndSettle();
           expect(c.highlightSpan, 0);
+          expect(tester.widget<Icon>(flame).fill, 0);
+          expect(tester.widget<Icon>(flame).weight, 400);
           await tester.tap(highlight);
           await tester.pumpAndSettle();
           expect(c.highlightSpan, .25);
+          expect(tester.widget<Icon>(flame).fill, 0);
+          expect(tester.widget<Icon>(flame).weight, 500);
 
           await tester.tap(image);
           await tester.pump(const Duration(milliseconds: 60));

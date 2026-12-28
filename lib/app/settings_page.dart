@@ -786,7 +786,7 @@ class _DeviceCalibrationPage extends StatelessWidget {
             children: [
               if (rear != null)
                 ListTile(
-                  leading: const _RowIcon(Symbols.switch_video_rounded),
+                  leading: const _RowIcon(Symbols.cameraswitch_rounded),
                   title: Text(l.text('Dual camera diagnostics')),
                   subtitle: Text(
                     l.text('Camera capabilities and connection log'),

@@ -1,7 +1,15 @@
 import 'package:flutter_test/flutter_test.dart';
+import 'package:material_symbols_icons/symbols.dart';
 import 'package:t2s_thermal/app/quick_actions.dart';
 
 void main() {
+  test('viewer shortcuts use the selected rounded symbols', () {
+    expect(QuickAction.enhanceMode.icon, Symbols.auto_awesome_rounded);
+    expect(QuickAction.highlight.icon, Symbols.local_fire_department_rounded);
+    expect(QuickAction.plateauHe.icon, Symbols.filter_hdr_rounded);
+    expect(QuickAction.dualCamera.icon, Symbols.cameraswitch_rounded);
+  });
+
   test('missing preference defaults to five shortcuts without RAW', () {
     expect(QuickAction.encode(QuickAction.decode(null)), [
       'palette',
