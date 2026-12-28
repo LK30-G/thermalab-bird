@@ -32,13 +32,13 @@ void main() {
   test('super-resolution names distinguish panel and shortcuts', () {
     for (final (mode, zh, full, compact) in [
       (EnhanceMode.off, '原图', 'Off', 'Off'),
-      (EnhanceMode.v1, '超分·柔和', 'Smooth SR', 'Smooth'),
-      (EnhanceMode.bird, '超分·观鸟', 'Bird SR', 'Bird SR'),
+      (EnhanceMode.v1, '常规超分', 'Smooth SR', 'Smooth'),
+      (EnhanceMode.bird, '观鸟超分', 'Bird SR', 'Bird SR'),
     ]) {
       expect(chinese.enhanceLabel(mode), zh);
       expect(chinese.enhanceLabel(mode, compact: true), switch (mode) {
         EnhanceMode.off => '原图',
-        EnhanceMode.v1 => '柔光超分',
+        EnhanceMode.v1 => '常规超分',
         EnhanceMode.bird => '观鸟超分',
       });
       expect(english.enhanceLabel(mode), full);
@@ -50,7 +50,7 @@ void main() {
     expect(english.text('Bird'), 'Bird');
     expect(chinese.text('Bird'), '观鸟');
     expect(english.text('Target boost {0}%', [60]), 'Target boost 60%');
-    expect(chinese.text('Target boost {0}%', [60]), '热斑增强 60%');
+    expect(chinese.text('Target boost {0}%', [60]), '热源增强 60%');
   });
 
   test('all translations are populated and preserve numbered placeholders', () {
@@ -154,9 +154,9 @@ void main() {
     const translations = {
       'Camera stream stalled': '热像画面已断流',
       'Camera stream lost': '热像流连接已断开',
-      'Raw mode command failed': '原始模式命令发送失败',
-      'Camera frames could not be decoded': '热像帧无法解码',
-      'No frames received from camera': '未收到热像仪画面帧',
+      'Raw mode command failed': '切换原始数据模式失败',
+      'Camera frames could not be decoded': '热像画面解析失败',
+      'No frames received from camera': '未收到热像仪画面',
       'Shutter calibration failed': '快门校准失败',
       'Camera is busy': '热像仪正忙',
       'Camera disconnected': '热像仪已断开',
@@ -206,24 +206,24 @@ void main() {
     () {
       const names = [
         ('Palette', '滤镜'),
-        ('Super-res', '超分算法'),
-        ('Anti-sky', '动态均衡'),
+        ('Super-res', '超分'),
+        ('Anti-sky', '天空压制'),
         ('Crosshair', '电子准星'),
         ('Screen orientation', '屏幕方向'),
         ('AE lock', '锁温标'),
         ('Zoom', '变焦'),
         ('Focus assist', '对焦辅助'),
         ('Night vision UI', '夜观暗红界面'),
-        ('Highlight', '高亮带'),
+        ('Highlight', '高温高亮'),
         ('Shutter', '快门校准'),
-        ('Dual camera', '双摄寻鸟'),
+        ('Dual camera', '后置镜头'),
         ('RAW capture', 'RAW 抓帧'),
       ];
       const short = {
         QuickAction.rawCapture: ('RAW', 'RAW'),
         QuickAction.enhanceMode: ('SR', '超分'),
-        QuickAction.dualCamera: ('Dual', '双摄'),
-        QuickAction.plateauHe: ('Sky', '动态均衡'),
+        QuickAction.dualCamera: ('Dual', '后置'),
+        QuickAction.plateauHe: ('Sky', '天空压制'),
         QuickAction.crosshair: ('Aim', '准星'),
         QuickAction.highlight: ('Heat', '高亮'),
         QuickAction.orientation: ('Turn', '方向'),
@@ -243,26 +243,26 @@ void main() {
         ('Visible alignment ring', '可见光定位圆'),
         (
           'Visible preview only. Drag in the viewer editor to calibrate. Never saved to photos or video.',
-          '仅显示在可见光画面，可在主界面编辑中拖动校准，不写入照片或录像。',
+          '只显示在后置镜头画面里，点主界面编辑可拖动对齐，不会拍进照片或录像。',
         ),
         ('Alignment ring position', '定位圆位置'),
-        ('Centered · Open dual camera and tap Edit to calibrate', '居中 · 开启双摄后点右上角编辑可校准'),
-        ('Calibrated · Open dual camera and tap Edit to adjust', '已手动校准 · 开启双摄后点右上角编辑可重调'),
+        ('Centered · Open dual camera and tap Edit to calibrate', '居中 · 开启后置镜头后，点右上角编辑可校准'),
+        ('Calibrated · Open dual camera and tap Edit to adjust', '已手动校准 · 开启后置镜头后，点右上角编辑可重调'),
         ('Reset', '复位'),
         ('Alignment ring', '定位圆'),
         ('Calibrate ring', '校准位置'),
         ('Centre ring', '复位居中'),
-        ('Drag the ring to align with the thermal crosshair. Turn calibration off or tap Done to lock.', '在可见光主画面拖动圆圈对齐热像准星，关闭或点完成锁定。'),
+        ('Drag the ring to align with the thermal crosshair. Turn calibration off or tap Done to lock.', '在后置镜头画面里拖动圆圈，对准热像准星后点“完成”锁定。'),
         ('Dismiss error', '清除提示'),
         ('Reset exposure', '曝光归零'),
         ('Digital', '数字'),
         ('System', '系统'),
         ('Starting…', '启动中…'),
-        ('Close dual camera', '关闭双摄'),
+        ('Close dual camera', '关闭后置镜头'),
         ('Swap views', '交换画面'),
         ('Dismiss', '关闭提示'),
-        ('Rear camera released. Tap Dual to retry.', '已释放后摄，点双摄重试'),
-        ('No rear camera available', '无可用后摄'),
+        ('Rear camera released. Tap Dual to retry.', '后置镜头已释放，点“后置镜头”重试'),
+        ('No rear camera available', '没有可用的后置镜头'),
         ('Preview unavailable', '无预览'),
         ('First frame timeout', '首帧超时'),
         ('First', '首帧'),
@@ -275,7 +275,7 @@ void main() {
         ),
         (
           'Shown in the margin bar next to the shutter; scrolls when full.',
-          '显示在拍照区旁的黑边栏中，超出时可滑动。',
+          '显示在拍照区旁的黑边栏里，放不下时可滑动。',
         ),
       ]) {
         expect(english.text(en), en);
@@ -306,7 +306,7 @@ void main() {
       'Paused while fixed temperature scale is active': '固定温标开启时暂不生效',
       'Appearance & enhancement': '画面外观与画质增强',
       'Adjust palette, highlight band, super-resolution, sharpening, DDE, anti-sky, label outline and layout via the top-right edit button on the main screen.':
-          '滤镜、高亮带、超分/锐化/DDE、动态均衡、标签描边与画面布局，请在主界面右上角编辑按钮中实时调整。',
+          '滤镜、高温高亮、超分与细节、天空压制、温度字描边和画面布局，点主界面右上角编辑按钮即可实时调整。',
       'Available after connecting the camera': '连接热像仪后可用',
       'Measure lens shading first to enable': '尚未测量，请先完成一次镜头阴影测量',
       'Wait for the current camera operation to finish': '请等待当前热像仪操作完成',
@@ -317,7 +317,7 @@ void main() {
       'recording': '记录中',
       'paused': '已暂停',
       'on ({0})': '开启（{0} 人）',
-      'Focus bar with peak reset in the margin': '在黑边栏显示合焦条与峰值重置',
+      'Focus bar with peak reset in the margin': '在黑边显示对焦条（可重置峰值）',
       'Advanced diagnostics': '高级诊断',
       'Temperature log (CSV)': '测温日志（CSV）',
       'Local browser live stream': '浏览器局域网直播',
@@ -361,9 +361,9 @@ void main() {
 
   test('highlight toggle and percentage labels translate', () {
     expect(english.text('Highlight'), 'Highlight');
-    expect(chinese.text('Highlight'), '高亮带');
+    expect(chinese.text('Highlight'), '高温高亮');
     expect(english.text('Highlight {0}%', [35]), 'Highlight 35%');
-    expect(chinese.text('Highlight {0}%', [35]), '高亮带 35%');
+    expect(chinese.text('Highlight {0}%', [35]), '高温高亮 35%');
   });
 
   test('diagnostics and crosshair labels translate', () {
@@ -387,7 +387,7 @@ void main() {
       'Lens shading corrected (up to 3.2 °C at the edges)':
           '镜头阴影已校正（边缘最大修正量 3.2 °C）',
       'No image yet': '暂无热像画面',
-      'Not enough frames': '采集帧数不足',
+      'Not enough frames': '有效画面不足',
     };
     for (final entry in results.entries) {
       expect(english.localizeResult(entry.key), entry.key);

@@ -1475,7 +1475,7 @@ void main() {
             expect(menu, findsOneWidget);
             final bird = find.descendant(
               of: menu,
-              matching: find.text('超分·观鸟'),
+              matching: find.text('观鸟超分'),
             );
             await tester.tap(bird);
             await tester.pumpAndSettle();
@@ -1484,7 +1484,7 @@ void main() {
             await tester.tapAt(const Offset(2, 2));
             await tester.pumpAndSettle();
             expect(menu, findsNothing);
-            for (final name in ['滤镜', '动态均衡']) {
+            for (final name in ['滤镜', '天空压制']) {
               final label = find.text(name);
               expect(label.hitTestable(), findsOneWidget);
               expect(
@@ -2410,9 +2410,9 @@ void main() {
 
       expect(find.byType(FilterChip), findsWidgets);
       await tab(2);
-      expect(find.text(zh ? '超分·观鸟' : 'Bird SR'), findsOneWidget);
+      expect(find.text(zh ? '观鸟超分' : 'Bird SR'), findsOneWidget);
       await tab(1);
-      final highlightLabel = zh ? '高亮带' : 'Highlight';
+      final highlightLabel = zh ? '高温高亮' : 'Highlight';
       final highlightToggle = find.text(highlightLabel);
       final highlightSlider = find.byWidgetPredicate(
         (w) => w is Slider && w.divisions == 7,
