@@ -855,6 +855,16 @@ void main() {
     expect(zoomBadge, findsNothing);
     expect(find.text('PHOTO'), findsNothing);
     expect(c.layout, same(layout));
+    c.lastPublishedAt = DateTime(2026, 12, 28, 16, 24, 5);
+    c.streamStalled = true;
+    c.notifyListeners();
+    await tester.pumpAndSettle();
+    expect(find.textContaining('Last update 16:24:05'), findsOneWidget);
+    await tester.tap(find.text('Reconnect'));
+    expect(c.reconnects, 1);
+    c.streamStalled = false;
+    c.notifyListeners();
+    await tester.pumpAndSettle();
     await doubleTapImage();
     expect(capture.pureView, isFalse);
     await doubleTapImage();

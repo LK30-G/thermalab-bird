@@ -910,30 +910,31 @@ class ScenePainter extends CustomPainter {
   bool shouldRepaint(ScenePainter oldDelegate) => true;
 }
 
-/// Renders [data] off-screen at [size] (for photos, video and streaming).
-///
-/// Draws from a private copy of the thermal image, because the live image
-/// is replaced (and disposed) by the next camera frame while this runs.
-Future<ui.Image> renderScene(SceneData data, Size size) async {
-  final ui.Image own = data.image.clone();
-  final ui.Image? ownScalar = data.scalarImage?.clone();
-  final ui.Image? ownPalette = data.paletteImage?.clone();
-  final OverlayLayer? o = data.overlay;
-  final ui.Image? ownOverlay = o?.image.clone();
+/// Keep every input alive until the entire operation (including retries) ends.
+Future<T> withSceneSnapshot<T>(
+  SceneData data,
+  Future<T> Function(SceneData) use,
+) async {
+  final handles = <ui.Image>[];
+  ui.Image retain(ui.Image image) {
+    final handle = image.clone();
+    handles.add(handle);
+    return handle;
+  }
+
+  ui.Image? retainOptional(ui.Image? image) =>
+      image == null ? null : retain(image);
   try {
-    final ui.PictureRecorder recorder = ui.PictureRecorder();
-    final Canvas canvas = Canvas(recorder);
-    paintScene(
-      canvas,
-      size,
+    final o = data.overlay;
+    return await use(
       data.withImage(
-        own,
-        scalarImage: ownScalar,
-        paletteImage: ownPalette,
+        retain(data.image),
+        scalarImage: retainOptional(data.scalarImage),
+        paletteImage: retainOptional(data.paletteImage),
         overlay: o == null
             ? null
             : OverlayLayer(
-                image: ownOverlay!,
+                image: retain(o.image),
                 centerX: o.centerX,
                 centerY: o.centerY,
                 width: o.width,
@@ -943,16 +944,29 @@ Future<ui.Image> renderScene(SceneData data, Size size) async {
               ),
       ),
     );
-    final ui.Picture picture = recorder.endRecording();
-    try {
-      return await picture.toImage(size.width.round(), size.height.round());
-    } finally {
-      picture.dispose();
-    }
   } finally {
-    own.dispose();
-    ownScalar?.dispose();
-    ownPalette?.dispose();
-    ownOverlay?.dispose();
+    for (final handle in handles.reversed) {
+      handle.dispose();
+    }
+  }
+}
+
+Future<ui.Image> renderScene(SceneData data, Size size) =>
+    withSceneSnapshot(data, (snapshot) => renderSnapshot(snapshot, size));
+
+/// Caller owns the snapshot through completion.
+Future<ui.Image> renderSnapshot(SceneData snapshot, Size size) async {
+  final recorder = ui.PictureRecorder();
+  try {
+    paintScene(Canvas(recorder), size, snapshot);
+  } catch (_) {
+    recorder.endRecording().dispose();
+    rethrow;
+  }
+  final picture = recorder.endRecording();
+  try {
+    return await picture.toImage(size.width.round(), size.height.round());
+  } finally {
+    picture.dispose();
   }
 }

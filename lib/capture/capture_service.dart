@@ -52,6 +52,29 @@ Future<Uint8List?> renderPhotoPng(Future<ui.Image> Function(double) render) asyn
   return null;
 }
 
+enum _RecordingState { idle, starting, recording, stopping }
+
+class VideoCadence {
+  // Millionths of a frame. Retain fractional credit but never queue two frames.
+  static const _frame = 1000000;
+  int _credit = 0;
+
+  bool take(int elapsedMicros) {
+    _credit = math.min(2 * _frame - 1, _credit + elapsedMicros * 15);
+    if (_credit < _frame) return false;
+    _credit -= _frame;
+    return true;
+  }
+}
+
+Future<ByteData?> readVideoFrame(ui.Image image) async {
+  try {
+    return await image.toByteData(format: ui.ImageByteFormat.rawRgba);
+  } finally {
+    image.dispose();
+  }
+}
+
 /// Photos, video recording and the live stream, all fed from the composed
 /// scene so they show exactly what the viewer shows.
 class CaptureService extends ChangeNotifier {
@@ -74,13 +97,14 @@ class CaptureService extends ChangeNotifier {
   static const MethodChannel _video = MethodChannel('t2s_thermal/video');
 
   // Recording.
-  bool get recording => _recordStart != null;
+  _RecordingState _state = _RecordingState.idle;
+  int _videoGeneration = 0;
+  bool get recording => _state == _RecordingState.recording;
   DateTime? _recordStart;
-  String? _videoPath;
   Size _videoSize = const Size(480, 640);
   final Stopwatch _sinceVideoFrame = Stopwatch();
   bool _videoFrameBusy = false;
-  static const Duration _videoFrameInterval = Duration(milliseconds: 66);
+  VideoCadence _cadence = VideoCadence();
 
   Duration get recordingDuration => _recordStart == null
       ? Duration.zero
@@ -189,11 +213,15 @@ class CaptureService extends ChangeNotifier {
     if (data == null) return 'No image yet';
     // Render first: a permission dialog would send the app to the
     // background, where the GPU cannot rasterize.
-    final png = await renderPhotoPng(
-      (side) => renderScene(data, _outputSize(data, longSide: side)),
-    );
-    if (png == null) return 'Could not render the photo';
     try {
+      final png = await withSceneSnapshot(
+        data,
+        (snapshot) => renderPhotoPng(
+          (side) =>
+              renderSnapshot(snapshot, _outputSize(snapshot, longSide: side)),
+        ),
+      );
+      if (png == null) return 'Could not render the photo';
       if (!await Gal.hasAccess(toAlbum: true) &&
           !await Gal.requestAccess(toAlbum: true)) {
         return 'No permission to save to the gallery';
@@ -213,32 +241,46 @@ class CaptureService extends ChangeNotifier {
   // Video
   // ---------------------------------------------------------------------
 
-  Future<String?> startRecording() async {
-    final SceneData? data = buildScene(
-      controller,
-      camera: camera,
-      pureView: pureView,
+  @protected
+  Future<(Size, String)> prepareVideo() async {
+    final data = buildScene(controller, camera: camera, pureView: pureView);
+    if (data == null) throw StateError('No image yet');
+    final size = _outputSize(data);
+    if (!await Gal.hasAccess(toAlbum: true) &&
+        !await Gal.requestAccess(toAlbum: true)) {
+      throw StateError('No permission to save to the gallery');
+    }
+    final dir = await getTemporaryDirectory();
+    return (
+      size,
+      '${dir.path}/thermal_${DateTime.now().microsecondsSinceEpoch}.mp4',
     );
-    if (data == null) return 'No image yet';
+  }
+
+  Future<String?> startRecording() async {
+    if (_disposed || _state != _RecordingState.idle) return 'Recorder busy';
+    _state = _RecordingState.starting;
+    final generation = ++_videoGeneration;
     try {
-      if (!await Gal.hasAccess(toAlbum: true) &&
-          !await Gal.requestAccess(toAlbum: true)) {
-        return 'No permission to save to the gallery';
-      }
-      final Directory dir = await getTemporaryDirectory();
-      _videoSize = _outputSize(data);
-      _videoPath = '${dir.path}/thermal_${_fileStamp(DateTime.now())}.mp4';
+      final (size, path) = await prepareVideo();
+      if (generation != _videoGeneration) return 'Recording cancelled';
       await _video.invokeMethod<void>('start', <String, Object>{
-        'path': _videoPath!,
-        'width': _videoSize.width.round(),
-        'height': _videoSize.height.round(),
+        'path': path,
+        'width': size.width.round(),
+        'height': size.height.round(),
         'fps': 15,
       });
+      if (generation != _videoGeneration) {
+        await _video.invokeMethod<String>('stop');
+        return 'Recording cancelled';
+      }
+      _videoSize = size;
+      _state = _RecordingState.recording;
       _recordStart = DateTime.now();
+      _cadence = VideoCadence();
       _sinceVideoFrame
         ..reset()
         ..start();
-      _recordTicker?.cancel();
       _recordTicker = Timer.periodic(
         const Duration(seconds: 1),
         (_) => notifyListeners(),
@@ -246,20 +288,22 @@ class CaptureService extends ChangeNotifier {
       notifyListeners();
       return null;
     } catch (e) {
-      _recordStart = null;
       return 'Recording failed: $e';
+    } finally {
+      if (_state == _RecordingState.starting) _state = _RecordingState.idle;
     }
   }
 
-  /// Stops recording and saves the video. Returns an error message or null.
   Future<String?> stopRecording() async {
-    if (!recording) return null;
+    if (_state != _RecordingState.recording) return 'Recorder is not recording';
+    _state = _RecordingState.stopping;
+    final generation = ++_videoGeneration;
     _recordStart = null;
     _recordTicker?.cancel();
     _recordTicker = null;
-    notifyListeners();
+    if (!_disposed) notifyListeners();
     try {
-      final String? path = await _video.invokeMethod<String>('stop');
+      final path = await _video.invokeMethod<String>('stop');
       if (path == null) return 'Recording produced no file';
       await Gal.putVideo(path, album: kAlbum);
       await File(path).delete();
@@ -269,6 +313,8 @@ class CaptureService extends ChangeNotifier {
       return 'Saving the video failed: ${e.message ?? e.code}';
     } catch (e) {
       return 'Saving the video failed: $e';
+    } finally {
+      if (generation == _videoGeneration) _state = _RecordingState.idle;
     }
   }
 
@@ -323,13 +369,10 @@ class CaptureService extends ChangeNotifier {
   // ---------------------------------------------------------------------
 
   void _onFrame() {
-    if (recording &&
-        !_videoFrameBusy &&
-        _sinceVideoFrame.elapsed >= _videoFrameInterval) {
-      _sinceVideoFrame
-        ..reset()
-        ..start();
-      unawaited(_sendVideoFrame());
+    if (recording && !_videoFrameBusy) {
+      final elapsed = _sinceVideoFrame.elapsedMicroseconds;
+      _sinceVideoFrame.reset();
+      if (_cadence.take(elapsed)) unawaited(sendVideoFrame());
     }
     if (liveServer.hasViewers) {
       if (controller.coldPreview) {
@@ -351,22 +394,22 @@ class CaptureService extends ChangeNotifier {
     }
   }
 
-  Future<void> _sendVideoFrame() async {
-    final SceneData? data = buildScene(
-      controller,
-      camera: camera,
-      pureView: pureView,
-    );
-    if (data == null) return;
+  @protected
+  Future<ByteData?> videoPixels() async {
+    final data = buildScene(controller, camera: camera, pureView: pureView);
+    if (data == null) return null;
+    return readVideoFrame(await renderScene(data, _videoSize));
+  }
+
+  @visibleForTesting
+  Future<void> sendVideoFrame() async {
+    if (!recording || _videoFrameBusy) return;
+    final generation = _videoGeneration;
     _videoFrameBusy = true;
     try {
-      final ui.Image img = await renderScene(data, _videoSize);
-      final ByteData? rgba = await img.toByteData(
-        format: ui.ImageByteFormat.rawRgba,
-      );
-      img.dispose();
-      if (rgba != null && recording) {
-        await _video.invokeMethod<void>('frame', rgba.buffer.asUint8List());
+      final rgba = await videoPixels();
+      if (rgba != null && recording && generation == _videoGeneration) {
+        await _video.invokeMethod<void>('frame', Uint8List.sublistView(rgba));
       }
     } catch (e) {
       debugPrint('[capture] video frame failed: $e');
@@ -518,6 +561,7 @@ class CaptureService extends ChangeNotifier {
   @override
   void dispose() {
     _disposed = true;
+    _videoGeneration++;
     _streamGeneration++;
     controller.frameTick.removeListener(_onFrame);
     _recordTicker?.cancel();

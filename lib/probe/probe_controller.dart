@@ -123,6 +123,8 @@ class ProbeController extends ChangeNotifier {
     UvcCamera? camera,
     SharePlus? share,
     DateTime Function()? now,
+    Duration Function()? monotonic,
+    this.decodePixels = _decodePixels,
     Duration stallTimeout = defaultStallTimeout,
     Duration calibrationTimeout = defaultCalibrationTimeout,
     Duration rawModeDelay = const Duration(milliseconds: 500),
@@ -131,7 +133,8 @@ class ProbeController extends ChangeNotifier {
     Duration shutterKeepAliveDelay = const Duration(milliseconds: 400),
     Duration shutterSettleTimeout = const Duration(seconds: 8),
     Duration shutterCollectTimeout = const Duration(seconds: 5),
-  }) : _now = now ?? DateTime.now,
+  }) : _monotonic = monotonic,
+       _now = now ?? DateTime.now,
        _stallTimeout = stallTimeout,
        _calibrationTimeout = calibrationTimeout,
        _rawModeDelay = rawModeDelay,
@@ -184,7 +187,36 @@ class ProbeController extends ChangeNotifier {
   final Duration _shutterCollectTimeout;
   bool streamStalled = false;
   DateTime? _streamStartedAt;
-  DateTime? _lastFrameAt;
+  final Duration Function()? _monotonic;
+  Duration get _elapsed => _monotonic?.call() ?? _connectedFor.elapsed;
+  Duration? _delivered, _decoded, _published;
+  Duration _grace = Duration.zero;
+  bool _heldColdFrame = false;
+  Duration? _sourceTime;
+  DateTime? lastPublishedAt;
+  int _source = 0, _publishedSource = 0;
+  final Future<ui.Image> Function(Uint8List, int, int) decodePixels;
+
+  static Future<ui.Image> _decodePixels(Uint8List bytes, int w, int h) async {
+    final buffer = await ui.ImmutableBuffer.fromUint8List(bytes);
+    ui.ImageDescriptor? descriptor;
+    ui.Codec? codec;
+    try {
+      descriptor = ui.ImageDescriptor.raw(
+        buffer,
+        width: w,
+        height: h,
+        pixelFormat: ui.PixelFormat.rgba8888,
+      );
+      codec = await descriptor.instantiateCodec();
+      return (await codec.getNextFrame()).image;
+    } finally {
+      codec?.dispose();
+      descriptor?.dispose();
+      buffer.dispose();
+    }
+  }
+
   int _consecutiveStreamErrors = 0;
   String? calibrationError;
   bool _rawModeFailed = false;
@@ -589,6 +621,8 @@ class ProbeController extends ChangeNotifier {
   Float32List _normScratch = Float32List(0);
   Float32List? _lastToneCurve;
   @visibleForTesting
+  List<double>? get displayCurve => _lastToneCurve?.toList();
+  @visibleForTesting
   bool get hasDisplayCurve => _lastToneCurve != null;
   bool _enhancerInitStarted = false;
 
@@ -639,7 +673,25 @@ class ProbeController extends ChangeNotifier {
   int _lastSequence = -1;
   final Stopwatch _fpsWatch = Stopwatch();
   int _fpsFrames = 0;
-  bool _rendering = false;
+  int _renderGeneration = 0;
+  Duration? _renderStarted;
+  bool get _rendering => _renderStarted != null;
+  ui.Image? _pendingRgba, _pendingScalar;
+
+  void _invalidateRender() {
+    _renderGeneration++;
+    if (_rendering) {
+      // An abandoned decoder may still be reading either scratch buffer.
+      _rgbaScratch = Uint32List(0);
+      _scalarScratch = Uint32List(0);
+    }
+    _renderStarted = null;
+    _pendingRgba?.dispose();
+    _pendingScalar?.dispose();
+    _pendingRgba = _pendingScalar = null;
+    _renderDirty = false;
+  }
+
   bool _renderDirty = false;
   // Zero releases the shutter. Never reuse a token while a previous
   // keepalive may still be asleep on this same connection.
@@ -699,7 +751,7 @@ class ProbeController extends ChangeNotifier {
 
   /// The shutter takes a moment to open again; frames in that window still
   /// show the shutter and are not displayed.
-  DateTime? _v1ReadyAt;
+  Duration? _v1ReadyAt;
   final Stopwatch _shutterReleased = Stopwatch();
 
   /// Sensor temperature change that triggers a new shutter correction.
@@ -1328,11 +1380,11 @@ class ProbeController extends ChangeNotifier {
         status = 'Stream did not start';
         return;
       }
-      _startPolling();
       _exposureResume = null;
       _connectedFor
         ..reset()
         ..start();
+      _startPolling();
       await _loadCalibration();
       if (!_isCurrent(gen)) return;
       status = 'Streaming';
@@ -1341,7 +1393,9 @@ class ProbeController extends ChangeNotifier {
       await Future<void>.delayed(_rawModeDelay);
       if (!_isCurrent(gen) || !streaming) return;
       if (family == CameraFamily.xtherm) {
-        if (sendCommand(T2sCommand.rawMode, 'raw mode')) {
+        final sent = await sendCommand(T2sCommand.rawMode, 'raw mode');
+        if (!_isCurrent(gen) || !streaming) return;
+        if (sent) {
           _streamErrorClassifier.markRawModeSent();
         } else {
           _rawModeFailed = true;
@@ -1406,7 +1460,7 @@ class ProbeController extends ChangeNotifier {
     if (settings.revision == HardwareRevision.v2) {
       await runShutterCorrection();
     } else {
-      if (!coldPreview || autoShutter) triggerShutter(startup: true);
+      if (!coldPreview || autoShutter) await triggerShutter(startup: true);
       if (!_isCurrent(gen) || !streaming) return;
       _correctionAttempted = true;
       notifyListeners();
@@ -1535,7 +1589,12 @@ class ProbeController extends ChangeNotifier {
     streamStalled = false;
     calibrationError = null;
     _rawModeFailed = false;
-    _lastFrameAt = null;
+    _delivered = _decoded = _published = null;
+    lastPublishedAt = null;
+    _source = _publishedSource = 0;
+    _heldColdFrame = false;
+    _sourceTime = null;
+    _invalidateRender();
     _streamStartedAt = null;
     _consecutiveStreamErrors = 0;
     fps = 0;
@@ -1579,10 +1638,16 @@ class ProbeController extends ChangeNotifier {
   // Commands
   // ---------------------------------------------------------------------
 
-  bool sendCommand(int value, String label, {bool quiet = false}) {
+  Future<bool> sendCommand(
+    int value,
+    String label, {
+    bool quiet = false,
+  }) async {
+    final gen = _connectGen;
     try {
       final Stopwatch sw = Stopwatch()..start();
-      _camera.setControl(UvcControlId.zoomAbs, value);
+      await _camera.setControlAsync(UvcControlId.zoomAbs, value);
+      if (!_isCurrent(gen)) return false;
       final int ms = sw.elapsedMilliseconds;
       if (!quiet) log('Sent $label (0x${value.toRadixString(16)}) in $ms ms');
       if (quiet && ms > 100) {
@@ -1590,23 +1655,25 @@ class ProbeController extends ChangeNotifier {
       }
       return true;
     } catch (e) {
+      if (!_isCurrent(gen)) return false;
       log('Command $label (0x${value.toRadixString(16)}) failed: $e');
       return false;
     }
   }
 
-  void triggerShutter({bool startup = false}) {
+  Future<void> triggerShutter({bool startup = false}) async {
     final gen = _connectGen;
     final failed = coldShutterFailed;
-    final sent = _coldGuard.tryShutter(
+    final sent = await _coldGuard.tryShutter(
       _connectedFor.elapsed,
       () => sendCommand(T2sCommand.shutter, 'shutter'),
       () => _isCurrent(gen) && streaming,
     );
+    if (!_isCurrent(gen) || !streaming) return;
     if (sent) {
       _resetExposure();
       if (startup) {
-        _v1ReadyAt = _now().add(const Duration(milliseconds: 1200));
+        _v1ReadyAt = _elapsed + const Duration(milliseconds: 1200);
       } else if (!coldPreview) {
         _exposureResume =
             _connectedFor.elapsed + const Duration(milliseconds: 800);
@@ -1617,7 +1684,7 @@ class ProbeController extends ChangeNotifier {
           ..start();
       }
     }
-    if (_isCurrent(gen) && failed != coldShutterFailed) {
+    if (failed != coldShutterFailed) {
       _overlayChanged();
       notifyListeners();
     }
@@ -1645,6 +1712,7 @@ class ProbeController extends ChangeNotifier {
   /// Writes emissivity 0.95, 20 °C ambient/reflected, 1 m distance and
   /// commits them. Needed once on units that still report emissivity 0.02.
   Future<void> writeDefaultParameters() async {
+    final gen = _connectGen;
     final List<(String, List<int>)> writes = <(String, List<int>)>[
       ('emissivity 0.95', encodeFloat(T2sParameter.emissivity, 0.95)),
       ('reflected 20 °C', encodeFloat(T2sParameter.reflectedTemp, 20)),
@@ -1654,12 +1722,14 @@ class ProbeController extends ChangeNotifier {
     for (final (String label, List<int> words) in writes) {
       bool ok = true;
       for (final int w in words) {
-        ok &= sendCommand(w, label, quiet: true);
+        if (!_isCurrent(gen)) return;
+        ok &= await sendCommand(w, label, quiet: true);
         await Future<void>.delayed(const Duration(milliseconds: 20));
       }
       log('Parameter $label ${ok ? 'sent' : 'FAILED'}');
     }
-    sendCommand(T2sCommand.saveParameters, 'save parameters');
+    if (!_isCurrent(gen)) return;
+    await sendCommand(T2sCommand.saveParameters, 'save parameters');
   }
 
   /// Closes the shutter, waits until the picture stops changing and
@@ -1678,18 +1748,34 @@ class ProbeController extends ChangeNotifier {
       return;
     }
     if (settings.revision == HardwareRevision.v1) {
-      triggerShutter();
+      await triggerShutter();
       return;
     }
     final int holdToken = ++_nextShutterHoldToken;
     _resetExposure();
     _shutterHoldToken = holdToken;
     busy = true;
+    Timer? keepAlive;
+    Future<bool>? inFlight;
+    void scheduleKeepAlive() {
+      keepAlive = Timer(_shutterKeepAliveDelay, () async {
+        if (!_isCurrent(gen) || _shutterHoldToken != holdToken) return;
+        inFlight = sendCommand(T2sCommand.shutter, 'shutter', quiet: true);
+        await inFlight;
+        inFlight = null;
+        if (_isCurrent(gen) && _shutterHoldToken == holdToken) {
+          scheduleKeepAlive();
+        }
+      });
+    }
+
     status = 'Shutter correction…';
     notifyListeners();
     try {
       final T2sFrame open = frame!;
-      unawaited(_keepShutterClosed(gen, holdToken));
+      await sendCommand(T2sCommand.shutter, 'shutter', quiet: true);
+      if (!_isCurrent(gen) || _shutterHoldToken != holdToken) return;
+      scheduleKeepAlive();
 
       final Stopwatch settle = Stopwatch()..start();
       Uint16List? previous;
@@ -1778,6 +1864,11 @@ class ProbeController extends ChangeNotifier {
       calibrationError = 'Shutter calibration failed';
       log('Shutter correction failed: $e');
     } finally {
+      keepAlive?.cancel();
+      if (_isCurrent(gen) && inFlight != null) {
+        await inFlight;
+        keepAlive?.cancel();
+      }
       if (_isCurrent(gen)) {
         if (_shutterHoldToken == holdToken) _shutterHoldToken = 0;
         if (!_correctionAttempted) {
@@ -1807,13 +1898,6 @@ class ProbeController extends ChangeNotifier {
       out[i] = a[i] - b[i];
     }
     return out;
-  }
-
-  Future<void> _keepShutterClosed(int gen, int holdToken) async {
-    while (_isCurrent(gen) && _shutterHoldToken == holdToken) {
-      sendCommand(T2sCommand.shutter, 'shutter', quiet: true);
-      await Future<void>.delayed(_shutterKeepAliveDelay);
-    }
   }
 
   /// V2 frames drift as the camera warms up. Take a new reference when the
@@ -2190,7 +2274,8 @@ class ProbeController extends ChangeNotifier {
   // ---------------------------------------------------------------------
 
   void _startPolling() {
-    _streamStartedAt = _lastFrameAt = _now();
+    _streamStartedAt = _now();
+    _grace = _elapsed;
     _fpsWatch
       ..reset()
       ..start();
@@ -2201,38 +2286,60 @@ class ProbeController extends ChangeNotifier {
     );
   }
 
-  void _poll() {
-    final UvcRawFrame? raw = _camera.copyLatestRawFrame();
-    if (raw == null || raw.sequence == _lastSequence) {
-      if (!streamStalled &&
-          !busy &&
-          !calibrationPending &&
-          _lastFrameAt != null &&
-          _now().difference(_lastFrameAt!) >= _stallTimeout) {
-        streamStalled = true;
-        fps = 0;
-        status = 'Camera stream stalled';
-        log(
-          'Stream stalled: no new frames for ${_stallTimeout.inMilliseconds} ms',
-        );
-      }
+  void _watchStream(Duration now) {
+    if (_rendering && now - _renderStarted! >= _stallTimeout) {
+      _invalidateRender();
+    }
+    if (busy ||
+        calibrationPending ||
+        _holdShutter ||
+        _coldGuard.sending ||
+        (_v1ReadyAt != null && now < _v1ReadyAt!) ||
+        (_exposureResume != null && _connectedFor.elapsed < _exposureResume!) ||
+        (_shutterReleased.isRunning &&
+            _shutterReleased.elapsed < const Duration(milliseconds: 800))) {
+      _grace = now;
       return;
     }
-    _lastFrameAt = _now();
-    if (streamStalled) {
-      streamStalled = false;
-      if (!busy) status = calibrationError ?? 'Streaming';
-      log('Stream resumed');
+    if (streamStalled || now - _grace < _stallTimeout) return;
+    bool expired(Duration? time) => time == null || now - time >= _stallTimeout;
+    final stage = expired(_delivered)
+        ? 'delivery'
+        : expired(_decoded)
+        ? 'decode'
+        : expired(_published)
+        ? 'publication'
+        : null;
+    if (stage == null) return;
+    // Alternating low frames cannot grant unlimited grace to a stuck decoder.
+    if (stage == 'publication' &&
+        _heldColdFrame &&
+        now - (_published ?? _grace) < _stallTimeout + T2ColdGuard.maxHold) {
+      return;
     }
+    streamStalled = true;
+    fps = 0;
+    status = 'Camera stream stalled';
+    log('Stream stalled at $stage for ${_stallTimeout.inMilliseconds} ms');
+  }
+
+  void _poll() {
+    final now = _elapsed;
+    _watchStream(now);
+    if (!streaming || _disposed) return;
+    final UvcRawFrame? raw = _camera.copyLatestRawFrame();
+    if (raw == null || raw.sequence == _lastSequence) return;
+    _delivered = now;
     if (_lastSequence >= 0 && raw.sequence > _lastSequence + 1) {
-      _resetExposure();
       sequenceGaps += raw.sequence - _lastSequence - 1;
     }
     _lastSequence = raw.sequence;
     framesReceived++;
     _fpsFrames++;
     if (_fpsWatch.elapsedMilliseconds > 1000) {
-      fps = _fpsFrames * 1000 / _fpsWatch.elapsedMilliseconds;
+      fps = streamStalled
+          ? 0
+          : _fpsFrames * 1000 / _fpsWatch.elapsedMilliseconds;
       _fpsFrames = 0;
       _fpsWatch
         ..reset()
@@ -2251,10 +2358,21 @@ class ProbeController extends ChangeNotifier {
       }
       return;
     }
+    // A skipped latest-slot sequence is normal. Reset only after a real
+    // interruption, and otherwise integrate the actual time between frames.
+    if (_decoded != null &&
+        now - _decoded! >= const Duration(milliseconds: 500)) {
+      _resetExposure();
+    }
+    _decoded = now;
     _consecutiveStreamErrors = 0;
-    if (_v1ReadyAt != null && _now().isBefore(_v1ReadyAt!)) return;
+    if (_coldGuard.sending) return;
+    if (_v1ReadyAt != null && now < _v1ReadyAt!) return;
     _v1ReadyAt = null;
-    if (!_acceptColdFrame(decoded)) return;
+    if (!_acceptColdFrame(decoded)) {
+      _heldColdFrame = true;
+      return;
+    }
     final firstSerial =
         resolvedSerial.isEmpty &&
         (decoded.meta?.serialNumber.isNotEmpty ?? false);
@@ -2328,7 +2446,7 @@ class ProbeController extends ChangeNotifier {
       return false;
     }
     if (action == ColdAction.shutter) {
-      if (autoShutter && !busy) triggerShutter();
+      if (autoShutter && !busy) unawaited(triggerShutter());
       return false;
     }
     return true;
@@ -2380,8 +2498,9 @@ class ProbeController extends ChangeNotifier {
     final relative = coldPreview;
     final histogram = _histogram;
     final n = f.width * f.height;
-    final now = _connectedFor.elapsed;
-    final suspended = _exposureResume != null && now < _exposureResume!;
+    final now = _elapsed;
+    final suspended =
+        _exposureResume != null && _connectedFor.elapsed < _exposureResume!;
     final unsettled =
         _holdShutter ||
         _v1ReadyAt != null ||
@@ -2654,6 +2773,8 @@ class ProbeController extends ChangeNotifier {
     }
 
     if (!ready) return;
+    _source++;
+    _sourceTime = _decoded;
     if (_rendering) skippedLiveRenders++;
     _render(
       shown,
@@ -2827,61 +2948,74 @@ class ProbeController extends ChangeNotifier {
         if (scalarPixels != null) scalarPixels[i] = packScalar16(norm);
       }
     }
-    final int renderGen = _connectGen;
+    final connection = _connectGen;
+    final generation = ++_renderGeneration;
+    final source = _source;
+    final sourceTime = _sourceTime;
+    final started = _renderStarted = _elapsed;
     _renderDirty = false;
-    _rendering = true;
-    ui.Image? nextRgba;
-    ui.Image? nextScalar;
-    int pending = scalarPixels != null ? 2 : 1;
+    int pending = scalarPixels == null ? 1 : 2;
 
-    void finishOne() {
-      pending--;
-      if (pending > 0) return;
-      _rendering = false;
-      if (!_isCurrent(renderGen) || !streaming) {
-        nextRgba?.dispose();
-        nextScalar?.dispose();
-        _renderDirty = false;
+    Future<void> decode(Uint32List input, {bool scalar = false}) async {
+      final ui.Image next;
+      try {
+        next = await decodePixels(input.buffer.asUint8List(), w, h);
+      } catch (error) {
+        if (generation == _renderGeneration) {
+          _invalidateRender();
+          debugPrint('[probe] render decode failed: $error');
+        }
         return;
       }
+      if (generation != _renderGeneration) {
+        next.dispose();
+        return;
+      }
+      if (!_isCurrent(connection) ||
+          !streaming ||
+          _elapsed - started >= _stallTimeout) {
+        next.dispose();
+        _invalidateRender();
+        return;
+      }
+      if (scalar) {
+        _pendingScalar = next;
+      } else {
+        _pendingRgba = next;
+      }
+      if (--pending > 0) return;
+      _renderStarted = null;
       if (_renderDirty || activePalette != renderPalette) {
-        nextRgba?.dispose();
-        nextScalar?.dispose();
-        _renderDirty = false;
+        _invalidateRender();
         _reRenderCurrent();
         return;
       }
-      final bool firstImage = image == null;
+      final firstImage = image == null;
       image?.dispose();
-      image = nextRgba;
+      image = _pendingRgba;
       scalarImage?.dispose();
-      scalarImage = nextScalar;
+      scalarImage = _pendingScalar;
+      _pendingRgba = _pendingScalar = null;
+      // Palette-only redraws must never make an old sensor frame look live.
+      final fresh =
+          source > _publishedSource &&
+          sourceTime != null &&
+          _elapsed - sourceTime < _stallTimeout;
+      final resumed = fresh && streamStalled;
+      if (fresh) {
+        _heldColdFrame = false;
+        _publishedSource = source;
+        _published = _elapsed;
+        lastPublishedAt = _now();
+        streamStalled = false;
+        if (resumed && !busy) status = calibrationError ?? 'Streaming';
+      }
       frameTick.value++;
-      if (firstImage) notifyListeners();
+      if (firstImage || resumed) notifyListeners();
     }
 
-    ui.decodeImageFromPixels(
-      pixels.buffer.asUint8List(),
-      w,
-      h,
-      ui.PixelFormat.rgba8888,
-      (ui.Image img) {
-        nextRgba = img;
-        finishOne();
-      },
-    );
-    if (scalarPixels != null) {
-      ui.decodeImageFromPixels(
-        scalarPixels.buffer.asUint8List(),
-        w,
-        h,
-        ui.PixelFormat.rgba8888,
-        (ui.Image img) {
-          nextScalar = img;
-          finishOne();
-        },
-      );
-    }
+    unawaited(decode(pixels));
+    if (scalarPixels != null) unawaited(decode(scalarPixels, scalar: true));
   }
 
   // ---------------------------------------------------------------------
@@ -3066,6 +3200,7 @@ class ProbeController extends ChangeNotifier {
     overlayTick.dispose();
     frameTick.dispose();
     _pollTimer?.cancel();
+    _invalidateRender();
     _deviceEventsSub?.cancel();
     _streamErrorSub?.cancel();
     image?.dispose();

@@ -48,6 +48,8 @@ constexpr int kVerifyPollMs = 20;
 struct Request {
   int64_t id = 0;
   int op = 0;
+  int ctrl_id = 0;
+  int32_t value = 0;
   uvc_mode_t mode = {};
   int policy = UVC_VERIFY_NONE;
   int consecutive_frames = 0;
@@ -490,6 +492,9 @@ void WorkerMain(std::shared_ptr<State> state) {
           StoreResult(st, r.id, std::move(json));
           break;
         }
+        case UVC_REQUEST_CONTROL:
+          result = uvc_ctrl_set(st.session, r.ctrl_id, r.value);
+          break;
         case UVC_REQUEST_STOP:
           uvc_stop_preview(st.session);
           break;
@@ -702,6 +707,19 @@ FFI_PLUGIN_EXPORT int64_t uvc_request_start_auto(
     r.policy = policy;
     r.consecutive_frames = consecutive_frames;
     r.timeout_ms = timeout_ms;
+    return Enqueue(state, std::move(r));
+  });
+}
+
+FFI_PLUGIN_EXPORT int64_t uvc_request_control(uvc_session_t *session,
+                                              int ctrl_id, int32_t value) {
+  return GuardedCode([&]() -> int64_t {
+    auto state = FindState(session, true);
+    if (!state) return kErrorInvalidParam;
+    Request r;
+    r.op = UVC_REQUEST_CONTROL;
+    r.ctrl_id = ctrl_id;
+    r.value = value;
     return Enqueue(state, std::move(r));
   });
 }

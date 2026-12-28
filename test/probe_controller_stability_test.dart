@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:typed_data';
+import 'dart:ui' as ui;
 
 import 'package:flutter_ffi_uvc/flutter_ffi_uvc.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -33,6 +34,7 @@ class _Camera implements UvcCamera {
   int emptyScans = 0;
   bool failOpen = false;
   bool failRaw = false;
+  Completer<void>? controlGate;
   UvcRawFrame? raw;
   Completer<void>? openGate;
   Completer<void>? previewGate;
@@ -137,8 +139,9 @@ class _Camera implements UvcCamera {
   }
 
   @override
-  void setControl(UvcControlId controlId, int value) {
+  Future<void> setControlAsync(UvcControlId controlId, int value) async {
     commands.add(value);
+    await controlGate?.future;
     if (failRaw && value == T2sCommand.rawMode) {
       throw StateError('raw rejected');
     }
@@ -158,18 +161,33 @@ void main() {
   });
   tearDown(() => camera.errors.close());
 
-  ProbeController controller(WidgetTester tester, {bool failShutter = false}) =>
-      ProbeController(
-        camera: camera,
-        now: tester.binding.clock.now,
-        rawModeDelay: ms(100),
-        settleDelay: ms(100),
-        calibrationTimeout: ms(300),
-        calibrationPollStep: ms(10),
-        shutterKeepAliveDelay: ms(50),
-        shutterSettleTimeout: failShutter ? Duration.zero : ms(800),
-        shutterCollectTimeout: failShutter ? Duration.zero : ms(500),
-      );
+  ui.Image newImage() {
+    final recorder = ui.PictureRecorder();
+    ui.Canvas(recorder).drawColor(const ui.Color(0xff000000), ui.BlendMode.src);
+    final picture = recorder.endRecording();
+    final image = picture.toImageSync(1, 1);
+    picture.dispose();
+    return image;
+  }
+
+  ProbeController controller(
+    WidgetTester tester, {
+    bool failShutter = false,
+    Future<ui.Image> Function()? decode,
+  }) => ProbeController(
+    camera: camera,
+    now: tester.binding.clock.now,
+    monotonic: () => ms(tester.binding.clock.now().millisecondsSinceEpoch),
+    decodePixels: (_, _, _) async =>
+        decode == null ? newImage() : await decode(),
+    rawModeDelay: ms(100),
+    settleDelay: ms(100),
+    calibrationTimeout: ms(300),
+    calibrationPollStep: ms(10),
+    shutterKeepAliveDelay: ms(50),
+    shutterSettleTimeout: failShutter ? Duration.zero : ms(800),
+    shutterCollectTimeout: failShutter ? Duration.zero : ms(500),
+  );
 
   testWidgets('startup retries missing and failed USB, then stops', (tester) async {
     final c = controller(tester);
@@ -474,29 +492,163 @@ void main() {
     expect(tester.takeException(), isNull);
   });
 
-  testWidgets('duplicate sequence stalls at two seconds and resumes', (
-    tester,
-  ) async {
-    final c = controller(tester);
-    camera.publish(1);
+  Future<void> startV1(WidgetTester tester, ProbeController c) async {
+    camera.publishT2(1, 5530, fpa: 9700);
     final opening = c.connect(device(1, v1: true));
     await tester.pump();
     await tester.pump(ms(200));
     await opening;
-    expect(c.frame, isNotNull);
+    await tester.pump(ms(1240));
+    expect(c.streamStalled, isFalse);
+    camera.publishT2(2, 5530, fpa: 9700);
+    await tester.pump(ms(40));
+  }
+
+  testWidgets('duplicate sequence stalls at two seconds and resumes', (
+    tester,
+  ) async {
+    final c = controller(tester);
+    addTearDown(c.dispose);
+    await startV1(tester, c);
+    expect(c.lastPublishedAt, isNotNull);
     c.fps = 25;
-    await tester.pump(ms(1800));
+    await tester.pump(ms(1960));
     expect(c.streamStalled, isFalse);
     await tester.pump(ms(40));
     expect(c.streamStalled, isTrue);
     expect(c.fps, 0);
     expect(c.status, 'Camera stream stalled');
-    camera.publish(2);
+    camera.publish(3);
     await tester.pump(ms(40));
     expect(c.streamStalled, isFalse);
     expect(c.status, 'Streaming');
-    c.dispose();
   });
+
+  testWidgets('new invalid sequences cannot hide a frozen image', (
+    tester,
+  ) async {
+    final c = controller(tester);
+    addTearDown(c.dispose);
+    await startV1(tester, c);
+    final stamp = c.lastPublishedAt;
+    for (int i = 3; i <= 54; i++) {
+      camera.publish(i, bad: true);
+      await tester.pump(ms(40));
+    }
+    expect(c.streamStalled, isTrue);
+    await c.setPlateauHe(true);
+    await tester.pump();
+    expect(c.lastPublishedAt, stamp);
+    expect(c.streamStalled, isTrue);
+  });
+
+  testWidgets('failed and hung decodes recover and retire late images', (
+    tester,
+  ) async {
+    final late = Completer<ui.Image>();
+    var calls = 0;
+    final c = controller(
+      tester,
+      decode: () async {
+        calls++;
+        if (calls == 2) throw StateError('decode');
+        if (calls == 3) return late.future;
+        return newImage();
+      },
+    );
+    addTearDown(c.dispose);
+    await startV1(tester, c);
+    for (int i = 3; i <= 53; i++) {
+      camera.publish(i);
+      await tester.pump(ms(40));
+    }
+    expect(c.streamStalled, isTrue);
+    expect(calls, 3);
+    camera.publish(54);
+    await tester.pump(ms(40));
+    expect(c.streamStalled, isFalse);
+    final current = c.image;
+    final stale = newImage();
+    late.complete(stale);
+    await tester.pump();
+    expect(stale.debugDisposed, isTrue);
+    expect(c.image, same(current));
+  });
+
+  testWidgets('alternating intentional holds cannot mask a broken renderer', (
+    tester,
+  ) async {
+    var fail = false;
+    final c = controller(
+      tester,
+      decode: () async {
+        if (fail) throw StateError('decode');
+        return newImage();
+      },
+    );
+    addTearDown(c.dispose);
+    await startV1(tester, c);
+    fail = true;
+    for (int seq = 3; seq <= 58; seq++) {
+      camera.publishT2(seq, seq.isOdd ? 9500 : 1700);
+      await tester.pump(ms(40));
+      if (seq == 52) expect(c.streamStalled, isFalse);
+    }
+    expect(c.coldPreview, isTrue);
+    expect(c.streamStalled, isTrue);
+  });
+
+  testWidgets(
+    'pending RAW allows polling and cannot trigger shutter after disconnect',
+    (tester) async {
+      final c = controller(tester);
+      addTearDown(c.dispose);
+      camera.controlGate = Completer<void>();
+      final opening = c.connect(device(1, v1: true));
+      await tester.pump();
+      await tester.pump(ms(120));
+      camera.publish(1);
+      await tester.pump(ms(40));
+      expect(c.framesReceived, 1);
+      await c.disconnect();
+      camera.controlGate!.complete();
+      await opening;
+      expect(camera.commands, [T2sCommand.rawMode]);
+      expect(c.streaming, isFalse);
+    },
+  );
+
+  testWidgets(
+    'short sequence gap matches contiguous RAW exposure and curve at equal dt',
+    (tester) async {
+      Future<(double, double, List<double>)> replay(int step, int delay) async {
+        final c = controller(tester);
+        await c.setPlateauHe(true);
+        await startV1(tester, c);
+        await tester.pump(ms(delay - 40));
+        camera.publishT2(2 + step, 5750, fpa: 9700);
+        final words = ByteData.sublistView(camera.raw!.bytes);
+        for (int i = 0; i < 256 * 192; i++) {
+          words.setUint16(2 * i, 5250 + i % 950, Endian.little);
+        }
+        await tester.pump(ms(40));
+        expect(c.sequenceGaps, step - 1);
+        final result = (c.scaleLow, c.scaleHigh, c.displayCurve!);
+        await c.disconnect();
+        c.dispose();
+        return result;
+      }
+
+      final normal = await replay(1, 80);
+      final gap = await replay(2, 80);
+      expect(gap.$1, normal.$1);
+      expect(gap.$2, normal.$2);
+      expect(gap.$3, normal.$3);
+      final reset = await replay(2, 600);
+      expect(reset.$1, isNot(gap.$1));
+      expect(reset.$3, isNot(gap.$3));
+    },
+  );
 
   for (final fatal in ['USB transfer stall', 'ENODEV', null]) {
     testWidgets('stream loss on ${fatal ?? "ten consecutive errors"}', (
@@ -615,6 +767,7 @@ void main() {
       final c = ProbeController(
         camera: camera,
         now: () => now,
+        monotonic: () => Duration(milliseconds: now.millisecondsSinceEpoch),
         rawModeDelay: Duration.zero,
         settleDelay: ms(60),
       );

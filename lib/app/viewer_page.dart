@@ -1046,8 +1046,16 @@ class _ViewerPageState extends State<ViewerPage> with WidgetsBindingObserver {
     );
   });
 
+  String _stallMessage() {
+    final strings = AppStrings.of(context);
+    final time = c.lastPublishedAt;
+    final stamp = time == null ? '—' : time.toString().substring(11, 19);
+    return '${strings.text('Camera stream stalled')}\n${strings.text('Last update')} $stamp';
+  }
+
   Widget _sceneArea() {
     if (_pureView &&
+        !c.streamStalled &&
         (!c.streaming || c.image == null || c.calibrationPending)) {
       return GestureDetector(
         behavior: HitTestBehavior.opaque,
@@ -1058,11 +1066,11 @@ class _ViewerPageState extends State<ViewerPage> with WidgetsBindingObserver {
     if (c.streaming &&
         c.image == null &&
         (c.calibrationError != null || c.streamStalled)) {
-      final retry = c.calibrationError != null;
+      final retry = !c.streamStalled && c.calibrationError != null;
       return RotatedBox(
         quarterTurns: c.effectiveUiTurns,
         child: _NoCamera(
-          status: c.calibrationError ?? 'Camera stream stalled',
+          status: retry ? c.calibrationError! : _stallMessage(),
           busy: c.busy,
           actionLabel: AppStrings.of(
             context,
@@ -1387,7 +1395,7 @@ class _ViewerPageState extends State<ViewerPage> with WidgetsBindingObserver {
         },
       ),
     );
-    if (!_pureView && (c.streamStalled || c.calibrationError != null)) {
+    if (c.streamStalled || (!_pureView && c.calibrationError != null)) {
       final stalled = c.streamStalled;
       return Stack(
         alignment: Alignment.center,
@@ -1404,9 +1412,7 @@ class _ViewerPageState extends State<ViewerPage> with WidgetsBindingObserver {
                         ? 'stream-stalled-banner'
                         : 'calibration-error-banner',
                   ),
-                  status: stalled
-                      ? 'Camera stream stalled'
-                      : c.calibrationError!,
+                  status: stalled ? _stallMessage() : c.calibrationError!,
                   action: stalled ? 'Reconnect' : 'Retry',
                   onPressed: c.busy
                       ? null

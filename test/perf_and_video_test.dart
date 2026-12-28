@@ -1,4 +1,6 @@
+import 'dart:async';
 import 'dart:typed_data';
+import 'dart:ui' as ui;
 
 import 'package:flutter/services.dart';
 import 'package:flutter_ffi_uvc/flutter_ffi_uvc.dart';
@@ -69,7 +71,7 @@ class _Camera implements UvcCamera {
     elapsed: Duration.zero,
   );
   @override
-  void setControl(UvcControlId controlId, int value) {}
+  Future<void> setControlAsync(UvcControlId controlId, int value) async {}
   int sequence = 0;
   @override
   UvcRawFrame copyLatestRawFrame() => UvcRawFrame(
@@ -83,11 +85,26 @@ class _Camera implements UvcCamera {
   dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
 }
 
-// Bypass only the gallery permission and file creation steps of startRecording.
-class _Recording extends CaptureService {
-  _Recording(super.controller, super.csv, super.camera);
+class _VideoService extends CaptureService {
+  _VideoService(super.controller, super.csv, super.camera);
+  final pixels = Completer<ByteData?>();
   @override
-  bool recording = true;
+  Future<(ui.Size, String)> prepareVideo() async =>
+      (const ui.Size(640, 480), 'test.mp4');
+  @override
+  Future<ByteData?> videoPixels() => pixels.future;
+}
+
+class _ReadFailure implements ui.Image {
+  bool released = false;
+  @override
+  Future<ByteData?> toByteData({
+    ui.ImageByteFormat format = ui.ImageByteFormat.rawRgba,
+  }) async => throw StateError('readback failed');
+  @override
+  void dispose() => released = true;
+  @override
+  dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
 }
 
 void main() {
@@ -99,6 +116,7 @@ void main() {
     c = ProbeController(
       camera: _Camera(),
       now: () => now,
+      monotonic: () => Duration(milliseconds: now.millisecondsSinceEpoch),
       rawModeDelay: Duration.zero,
       settleDelay: const Duration(milliseconds: 40),
     );
@@ -215,6 +233,101 @@ void main() {
     },
   );
 
+  test('25 Hz delivers 15 frames per second without a catch-up burst', () {
+    final cadence = VideoCadence();
+    for (int i = 0; i < 60; i++) {
+      expect(
+        List.generate(25, (_) => cadence.take(40000)).where((v) => v).length,
+        15,
+      );
+    }
+    expect(cadence.take(5000000), isTrue);
+    expect(cadence.take(0), isFalse);
+  });
+
+  test('video readback failure releases image', () async {
+    final image = _ReadFailure();
+    await expectLater(readVideoFrame(image), throwsStateError);
+    expect(image.released, isTrue);
+  });
+
+  group('recording lifecycle', () {
+    const channel = MethodChannel('t2s_thermal/video');
+    final messenger =
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+    late _VideoService service;
+    late List<String> calls;
+    late Completer<void> start;
+    late Completer<void> stop;
+    bool disposed = false;
+    void setupRecording() {
+      disposed = false;
+      calls = [];
+      start = Completer<void>();
+      stop = Completer<void>();
+      service = _VideoService(c, CsvLogger(c), _InactiveCamera());
+      messenger.setMockMethodCallHandler(channel, (call) async {
+        calls.add(call.method);
+        if (call.method == 'start') await start.future;
+        if (call.method == 'stop') await stop.future;
+        return null;
+      });
+    }
+
+    tearDown(() {
+      if (!disposed) service.dispose();
+      service.csv.dispose();
+      service.camera.dispose();
+      messenger.setMockMethodCallHandler(channel, null);
+    });
+
+    testWidgets('double start and restart during stop are rejected', (
+      tester,
+    ) async {
+      setupRecording();
+      final opening = service.startRecording();
+      expect(await service.startRecording(), isNotNull);
+      start.complete();
+      expect(await opening, isNull);
+      final stopping = service.stopRecording();
+      expect(await service.startRecording(), isNotNull);
+      stop.complete();
+      await stopping;
+      expect(calls, ['start', 'stop']);
+    });
+
+    testWidgets('dispose closes late start without ticking', (tester) async {
+      setupRecording();
+      final opening = service.startRecording();
+      await tester.pump();
+      expect(calls, ['start']);
+      service.dispose();
+      disposed = true;
+      start.complete();
+      stop.complete();
+      await opening;
+      await tester.pump(const Duration(seconds: 2));
+      expect(calls, ['start', 'stop']);
+      expect(service.recording, isFalse);
+    });
+
+    testWidgets('late readback never reaches next clip', (tester) async {
+      setupRecording();
+      start.complete();
+      stop.complete();
+      await service.startRecording();
+      final old = service.sendVideoFrame();
+      await service.stopRecording();
+      await service.startRecording();
+      service.pixels.complete(ByteData(4));
+      await old;
+      expect(calls, ['start', 'stop', 'start']);
+      await service.sendVideoFrame();
+      await service.stopRecording();
+      expect(calls, ['start', 'stop', 'start', 'frame', 'stop']);
+    });
+  });
+
   for (final code in ['no_frames', 'video']) {
     testWidgets('video stop maps $code before gallery export', (tester) async {
       final messenger = tester.binding.defaultBinaryMessenger;
@@ -222,6 +335,7 @@ void main() {
       final calls = <String>[];
       messenger.setMockMethodCallHandler(channel, (call) async {
         calls.add(call.method);
+        if (call.method == 'start') return null;
         throw PlatformException(
           code: code,
           message: code == 'no_frames'
@@ -231,18 +345,18 @@ void main() {
       });
       final csv = CsvLogger(c);
       final camera = _InactiveCamera();
-      final service = _Recording(c, csv, camera);
+      final service = _VideoService(c, csv, camera);
       try {
         await tester.pump();
+        expect(await service.startRecording(), isNull);
         expect(
           await service.stopRecording(),
           code == 'no_frames'
               ? 'Recording produced no file'
               : 'Saving the video failed: encoder failed',
         );
-        expect(calls, ['stop']);
+        expect(calls, ['start', 'stop']);
       } finally {
-        service.recording = false;
         service.dispose();
         csv.dispose();
         camera.dispose();

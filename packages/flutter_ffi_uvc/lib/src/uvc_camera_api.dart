@@ -1481,6 +1481,9 @@ abstract interface class UvcCamera {
   /// device rejects it.
   void setControl(UvcControlId controlId, int value);
 
+  /// Runs on the session worker, in order with preview and teardown.
+  Future<void> setControlAsync(UvcControlId controlId, int value);
+
   /// Compound control getters return null when the control is unavailable.
   /// Setters throw [UvcException] when the device rejects the value.
   UvcWhiteBalanceComponent? getWhiteBalanceComponent();

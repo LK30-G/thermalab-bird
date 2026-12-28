@@ -48,7 +48,7 @@ void main() {
 
   test(
     'recovery waits for both the raw boundary and consecutive good frames',
-    () {
+    () async {
       push(1750);
       for (int i = 0; i < 25; i++) {
         expect(push(4500, raw: 9919), ColdAction.relative);
@@ -61,7 +61,11 @@ void main() {
         expect(push(4500, raw: 9916), ColdAction.relative);
       }
       expect(push(4500, raw: 9916), ColdAction.shutter);
-      guard.tryShutter(Duration(milliseconds: time), () => true, () => true);
+      await guard.tryShutter(
+        Duration(milliseconds: time),
+        () async => true,
+        () => true,
+      );
       // An unchanged register after success must not create a shutter loop.
       for (int i = 0; i < 500; i++) {
         expect(push(4500, raw: 9914), ColdAction.relative);
@@ -73,10 +77,14 @@ void main() {
 
   test(
     'honours manual mode, camera corrections and minimum command spacing',
-    () {
+    () async {
       for (final auto in [false, true]) {
         push(1750);
-        guard.tryShutter(Duration(milliseconds: time), () => true, () => true);
+        await guard.tryShutter(
+          Duration(milliseconds: time),
+          () async => true,
+          () => true,
+        );
         for (int i = 0; i < (auto ? 30 : 400); i++) {
           expect(push(4380, raw: 9900, auto: auto), ColdAction.relative);
         }
@@ -88,37 +96,47 @@ void main() {
     },
   );
 
-  test('failure is paced, rejects reentry and permits manual recovery', () {
-    push(1700);
-    for (int i = 0; i < 15; i++) {
-      push(4500, raw: 9900);
-    }
-    bool attempt(bool ok) => guard.tryShutter(Duration(milliseconds: time), () {
-      expect(guard.tryShutter(Duration.zero, () => true, () => true), isFalse);
-      return ok;
-    }, () => true);
-    expect(attempt(false), isFalse);
-    expect(guard.shutterFailed, isTrue);
-    for (int i = 0; i < 249; i++) {
-      expect(push(4500, raw: 9900), ColdAction.relative);
-    }
-    expect(push(4500, raw: 9900), ColdAction.shutter);
-    expect(attempt(false), isFalse);
-    time += 11000;
-    expect(push(4500, raw: 9900, auto: false), ColdAction.relative);
-    expect(attempt(true), isTrue);
-    expect(guard.shutterFailed, isFalse);
-    expect(push(4500, raw: 9900, shutter: 0), ColdAction.relative);
-    for (int i = 0; i < 14; i++) {
-      expect(push(4500, raw: 9900, shutter: 2950), ColdAction.relative);
-    }
-    expect(push(4500, raw: 9900, shutter: 2950), ColdAction.normal);
-  });
+  test(
+    'failure is paced, rejects reentry and permits manual recovery',
+    () async {
+      push(1700);
+      for (int i = 0; i < 15; i++) {
+        push(4500, raw: 9900);
+      }
+      Future<bool> attempt(bool ok) => guard.tryShutter(
+        Duration(milliseconds: time),
+        () async {
+          expect(
+            await guard.tryShutter(Duration.zero, () async => true, () => true),
+            isFalse,
+          );
+          return ok;
+        },
+        () => true,
+      );
+      expect(await attempt(false), isFalse);
+      expect(guard.shutterFailed, isTrue);
+      for (int i = 0; i < 249; i++) {
+        expect(push(4500, raw: 9900), ColdAction.relative);
+      }
+      expect(push(4500, raw: 9900), ColdAction.shutter);
+      expect(await attempt(false), isFalse);
+      time += 11000;
+      expect(push(4500, raw: 9900, auto: false), ColdAction.relative);
+      expect(await attempt(true), isTrue);
+      expect(guard.shutterFailed, isFalse);
+      expect(push(4500, raw: 9900, shutter: 0), ColdAction.relative);
+      for (int i = 0; i < 14; i++) {
+        expect(push(4500, raw: 9900, shutter: 2950), ColdAction.relative);
+      }
+      expect(push(4500, raw: 9900, shutter: 2950), ColdAction.normal);
+    },
+  );
 
-  test('disconnect during transfer cannot confirm a new session', () {
+  test('disconnect during transfer cannot confirm a new session', () async {
     push(1700);
     expect(
-      guard.tryShutter(Duration.zero, () {
+      await guard.tryShutter(Duration.zero, () async {
         guard.reset();
         push(1700);
         return true;

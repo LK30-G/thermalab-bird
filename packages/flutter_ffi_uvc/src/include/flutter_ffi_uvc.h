@@ -167,6 +167,7 @@ FFI_PLUGIN_EXPORT void uvc_set_error_listener(
 #define UVC_REQUEST_STOP 4
 #define UVC_REQUEST_CLOSE 5
 #define UVC_REQUEST_DESTROY 6
+#define UVC_REQUEST_CONTROL 7
 
 // Verification policy of a start request. NONE completes when the stream
 // starts. SEQUENCE_ONLY waits for one frame. STABLE_FRAMES waits for
@@ -245,6 +246,7 @@ FFI_PLUGIN_EXPORT int64_t uvc_request_start_auto(
     int consecutive_frames,
     int timeout_ms);
 
+FFI_PLUGIN_EXPORT int64_t uvc_request_control(uvc_session_t *session, int ctrl_id, int32_t value);
 FFI_PLUGIN_EXPORT int64_t uvc_request_stop(uvc_session_t *session);
 FFI_PLUGIN_EXPORT int64_t uvc_request_close(uvc_session_t *session);
 

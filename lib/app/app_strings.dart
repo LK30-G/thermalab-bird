@@ -212,6 +212,7 @@ class AppStrings {
     'Calibrating camera…': '正在校准热像仪…',
     'This takes a few seconds': '预计需要几秒钟',
     'Plug in the camera': '请插入热像仪',
+    'Last update': '最后更新',
     'Camera stream stalled': '热像画面已断流',
     'Camera stream lost': '热像流连接已断开',
     'Raw mode command failed': '原始模式命令发送失败',
