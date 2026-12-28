@@ -204,11 +204,12 @@ class _EditPanelState extends State<EditPanel> {
             if (!_collapsed)
               Flexible(
                 fit: side ? FlexFit.tight : FlexFit.loose,
-                child: ClipRect(
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(vertical: 2),
                   child: SingleChildScrollView(
                     key: ValueKey(_category),
                     clipBehavior: Clip.hardEdge,
-                    padding: const EdgeInsets.fromLTRB(4, 0, 4, 8),
+                    padding: const EdgeInsets.all(4),
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.stretch,
                       children: [

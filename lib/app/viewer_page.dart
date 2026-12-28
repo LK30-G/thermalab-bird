@@ -92,7 +92,6 @@ class _ViewerPageState extends State<ViewerPage> with WidgetsBindingObserver {
     });
   }
 
-  final _quickEdge = LayerLink();
   QuickAction? _menu;
   bool _pureView = false;
   bool _keysEnabled = false;
@@ -468,59 +467,111 @@ class _ViewerPageState extends State<ViewerPage> with WidgetsBindingObserver {
                         ? VerticalDirection.up
                         : VerticalDirection.down,
                     children: [
-                      if (!_pureView)
-                        _topBar(
-                          uiTurns,
-                          showInstruments: sceneReady && _dragging == null,
-                        ),
                       Expanded(
-                        child: ListenableBuilder(
-                          listenable: c.overlayTick,
-                          builder: (context, _) => RearProbeView(
-                            probe: _rearProbe,
-                            showCenterGuide: c.dualCenterGuide,
-                            guidePos: c.dualGuidePos,
-                            calibratingGuide: _calibratingGuide,
-                            tapToFocusEnabled: !_editing,
-                            onGuidePosChanged: (pos) =>
-                                c.setDualGuidePos(pos, persist: false),
-                            onGuidePosCommitted: (pos) =>
-                                c.setDualGuidePos(pos),
-                            onGuideDraggingChanged: (dragging) =>
-                                setState(() => _draggingDualGuide = dragging),
-                            onTogglePureView: _editing ? null : _togglePureView,
-                            turns: uiTurns,
-                            controls: !_editing && !_pureView,
-                            thermal: viewport,
-                          ),
+                        child: Stack(
+                          fit: StackFit.expand,
+                          children: [
+                            Column(
+                              verticalDirection: upsideDown
+                                  ? VerticalDirection.up
+                                  : VerticalDirection.down,
+                              children: [
+                                if (!_pureView)
+                                  _topBar(
+                                    uiTurns,
+                                    showInstruments:
+                                        sceneReady && _dragging == null,
+                                  ),
+                                Expanded(
+                                  child: ListenableBuilder(
+                                    listenable: c.overlayTick,
+                                    builder: (context, _) => RearProbeView(
+                                      probe: _rearProbe,
+                                      showCenterGuide: c.dualCenterGuide,
+                                      guidePos: c.dualGuidePos,
+                                      calibratingGuide: _calibratingGuide,
+                                      tapToFocusEnabled: !_editing,
+                                      onGuidePosChanged: (pos) => c
+                                          .setDualGuidePos(pos, persist: false),
+                                      onGuidePosCommitted: (pos) =>
+                                          c.setDualGuidePos(pos),
+                                      onGuideDraggingChanged: (dragging) =>
+                                          setState(
+                                            () => _draggingDualGuide = dragging,
+                                          ),
+                                      onTogglePureView: _editing
+                                          ? null
+                                          : _togglePureView,
+                                      turns: uiTurns,
+                                      controls: !_editing && !_pureView,
+                                      thermal: viewport,
+                                    ),
+                                  ),
+                                ),
+                              ],
+                            ),
+                            if (_menu case final action?) ...[
+                              Positioned.fill(
+                                child: GestureDetector(
+                                  behavior: HitTestBehavior.opaque,
+                                  onTap: _closeMenu,
+                                ),
+                              ),
+                              RotatedBox(
+                                quarterTurns: uiTurns,
+                                child: Align(
+                                  alignment: Alignment.bottomCenter,
+                                  child: Padding(
+                                    padding: const EdgeInsets.all(12),
+                                    child: _watchZoom(
+                                      action,
+                                      () => _actionStrip(action, sceneReady),
+                                    ),
+                                  ),
+                                ),
+                              ),
+                            ],
+                          ],
                         ),
                       ),
                       if (!_pureView)
-                        CompositedTransformTarget(
-                          link: _quickEdge,
-                          child: _quickBar(sceneReady, upsideDown: upsideDown),
-                        ),
-                      // Reserve the same space while editing.
-                      if (!_pureView)
-                        Visibility(
-                          visible: !_editing,
-                          maintainSize: true,
-                          maintainAnimation: true,
-                          maintainState: true,
-                          child: RotatedBox(
-                            quarterTurns: upsideDown ? 2 : 0,
-                            child: _secondaryBar(),
+                        GestureDetector(
+                          behavior: HitTestBehavior.opaque,
+                          onTap: _menu == null ? null : _closeMenu,
+                          child: IgnorePointer(
+                            ignoring: _menu != null,
+                            child: Column(
+                              mainAxisSize: MainAxisSize.min,
+                              verticalDirection: upsideDown
+                                  ? VerticalDirection.up
+                                  : VerticalDirection.down,
+                              children: [
+                                _quickBar(sceneReady, upsideDown: upsideDown),
+                                // Reserve the same space while editing.
+                                Visibility(
+                                  visible: !_editing,
+                                  maintainSize: true,
+                                  maintainAnimation: true,
+                                  maintainState: true,
+                                  child: RotatedBox(
+                                    quarterTurns: upsideDown ? 2 : 0,
+                                    child: _secondaryBar(),
+                                  ),
+                                ),
+                                controls,
+                              ],
+                            ),
                           ),
                         ),
-                      if (!_pureView) controls,
                     ],
                   ),
                   if (_hint)
                     IgnorePointer(
                       child: Align(
                         alignment: const Alignment(0, .78),
-                        child: _turnControl(
-                          _Badge(
+                        child: RotatedBox(
+                          quarterTurns: uiTurns,
+                          child: _Badge(
                             color: Colors.black54,
                             text: AppStrings.of(context).text(
                               _rearProbe.rearMain
@@ -568,32 +619,6 @@ class _ViewerPageState extends State<ViewerPage> with WidgetsBindingObserver {
                         ),
                       ),
                     ),
-                  if (_menu case final action?) ...[
-                    Positioned.fill(
-                      child: GestureDetector(
-                        behavior: HitTestBehavior.opaque,
-                        onTap: _closeMenu,
-                      ),
-                    ),
-                    Align(
-                      alignment: Alignment.topCenter,
-                      child: CompositedTransformFollower(
-                        link: _quickEdge,
-                        showWhenUnlinked: false,
-                        targetAnchor: upsideDown
-                            ? Alignment.bottomCenter
-                            : Alignment.topCenter,
-                        followerAnchor: upsideDown
-                            ? Alignment.topCenter
-                            : Alignment.bottomCenter,
-                        offset: Offset(0, upsideDown ? 8 : -8),
-                        child: _watchZoom(
-                          action,
-                          () => _actionStrip(action, sceneReady, uiTurns),
-                        ),
-                      ),
-                    ),
-                  ],
                 ],
               ),
             ),
@@ -671,6 +696,8 @@ class _ViewerPageState extends State<ViewerPage> with WidgetsBindingObserver {
                   left: flip ? null : 0,
                   right: flip ? 0 : null,
                   width: inset - 4,
+                  top: 2,
+                  bottom: 2,
                   child: FittedBox(
                     fit: BoxFit.scaleDown,
                     child: ListenableBuilder(
@@ -995,6 +1022,8 @@ class _ViewerPageState extends State<ViewerPage> with WidgetsBindingObserver {
     );
   }
 
+  static const _tileSize = 60.0;
+  static const _halo = 6.0;
   Widget _quickBar(bool ready, {required bool upsideDown}) {
     if (c.quickActions.isEmpty) return const SizedBox.shrink();
     return Visibility(
@@ -1003,21 +1032,27 @@ class _ViewerPageState extends State<ViewerPage> with WidgetsBindingObserver {
       maintainAnimation: true,
       maintainState: true,
       child: SizedBox(
-        height: 60,
+        height: _tileSize + 2 * _halo,
         child: LayoutBuilder(
           builder: (context, bounds) => SingleChildScrollView(
             key: const ValueKey('quick-actions'),
             scrollDirection: Axis.horizontal,
             reverse: upsideDown,
+            padding: const EdgeInsets.symmetric(horizontal: _halo),
             child: ConstrainedBox(
-              constraints: BoxConstraints(minWidth: bounds.maxWidth),
+              constraints: BoxConstraints(
+                minWidth: bounds.maxWidth - 2 * _halo,
+              ),
               child: Row(
                 mainAxisAlignment: MainAxisAlignment.center,
                 textDirection: upsideDown
                     ? TextDirection.rtl
                     : TextDirection.ltr,
                 spacing: c.quickActions.length == 5
-                    ? ((bounds.maxWidth - 5 * 62) / 4).clamp(2.0, 8.0)
+                    ? ((bounds.maxWidth - 2 * _halo - 5 * _tileSize) / 4).clamp(
+                        2.0,
+                        8.0,
+                      )
                     : BirdUiTokens.gap,
                 children: [
                   for (final action in c.quickActions)
@@ -1027,7 +1062,7 @@ class _ViewerPageState extends State<ViewerPage> with WidgetsBindingObserver {
                           _menu == null || (!_primaryMenu && _menu == action)
                           ? 1
                           : .72,
-                      child: _turnControl(_quickTile(action, ready)),
+                      child: _quickTile(action, ready),
                     ),
                 ],
               ),
@@ -1046,18 +1081,8 @@ class _ViewerPageState extends State<ViewerPage> with WidgetsBindingObserver {
     );
   }
 
-  double _anchorX = 0;
   bool _primaryMenu = false;
-  void _actionMenu(
-    QuickAction action,
-    BuildContext source, {
-    bool primary = false,
-  }) {
-    final box = source.findRenderObject()! as RenderBox;
-    final page = context.findRenderObject()! as RenderBox;
-    _anchorX = page
-        .globalToLocal(box.localToGlobal(box.size.center(Offset.zero)))
-        .dx;
+  void _actionMenu(QuickAction action, {bool primary = false}) {
     _primaryMenu = primary;
     HapticFeedback.mediumImpact();
     if (action == QuickAction.rawCapture) {
@@ -1071,7 +1096,7 @@ class _ViewerPageState extends State<ViewerPage> with WidgetsBindingObserver {
     if (_menu != null) setState(() => _menu = null);
   }
 
-  Widget _actionStrip(QuickAction action, bool ready, int turns) {
+  Widget _actionStrip(QuickAction action, bool ready) {
     final strings = AppStrings.of(context);
     final item = _describeAction(action, ready: ready, inStrip: true);
     final ink = _night(Colors.white, instrumentNightInk);
@@ -1079,7 +1104,7 @@ class _ViewerPageState extends State<ViewerPage> with WidgetsBindingObserver {
     final accent = ui.accent;
     final rows = <Widget>[];
     final colors = <Widget>[];
-    final sideways = turns.isOdd;
+
     void option(
       String label,
       bool selected,
@@ -1102,7 +1127,7 @@ class _ViewerPageState extends State<ViewerPage> with WidgetsBindingObserver {
               duration: BirdUiTokens.motion,
               curve: BirdUiTokens.curve,
               alignment: Alignment.center,
-              padding: EdgeInsets.symmetric(horizontal: sideways ? 1 : 6),
+              padding: const EdgeInsets.symmetric(horizontal: 6),
               constraints: BoxConstraints(
                 minWidth: action == QuickAction.palette ? 64 : 44,
                 minHeight: 44,
@@ -1201,8 +1226,7 @@ class _ViewerPageState extends State<ViewerPage> with WidgetsBindingObserver {
           Container(
             key: const ValueKey('aim-switch'),
             decoration: BoxDecoration(color: ui.low, borderRadius: pillRadius),
-            child: Flex(
-              direction: sideways ? Axis.vertical : Axis.horizontal,
+            child: Row(
               mainAxisSize: MainAxisSize.min,
               children: [
                 for (final on in [true, false])
@@ -1220,7 +1244,7 @@ class _ViewerPageState extends State<ViewerPage> with WidgetsBindingObserver {
                       child: AnimatedContainer(
                         duration: BirdUiTokens.motion,
                         curve: BirdUiTokens.curve,
-                        width: sideways ? 44 : 36,
+                        width: 36,
                         height: 40,
                         alignment: Alignment.center,
                         decoration: BoxDecoration(
@@ -1246,13 +1270,7 @@ class _ViewerPageState extends State<ViewerPage> with WidgetsBindingObserver {
             ),
           ),
         );
-        rows.add(
-          Container(
-            color: ui.line,
-            width: sideways ? 30 : 1,
-            height: sideways ? 1 : 30,
-          ),
-        );
+        rows.add(Container(color: ui.line, width: 1, height: 30));
         for (final style in CrosshairStyle.values) {
           final selected = c.layout.crosshairStyle == style;
           option(
@@ -1366,174 +1384,94 @@ class _ViewerPageState extends State<ViewerPage> with WidgetsBindingObserver {
       case QuickAction.rawCapture:
         toggle();
     }
-    // Scroll along the physical shortcut rail, even when labels turn sideways.
+    // Layout always runs in the viewer's reading direction. Only the
+    // enclosing RotatedBox knows which physical edge is down.
     Widget rail(List<Widget> children) => Expanded(
       child: LayoutBuilder(
-        builder: (_, bounds) => Stack(
-          fit: StackFit.expand,
-          children: [
-            SingleChildScrollView(
-              key: ValueKey((action, children == colors)),
-              scrollDirection: sideways ? Axis.vertical : Axis.horizontal,
-              child: ConstrainedBox(
-                constraints: BoxConstraints(
-                  minWidth: bounds.maxWidth,
-                  minHeight: bounds.maxHeight,
-                ),
-                child: Flex(
-                  direction: sideways ? Axis.vertical : Axis.horizontal,
-                  mainAxisSize: MainAxisSize.min,
-                  spacing: sideways ? 4 : 2,
-                  mainAxisAlignment: sideways
-                      ? MainAxisAlignment.center
-                      : MainAxisAlignment.spaceEvenly,
-                  children: children,
-                ),
+        builder: (_, bounds) {
+          const gap = 2.0;
+          // Fit whole swatches at both ends of the scroll range.
+          final slots = ((bounds.maxWidth + gap) / (64 + gap)).floor().clamp(
+            1,
+            children.length,
+          );
+          return SingleChildScrollView(
+            key: ValueKey((action, children == colors)),
+            scrollDirection: Axis.horizontal,
+            child: ConstrainedBox(
+              constraints: BoxConstraints(minWidth: bounds.maxWidth),
+              child: Row(
+                spacing: gap,
+                mainAxisAlignment: MainAxisAlignment.spaceEvenly,
+                children: action == QuickAction.palette
+                    ? [
+                        for (final child in children)
+                          SizedBox(
+                            width: (bounds.maxWidth + gap) / slots - gap,
+                            child: Center(
+                              child: SizedBox(width: 64, child: child),
+                            ),
+                          ),
+                      ]
+                    : children,
               ),
             ),
-            if (action == QuickAction.palette &&
-                children.length * (sideways ? 48 : 66) >
-                    (sideways ? bounds.maxHeight : bounds.maxWidth))
-              Positioned(
-                right: 0,
-                bottom: 0,
-                left: sideways ? 0 : null,
-                top: sideways ? null : 0,
-                child: IgnorePointer(
-                  child: Container(
-                    height: sideways ? 12 : null,
-                    width: sideways ? null : 12,
-                    decoration: BoxDecoration(
-                      gradient: LinearGradient(
-                        begin: sideways
-                            ? Alignment.topCenter
-                            : Alignment.centerLeft,
-                        end: sideways
-                            ? Alignment.bottomCenter
-                            : Alignment.centerRight,
-                        colors: [ui.menu.withValues(alpha: 0), ui.menu],
-                      ),
-                    ),
-                  ),
-                ),
-              ),
-          ],
-        ),
+          );
+        },
       ),
     );
-    return LayoutBuilder(
-      builder: (context, bounds) {
-        final width = sideways
-            ? math.min(
-                bounds.maxWidth - 24,
-                colors.isEmpty ? rows.length * 50.0 + 14 : 346.0,
-              )
-            : bounds.maxWidth - 24;
-        final anchor = _anchorX - MediaQuery.viewPaddingOf(context).left;
-        final shift = (anchor - bounds.maxWidth / 2).clamp(
-          -(bounds.maxWidth - width) / 2 + 12,
-          (bounds.maxWidth - width) / 2 - 12,
-        );
-        final x = (anchor - (bounds.maxWidth - width) / 2 - shift).clamp(
-          16.0,
-          width - 16,
-        );
-        return TweenAnimationBuilder<double>(
-          duration: BirdUiTokens.motion,
-          curve: BirdUiTokens.curve,
-          tween: Tween(begin: .95, end: 1),
-          builder: (_, scale, child) => Transform.translate(
-            offset: Offset(shift, 0),
-            child: Transform.scale(
-              scale: scale,
-              alignment: turns == 2
-                  ? Alignment.topCenter
-                  : Alignment.bottomCenter,
-              child: child,
+    return TweenAnimationBuilder<double>(
+      duration: BirdUiTokens.motion,
+      curve: BirdUiTokens.curve,
+      tween: Tween(begin: .95, end: 1),
+      builder: (_, scale, child) => Transform.scale(
+        scale: scale,
+        alignment: Alignment.bottomCenter,
+        child: child,
+      ),
+      child: Container(
+        height: colors.isEmpty ? 56 : 104,
+        decoration: const BoxDecoration(
+          borderRadius: panelRadius,
+          boxShadow: [
+            BoxShadow(
+              color: Colors.black54,
+              blurRadius: 5,
+              offset: Offset(0, 1),
+            ),
+          ],
+        ),
+        child: Material(
+          key: const ValueKey('action-menu'),
+          color: ui.menu,
+          shape: RoundedRectangleBorder(
+            borderRadius: panelRadius,
+            side: BorderSide(color: ui.line),
+          ),
+          clipBehavior: Clip.antiAlias,
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+            child: Column(
+              children: [rail(rows), if (colors.isNotEmpty) rail(colors)],
             ),
           ),
-          child: Stack(
-            clipBehavior: Clip.none,
-            children: [
-              Positioned(
-                left: x - 6,
-                top: turns == 2 ? -4 : null,
-                bottom: turns == 2 ? null : -4,
-                child: Transform.rotate(
-                  angle: math.pi / 4,
-                  child: Container(
-                    key: const ValueKey('menu-anchor'),
-                    width: 12,
-                    height: 12,
-                    color: ui.menu,
-                  ),
-                ),
-              ),
-
-              Container(
-                // The pointer lives in the 8 dp gap outside the menu.
-                width: width,
-                height: colors.isEmpty ? 56 : 104,
-                decoration: const BoxDecoration(
-                  borderRadius: panelRadius,
-                  boxShadow: [
-                    BoxShadow(
-                      color: Colors.black54,
-                      blurRadius: 14,
-                      offset: Offset(0, 4),
-                    ),
-                  ],
-                ),
-                child: Material(
-                  key: const ValueKey('action-menu'),
-                  color: ui.menu,
-                  shape: RoundedRectangleBorder(
-                    borderRadius: panelRadius,
-                    side: BorderSide(color: ui.line),
-                  ),
-                  clipBehavior: Clip.antiAlias,
-                  child: DecoratedBox(
-                    decoration: BoxDecoration(
-                      border: Border(
-                        top: BorderSide(color: ink.withValues(alpha: .22)),
-                      ),
-                    ),
-                    child: RotatedBox(
-                      quarterTurns: turns,
-                      child: Padding(
-                        padding: const EdgeInsets.all(4),
-                        child: Flex(
-                          direction: sideways ? Axis.horizontal : Axis.vertical,
-                          children: [
-                            rail(rows),
-                            if (colors.isNotEmpty) rail(colors),
-                          ],
-                        ),
-                      ),
-                    ),
-                  ),
-                ),
-              ),
-            ],
-          ),
-        );
-      },
+        ),
+      ),
     );
   }
 
   Widget _quickTile(QuickAction action, bool ready) => _watchZoom(action, () {
     final item = _describeAction(action, ready: ready, short: true);
-    return Builder(
-      builder: (source) => _QuickTile(
-        anchored: !_primaryMenu && _menu == action,
-        key: ValueKey(action),
-        icon: item.icon,
-        swatch: item.swatch,
-        label: item.label,
-        active: item.active,
-        onPressed: item.tap,
-        onLongPress: () => _actionMenu(action, source),
-      ),
+    return _QuickTile(
+      turns: c.effectiveUiTurns,
+      anchored: !_primaryMenu && _menu == action,
+      key: ValueKey(action),
+      icon: item.icon,
+      swatch: item.swatch,
+      label: item.label,
+      active: item.active,
+      onPressed: item.tap,
+      onLongPress: () => _actionMenu(action),
     );
   });
 
@@ -2075,6 +2013,10 @@ class _ViewerPageState extends State<ViewerPage> with WidgetsBindingObserver {
     final Duration d = capture.recordingDuration;
     final Color gold = nightColor(context, amber, const Color(0xFFD32F2F));
 
+    Widget orientedText(Widget text) => FittedBox(
+      fit: BoxFit.scaleDown,
+      child: RotatedBox(quarterTurns: c.effectiveUiTurns, child: text),
+    );
     Widget modeLabel(String text, bool video) {
       final bool selected = _videoMode == video;
       return GestureDetector(
@@ -2085,9 +2027,10 @@ class _ViewerPageState extends State<ViewerPage> with WidgetsBindingObserver {
         },
         child: SizedBox(
           width: 70,
-          height: 58,
-          child: Center(
-            child: _turnControl(
+          height: 38,
+          child: Padding(
+            padding: const EdgeInsets.all(4),
+            child: orientedText(
               Text(
                 text,
                 style: TextStyle(
@@ -2096,7 +2039,7 @@ class _ViewerPageState extends State<ViewerPage> with WidgetsBindingObserver {
                       : _night(Colors.white70, const Color(0xFF7F1D1D)),
                   fontSize: 13,
                   fontWeight: FontWeight.w600,
-                  letterSpacing: 1.6,
+                  letterSpacing: c.effectiveUiTurns.isOdd ? 0 : 1.6,
                 ),
               ),
             ),
@@ -2106,7 +2049,7 @@ class _ViewerPageState extends State<ViewerPage> with WidgetsBindingObserver {
     }
 
     final Widget modes = recording
-        ? _turnControl(
+        ? orientedText(
             Text(
               '● ${d.inMinutes.toString().padLeft(2, '0')}:'
               '${(d.inSeconds % 60).toString().padLeft(2, '0')}',
@@ -2168,28 +2111,25 @@ class _ViewerPageState extends State<ViewerPage> with WidgetsBindingObserver {
     final List<Widget> buttons = [
       _watchZoom(c.primaryToolbarAction, () {
         final primary = _describeAction(c.primaryToolbarAction, ready: ready);
-        return Builder(
-          builder: (source) => _ToolButton(
-            anchored: _primaryMenu && _menu != null,
-            key: const ValueKey('primary-toolbar-action'),
-            icon: primary.icon,
-            swatch: c.primaryToolbarAction == QuickAction.palette
-                ? PaletteSwatch(
-                    c.activePalette,
-                    width: 34,
-                    height: 14,
-                    borderColor: _night(
-                      Colors.white.withValues(alpha: .2),
-                      instrumentNightBorder,
-                    ),
-                  )
-                : null,
-            label: primary.label,
-            active: primary.active,
-            onPressed: primary.tap,
-            onLongPress: () =>
-                _actionMenu(c.primaryToolbarAction, source, primary: true),
-          ),
+        return _ToolButton(
+          anchored: _primaryMenu && _menu != null,
+          key: const ValueKey('primary-toolbar-action'),
+          icon: primary.icon,
+          swatch: c.primaryToolbarAction == QuickAction.palette
+              ? PaletteSwatch(
+                  c.activePalette,
+                  width: 34,
+                  height: 14,
+                  borderColor: _night(
+                    Colors.white.withValues(alpha: .2),
+                    instrumentNightBorder,
+                  ),
+                )
+              : null,
+          label: primary.label,
+          active: primary.active,
+          onPressed: primary.tap,
+          onLongPress: () => _actionMenu(c.primaryToolbarAction, primary: true),
         );
       }),
       _ReleaseButton(
@@ -2210,7 +2150,12 @@ class _ViewerPageState extends State<ViewerPage> with WidgetsBindingObserver {
           ? VerticalDirection.up
           : VerticalDirection.down,
       children: [
-        SizedBox(height: 58, child: Center(child: modes)),
+        SizedBox(
+          key: const ValueKey("mode-slot"),
+          // Keep the total height of the rail and mode slot unchanged.
+          height: c.quickActions.isEmpty ? 58 : 58 - 2 * _halo,
+          child: Center(child: modes),
+        ),
         Row(
           textDirection: textDirection,
           mainAxisAlignment: MainAxisAlignment.spaceEvenly,
@@ -2346,6 +2291,7 @@ class _ReleaseButtonState extends State<_ReleaseButton> {
 
 class _QuickTile extends _ToolButton {
   const _QuickTile({
+    required super.turns,
     super.key,
     super.icon,
     super.swatch,
@@ -2354,7 +2300,7 @@ class _QuickTile extends _ToolButton {
     required super.onPressed,
     required super.onLongPress,
     required super.anchored,
-  }) : super(compact: true);
+  });
 }
 
 class _ToolButton extends StatelessWidget {
@@ -2363,7 +2309,7 @@ class _ToolButton extends StatelessWidget {
     this.icon,
     this.swatch,
     this.active = false,
-    this.compact = false,
+    this.turns,
     this.anchored = false,
     this.onLongPress,
     required this.label,
@@ -2373,7 +2319,9 @@ class _ToolButton extends StatelessWidget {
   final IconData? icon;
   final Widget? swatch;
   final bool active;
-  final bool compact, anchored;
+  final int? turns;
+  bool get compact => turns != null;
+  final bool anchored;
   final VoidCallback? onLongPress;
   final String label;
   final VoidCallback? onPressed;
@@ -2406,12 +2354,71 @@ class _ToolButton extends StatelessWidget {
             : BorderSide(color: ui.line),
       ),
       boxShadow: anchored
-          ? [BoxShadow(color: ui.accent.withValues(alpha: .22), blurRadius: 6)]
+          ? [
+              BoxShadow(
+                color: ui.accent.withValues(alpha: .22),
+                blurRadius: compact ? 2.5 : 6,
+              ),
+            ]
           : null,
     );
-    return SizedBox(
-      width: compact ? 62 : 72,
-      height: compact ? 56 : 74,
+    final content = Stack(
+      fit: StackFit.expand,
+      children: [
+        Column(
+          mainAxisAlignment: MainAxisAlignment.center,
+          children: [
+            if (compact)
+              glyph
+            else
+              AnimatedContainer(
+                duration: BirdUiTokens.motion,
+                curve: BirdUiTokens.curve,
+                width: 48,
+                height: 48,
+                decoration: well,
+                alignment: Alignment.center,
+                child: glyph,
+              ),
+            const SizedBox(height: 3),
+            Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 6),
+              child: SizedBox(
+                height: 17,
+                child: FittedBox(
+                  fit: BoxFit.scaleDown,
+                  child: Text(
+                    label,
+                    maxLines: 1,
+                    style: TextStyle(
+                      fontSize: 11.5,
+                      fontWeight: FontWeight.w500,
+                      color: fg,
+                      fontFeatures: digits,
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          ],
+        ),
+        if (compact && active)
+          Positioned(
+            top: 6,
+            right: 6,
+            child: Container(
+              width: 4,
+              height: 4,
+              decoration: BoxDecoration(
+                color: ui.accent,
+                shape: BoxShape.circle,
+              ),
+            ),
+          ),
+      ],
+    );
+    return SizedBox.square(
+      dimension: compact ? _ViewerPageState._tileSize : 74,
       child: Material(
         color: Colors.transparent,
         child: InkWell(
@@ -2427,56 +2434,10 @@ class _ToolButton extends StatelessWidget {
                   curve: BirdUiTokens.curve,
                   decoration: well,
                 ),
-              Column(
-                mainAxisAlignment: MainAxisAlignment.center,
-                children: [
-                  if (compact)
-                    glyph
-                  else
-                    AnimatedContainer(
-                      duration: BirdUiTokens.motion,
-                      curve: BirdUiTokens.curve,
-                      width: 48,
-                      height: 48,
-                      decoration: well,
-                      alignment: Alignment.center,
-                      child: glyph,
-                    ),
-                  const SizedBox(height: 3),
-                  Padding(
-                    padding: const EdgeInsets.symmetric(horizontal: 6),
-                    child: SizedBox(
-                      height: 17,
-                      child: FittedBox(
-                        fit: BoxFit.scaleDown,
-                        child: Text(
-                          label,
-                          maxLines: 1,
-                          style: TextStyle(
-                            fontSize: 11.5,
-                            fontWeight: FontWeight.w500,
-                            color: fg,
-                            fontFeatures: digits,
-                          ),
-                        ),
-                      ),
-                    ),
-                  ),
-                ],
-              ),
-              if (compact && active)
-                Positioned(
-                  top: 6,
-                  right: 6,
-                  child: Container(
-                    width: 4,
-                    height: 4,
-                    decoration: BoxDecoration(
-                      color: ui.accent,
-                      shape: BoxShape.circle,
-                    ),
-                  ),
-                ),
+              if (compact)
+                _TurningControl(turns: turns!, child: content)
+              else
+                content,
             ],
           ),
         ),

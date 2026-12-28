@@ -720,21 +720,24 @@ class _RearProbeViewState extends State<RearProbeView>
               alignment: _inverted ? Alignment.bottomRight : Alignment.topLeft,
               child: RotatedBox(
                 quarterTurns: widget.turns,
-                child: IconButton(
-                  key: const ValueKey('dual-pure'),
-                  tooltip: l.text(
-                    widget.controls ? 'Pure view' : 'Exit pure view',
+                child: Padding(
+                  padding: const EdgeInsets.all(4),
+                  child: IconButton(
+                    key: const ValueKey('dual-pure'),
+                    tooltip: l.text(
+                      widget.controls ? 'Pure view' : 'Exit pure view',
+                    ),
+                    style: IconButton.styleFrom(
+                      backgroundColor: Colors.black45,
+                      foregroundColor: _ink,
+                    ),
+                    icon: Icon(
+                      widget.controls
+                          ? Symbols.fullscreen_rounded
+                          : Symbols.fullscreen_exit_rounded,
+                    ),
+                    onPressed: widget.onTogglePureView,
                   ),
-                  style: IconButton.styleFrom(
-                    backgroundColor: Colors.black45,
-                    foregroundColor: _ink,
-                  ),
-                  icon: Icon(
-                    widget.controls
-                        ? Symbols.fullscreen_rounded
-                        : Symbols.fullscreen_exit_rounded,
-                  ),
-                  onPressed: widget.onTogglePureView,
                 ),
               ),
             ),
@@ -823,15 +826,14 @@ class _RearProbeViewState extends State<RearProbeView>
                       padding: const EdgeInsets.symmetric(horizontal: 4),
                       child: RotatedBox(
                         quarterTurns: widget.turns,
-                        child: Text(
-                          mode,
-                          style: TextStyle(
-                            fontSize: widget.turns.isOdd && !l.isZh ? 7.4 : 9.5,
-                            color: _ink,
+                        child: FittedBox(
+                          fit: BoxFit.scaleDown,
+                          child: Text(
+                            mode,
+                            style: TextStyle(fontSize: 9.5, color: _ink),
+                            textScaler: TextScaler.noScaling,
+                            maxLines: 1,
                           ),
-                          textScaler: TextScaler.noScaling,
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
                         ),
                       ),
                     ),

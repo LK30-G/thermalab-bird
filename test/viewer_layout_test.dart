@@ -10,7 +10,7 @@ import 'package:flutter/material.dart';
 import 'package:material_symbols_icons/symbols.dart';
 import 'package:flutter/gestures.dart' show kLongPressTimeout;
 import 'package:flutter/services.dart';
-import 'package:flutter/rendering.dart' show RenderParagraph;
+import 'package:flutter/rendering.dart' show MatrixUtils, RenderParagraph;
 import 'package:flutter_localizations/flutter_localizations.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:flutter_ffi_uvc/flutter_ffi_uvc.dart';
@@ -227,6 +227,14 @@ class _LiveCaptureService extends CaptureService {
   bool get streaming => true;
 }
 
+class _TimerCapture extends CaptureService {
+  _TimerCapture(super.controller, super.csv, super.camera);
+  @override
+  bool recording = false;
+  @override
+  Duration get recordingDuration => const Duration(seconds: 5);
+}
+
 class _TestPathProvider extends PathProviderPlatform {
   _TestPathProvider(this.directory);
   final Directory directory;
@@ -243,6 +251,14 @@ class _TestShare extends SharePlatform {
     reports.complete(params);
     return const ShareResult('test-target', ShareResultStatus.success);
   }
+}
+
+Rect _paintRect(WidgetTester tester, Finder finder) {
+  final box = tester.renderObject<RenderBox>(finder);
+  return MatrixUtils.transformRect(
+    box.getTransformTo(null),
+    Offset.zero & box.size,
+  );
 }
 
 void main() {
@@ -303,6 +319,150 @@ void main() {
   );
 
   testWidgets(
+    'S21 four-way painted borders, menu geometry and recording timer',
+    (tester) async {
+      tester.view.devicePixelRatio = 1;
+      tester.view.physicalSize = const Size(384, 853);
+      tester.view.padding = const FakeViewPadding(top: 28, bottom: 23);
+      addTearDown(tester.view.resetPadding);
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+      SharedPreferences.setMockInitialValues({'shadingHintShown': true});
+      final c = _StreamingController()
+        ..quarterTurns = 1
+        ..fps = 25;
+      final csv = CsvLogger(c);
+      final camera = _InactiveVisibleCamera();
+      final capture = _TimerCapture(c, csv, camera);
+      final overlay = OverlayEngine(c, camera);
+      addTearDown(() {
+        overlay.dispose();
+        capture.dispose();
+        csv.dispose();
+        camera.dispose();
+        c.dispose();
+      });
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: birdTheme(nightUi: false),
+          home: ViewerPage(controller: c, capture: capture, overlay: overlay),
+        ),
+      );
+      const safe = Rect.fromLTRB(0, 28, 384, 830);
+      Finder key<T>(T value) => find.byKey(ValueKey<T>(value));
+      Rect rect(Finder f) => _paintRect(tester, f);
+      void inside(Rect outer, Rect inner) {
+        final limit = outer.inflate(.001);
+        expect(
+          limit.expandToInclude(inner),
+          limit,
+          reason: '$inner must fit inside $outer',
+        );
+      }
+
+      final scene = key('thermal-image');
+      final bar = key('quick-actions');
+      final menu = key('action-menu');
+      await c.setFocusAssistEnabled(true);
+      for (var turns = 0; turns < 4; turns++) {
+        capture.recording = false;
+        c.deviceUiTurns = turns;
+        c.notifyListeners();
+        await tester.pumpAndSettle();
+        final frame = rect(scene);
+        expect(frame.size, const Size(384, 512));
+        final top = rect(key('top-bar'));
+        inside(top, rect(key(turns.isOdd ? 'landscape-hud' : 'portrait-hud')));
+        inside(top, rect(key('fps-badge')));
+        inside(top, rect(find.byTooltip('Arrange display')));
+        final slot = rect(key('mode-slot'));
+        final modes = key('mode-switch');
+        inside(slot, rect(modes));
+        for (final label in ['PHOTO', 'VIDEO']) {
+          inside(rect(modes), rect(find.text(label)));
+        }
+        inside(safe, rect(key('primary-toolbar-action')));
+        for (final action in QuickAction.defaults) {
+          final tile = key(action);
+          final border = find
+              .descendant(of: tile, matching: find.byType(AnimatedContainer))
+              .first;
+          inside(rect(bar), rect(border).inflate(6));
+          expect(rect(border).overlaps(frame), isFalse);
+          if (![
+            QuickAction.palette,
+            QuickAction.crosshair,
+            QuickAction.enhanceMode,
+          ].contains(action)) {
+            continue;
+          }
+          await tester.longPress(tile);
+          await tester.pumpAndSettle();
+          expect(rect(scene), frame);
+          inside(rect(bar), rect(border).inflate(6));
+          final well =
+              tester.widget<AnimatedContainer>(border).decoration!
+                  as BoxDecoration;
+          expect((well.border! as Border).left.width, 2);
+          expect(well.boxShadow, isNotEmpty);
+          inside(safe, rect(menu).inflate(11));
+          final shape =
+              tester.widget<Material>(menu).shape! as RoundedRectangleBorder;
+          expect(shape.side.style, BorderStyle.solid);
+          expect(
+            tester.getSize(menu).height,
+            action == QuickAction.crosshair ? 104 : 56,
+          );
+          if (turns.isOdd) expect(rect(menu).height, greaterThan(500));
+          final rails = find.descendant(
+            of: menu,
+            matching: find.byType(SingleChildScrollView),
+          );
+          expect(rails, findsNWidgets(action == QuickAction.crosshair ? 2 : 1));
+          for (final rail in tester.widgetList<SingleChildScrollView>(rails)) {
+            expect(rail.scrollDirection, Axis.horizontal);
+          }
+          if (action == QuickAction.crosshair) {
+            final aim = key('aim-switch');
+            expect(tester.getSize(aim), const Size(72, 40));
+            expect(tester.widget<Container>(aim).child, isA<Row>());
+            inside(rect(rails.first), rect(aim));
+          } else {
+            final options = find.descendant(
+              of: menu,
+              matching: find.byType(AnimatedContainer),
+            );
+            for (var i = 0; i < options.evaluate().length; i++) {
+              final option = options.at(i);
+              if (action == QuickAction.palette) {
+                expect(tester.getSize(option).width, greaterThanOrEqualTo(64));
+                if (turns.isOdd) inside(rect(rails.first), rect(option));
+              }
+              await tester.ensureVisible(option);
+              await tester.pumpAndSettle();
+              inside(rect(rails.first), rect(option));
+              inside(rect(menu), rect(option));
+            }
+            await tester.tap(options.last);
+            await tester.pumpAndSettle();
+            expect(menu, findsOneWidget);
+          }
+          await tester.tapAt(frame.center);
+          await tester.pumpAndSettle();
+          expect(menu, findsNothing);
+          expect(rect(scene), frame);
+        }
+        capture.recording = true;
+        capture.notifyListeners();
+        await tester.pumpAndSettle();
+        inside(slot, rect(find.text('● 00:05')));
+        expect(rect(scene), frame);
+        expect(tester.takeException(), isNull);
+      }
+    },
+  );
+
+  testWidgets(
     'S21 portrait keeps a 3:4 scene and five shortcuts in the margins',
     (tester) async {
       tester.view.devicePixelRatio = 1;
@@ -346,8 +506,8 @@ void main() {
         expect(top.overlaps(scene), isFalse);
         for (final action in QuickAction.defaults) {
           final tile = tester.getRect(find.byKey(ValueKey(action)));
-          expect(tile.width, closeTo(62, .001));
-          expect(tile.height, closeTo(56, .001));
+          expect(tile.width, closeTo(60, .001));
+          expect(tile.height, closeTo(60, .001));
           expect(tile.overlaps(scene), isFalse);
           expect(tile.left, greaterThanOrEqualTo(6));
           expect(tile.right, lessThanOrEqualTo(378));
@@ -1473,10 +1633,7 @@ void main() {
             await tester.pumpAndSettle();
             expect(c.enhanceMode, EnhanceMode.off);
             expect(menu, findsOneWidget);
-            final bird = find.descendant(
-              of: menu,
-              matching: find.text('观鸟超分'),
-            );
+            final bird = find.descendant(of: menu, matching: find.text('观鸟超分'));
             await tester.tap(bird);
             await tester.pumpAndSettle();
             expect(c.enhanceMode, EnhanceMode.bird);
@@ -1527,17 +1684,24 @@ void main() {
               await tester.pumpAndSettle();
               expect(find.byType(ModalBarrier), findsNWidgets(barriers));
               expect(find.byType(Dialog), findsNothing);
-              final strip = tester.getRect(menu);
+              final strip = _paintRect(tester, menu);
               final bar = tester.getRect(quick);
-              expect(strip.left, 12);
-              expect(strip.height, 104);
+              expect(tester.getSize(menu).height, 104);
               expect(strip.contains(scene.center), isFalse);
-              expect(
-                turns == 2 ? strip.top - bar.bottom : bar.top - strip.bottom,
-                8,
-              );
+              if (turns.isEven) {
+                expect(strip.left, closeTo(12, .001));
+                expect(
+                  turns == 2 ? strip.top - bar.bottom : bar.top - strip.bottom,
+                  closeTo(12, .001),
+                );
+              } else {
+                expect(
+                  turns == 1 ? strip.left : size.width - strip.right,
+                  closeTo(12, .001),
+                );
+              }
               expect(find.byKey(const ValueKey('aim-switch')), findsOneWidget);
-              expect(tester.getSize(cross), const Size(62, 56));
+              expect(tester.getSize(cross), const Size.square(60));
               expect(
                 tester
                     .getSize(find.byKey(const ValueKey('mode-switch')))
@@ -1551,14 +1715,10 @@ void main() {
                 );
               }
               expect(find.byType(BackdropFilter), findsNothing);
-              expect(
-                tester.getCenter(find.byKey(const ValueKey('menu-anchor'))).dx,
-                closeTo(tester.getCenter(cross).dx, 1),
-              );
               for (final style in CrosshairStyle.values) {
                 expect(find.byKey(ValueKey(style)), findsOneWidget);
               }
-              expect(find.byKey(const ValueKey('menu-anchor')), findsOneWidget);
+
               final dot = find.descendant(of: menu, matching: find.text('圆点'));
               await tester.ensureVisible(dot);
               await tester.pumpAndSettle();
@@ -1580,7 +1740,7 @@ void main() {
                   find.byKey(const ValueKey(QuickAction.plateauHe)),
                 );
                 await tester.pumpAndSettle();
-                expect(tester.getSize(menu).width, lessThan(150));
+                expect(tester.getSize(menu).width, greaterThan(320));
                 final before = c.plateauHe;
                 await tester.tap(
                   find.descendant(
@@ -1688,7 +1848,7 @@ void main() {
             c.setZoomFactor(2);
             await tester.pumpAndSettle();
             final quickRect = tester.getRect(quick);
-            expect(quickRect.height, 60);
+            expect(quickRect.height, 72);
             expect(quickRect.overlaps(scene), isFalse);
             expect(tester.getRect(primary).overlaps(scene), isFalse);
             if (turns == 2) {
