@@ -7,6 +7,7 @@ import 'dart:ui' as ui;
 // The viewer still uses the SDK Material widgets.
 // ignore: deprecated_member_use
 import 'package:flutter/material.dart';
+import 'package:material_symbols_icons/symbols.dart';
 import 'package:flutter/gestures.dart' show kLongPressTimeout;
 import 'package:flutter/services.dart';
 import 'package:flutter/rendering.dart' show RenderParagraph;
@@ -298,6 +299,64 @@ void main() {
       storage.completeError(FileSystemException('offline'));
       await tester.pumpAndSettle();
       expect(c.pollingPaused, isFalse);
+    },
+  );
+
+  testWidgets(
+    'S21 portrait keeps a 3:4 scene and five shortcuts in the margins',
+    (tester) async {
+      tester.view.devicePixelRatio = 1;
+      tester.view.physicalSize = const Size(384, 853);
+      tester.view.padding = const FakeViewPadding(top: 28, bottom: 23);
+      addTearDown(tester.view.resetPadding);
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+      SharedPreferences.setMockInitialValues({'shadingHintShown': true});
+      final c = _StreamingController()
+        ..quarterTurns = 1
+        ..fps = 25;
+      final csv = CsvLogger(c);
+      final camera = _InactiveVisibleCamera();
+      final capture = CaptureService(c, csv, camera);
+      final overlay = OverlayEngine(c, camera);
+      addTearDown(() {
+        overlay.dispose();
+        capture.dispose();
+        csv.dispose();
+        camera.dispose();
+        c.dispose();
+      });
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: birdTheme(nightUi: false),
+          home: ViewerPage(controller: c, capture: capture, overlay: overlay),
+        ),
+      );
+      for (final turns in [0, 2]) {
+        c.deviceUiTurns = turns;
+        c.notifyListeners();
+        await tester.pumpAndSettle();
+        final scene = tester.getRect(
+          find.byKey(const ValueKey('thermal-image')),
+        );
+        expect(scene.size, const Size(384, 512));
+        expect(find.text('25Hz'), findsOneWidget);
+        final top = tester.getRect(find.byKey(const ValueKey('top-bar')));
+        expect(top.height, 80);
+        expect(top.overlaps(scene), isFalse);
+        for (final action in QuickAction.defaults) {
+          final tile = tester.getRect(find.byKey(ValueKey(action)));
+          expect(tile.width, closeTo(62, .001));
+          expect(tile.height, closeTo(56, .001));
+          expect(tile.overlaps(scene), isFalse);
+          expect(tile.left, greaterThanOrEqualTo(6));
+          expect(tile.right, lessThanOrEqualTo(378));
+        }
+        expect(
+          find.byKey(const ValueKey(QuickAction.rawCapture)),
+          findsNothing,
+        );
+      }
     },
   );
 
@@ -1001,7 +1060,7 @@ void main() {
     for (final (ratio, color) in const [
       (.69, Color(0xFF7F1D1D)),
       (.70, Color(0xFFB71C1C)),
-      (.85, Color(0xFFEF5350)),
+      (.85, Color(0xFFD32F2F)),
     ]) {
       c.focusRatio = ratio;
       c.frameTick.value++;
@@ -1011,10 +1070,24 @@ void main() {
       expect(bar.color, color);
       expect(bar.backgroundColor, const Color(0xFF4A1010));
     }
-    expect(tester.widget<Icon>(find.descendant(of: reset, matching: find.byIcon(Icons.restart_alt))).color, const Color(0xFFEF9A9A));
+    expect(
+      tester
+          .widget<Icon>(
+            find.descendant(
+              of: reset,
+              matching: find.byIcon(Symbols.restart_alt_rounded),
+            ),
+          )
+          .color,
+      instrumentNightInk,
+    );
     expect(
       find.byWidgetPredicate(
-        (w) => w is ColoredBox && w.color == const Color(0xFFEF9A9A),
+        (w) =>
+            w is DecoratedBox &&
+            w.decoration is BoxDecoration &&
+            (w.decoration as BoxDecoration).color == instrumentNightInk &&
+            (w.decoration as BoxDecoration).boxShadow != null,
       ),
       findsOneWidget,
     );
@@ -1202,10 +1275,16 @@ void main() {
       expect(scaleMidpoint, closeTo(expectedMidpoint, .001));
 
       final (corner, expectedCorner) = switch (turns) {
-        0 => (clock.bottomLeft, canvasBounds.bottomLeft),
-        1 => (clock.topLeft, canvasBounds.topLeft),
-        2 => (clock.topRight, canvasBounds.topRight),
-        _ => (clock.bottomRight, canvasBounds.bottomRight),
+        0 => (
+          clock.bottomLeft,
+          canvasBounds.deflate(clockInset(size)).bottomLeft,
+        ),
+        1 => (clock.topLeft, canvasBounds.deflate(clockInset(size)).topLeft),
+        2 => (clock.topRight, canvasBounds.deflate(clockInset(size)).topRight),
+        _ => (
+          clock.bottomRight,
+          canvasBounds.deflate(clockInset(size)).bottomRight,
+        ),
       };
       expect(
         (corner - expectedCorner).distance,
@@ -1373,21 +1452,31 @@ void main() {
                   .data;
           final primary = find.byKey(const ValueKey('primary-toolbar-action'));
           final hud = find.byKey(const ValueKey('landscape-hud'));
-          final scaleTrack = find.byKey(const ValueKey('hud-temperature-track'));
+          final scaleTrack = find.byKey(
+            const ValueKey('hud-temperature-track'),
+          );
           if (strings.isZh && size.height == 640) {
             await c.setQuickActions(QuickAction.values.take(5));
             await tester.pumpAndSettle();
-            await tester.longPress(find.byKey(const ValueKey(QuickAction.enhanceMode)));
+            await tester.longPress(
+              find.byKey(const ValueKey(QuickAction.enhanceMode)),
+            );
             await tester.pumpAndSettle();
             final menu = find.byKey(const ValueKey('action-menu'));
-            final original = find.descendant(of: menu, matching: find.text('原图'));
+            final original = find.descendant(
+              of: menu,
+              matching: find.text('原图'),
+            );
             await tester.ensureVisible(original);
             await tester.pumpAndSettle();
             await tester.tap(original);
             await tester.pumpAndSettle();
             expect(c.enhanceMode, EnhanceMode.off);
             expect(menu, findsOneWidget);
-            final bird = find.descendant(of: menu, matching: find.text('超分·观鸟'));
+            final bird = find.descendant(
+              of: menu,
+              matching: find.text('超分·观鸟'),
+            );
             await tester.tap(bird);
             await tester.pumpAndSettle();
             expect(c.enhanceMode, EnhanceMode.bird);
@@ -1398,7 +1487,10 @@ void main() {
             for (final name in ['滤镜', '动态均衡']) {
               final label = find.text(name);
               expect(label.hitTestable(), findsOneWidget);
-              expect(tester.renderObject<RenderParagraph>(label).didExceedMaxLines, isFalse);
+              expect(
+                tester.renderObject<RenderParagraph>(label).didExceedMaxLines,
+                isFalse,
+              );
             }
             await tester.longPress(primary);
             await tester.pumpAndSettle();
@@ -1409,9 +1501,14 @@ void main() {
             for (final mode in EnhanceMode.values.skip(1)) {
               await c.setEnhanceMode(mode);
               await tester.pumpAndSettle();
-              final label = find.text(strings.enhanceLabel(mode, compact: true));
+              final label = find.text(
+                strings.enhanceLabel(mode, compact: true),
+              );
               expect(label.hitTestable(), findsOneWidget);
-              expect(tester.renderObject<RenderParagraph>(label).didExceedMaxLines, isFalse);
+              expect(
+                tester.renderObject<RenderParagraph>(label).didExceedMaxLines,
+                isFalse,
+              );
             }
             await c.setQuickActions(QuickAction.values);
             await tester.pumpAndSettle();
@@ -1435,14 +1532,42 @@ void main() {
               expect(strip.left, 12);
               expect(strip.height, 104);
               expect(strip.contains(scene.center), isFalse);
-              expect(turns == 2 ? strip.top - bar.bottom : bar.top - strip.bottom, 8);
-              final dot = find.descendant(of: menu, matching: find.text('小圆点'));
+              expect(
+                turns == 2 ? strip.top - bar.bottom : bar.top - strip.bottom,
+                8,
+              );
+              expect(find.byKey(const ValueKey('aim-switch')), findsOneWidget);
+              expect(tester.getSize(cross), const Size(62, 56));
+              expect(
+                tester
+                    .getSize(find.byKey(const ValueKey('mode-switch')))
+                    .height,
+                38,
+              );
+              for (final name in ['青', '绿', '白', '黄', '红']) {
+                expect(
+                  find.descendant(of: menu, matching: find.text(name)),
+                  findsOneWidget,
+                );
+              }
+              expect(find.byType(BackdropFilter), findsNothing);
+              expect(
+                tester.getCenter(find.byKey(const ValueKey('menu-anchor'))).dx,
+                closeTo(tester.getCenter(cross).dx, 1),
+              );
+              for (final style in CrosshairStyle.values) {
+                expect(find.byKey(ValueKey(style)), findsOneWidget);
+              }
+              expect(find.byKey(const ValueKey('menu-anchor')), findsOneWidget);
+              final dot = find.descendant(of: menu, matching: find.text('圆点'));
               await tester.ensureVisible(dot);
               await tester.pumpAndSettle();
               await tester.tap(dot);
               await tester.pumpAndSettle();
               expect(c.layout.crosshairStyle, CrosshairStyle.dot);
-              await tester.tap(find.byKey(const ValueKey(CrosshairColor.green)));
+              await tester.tap(
+                find.byKey(const ValueKey(CrosshairColor.green)),
+              );
               await tester.pumpAndSettle();
               expect(c.layout.crosshairColor, CrosshairColor.green);
               expect(menu, findsOneWidget);
@@ -1451,11 +1576,18 @@ void main() {
               expect(menu, findsNothing);
               expect(image, findsOneWidget);
               if (turns.isOdd) {
-                await tester.longPress(find.byKey(const ValueKey(QuickAction.plateauHe)));
+                await tester.longPress(
+                  find.byKey(const ValueKey(QuickAction.plateauHe)),
+                );
                 await tester.pumpAndSettle();
                 expect(tester.getSize(menu).width, lessThan(150));
                 final before = c.plateauHe;
-                await tester.tap(find.descendant(of: menu, matching: find.text(before ? '关闭' : '开启')));
+                await tester.tap(
+                  find.descendant(
+                    of: menu,
+                    matching: find.text(before ? '关闭' : '开启'),
+                  ),
+                );
                 await tester.pumpAndSettle();
                 expect(c.plateauHe, !before);
                 expect(menu, findsOneWidget);
@@ -1477,7 +1609,10 @@ void main() {
             expect(reset, findsNothing);
             expect(tester.getSize(top).height, 80);
             expect(data().suppressScale, isTrue);
-            expect(find.byKey(const ValueKey('portrait-scale')), turns.isEven ? findsOneWidget : findsNothing);
+            expect(
+              find.byKey(const ValueKey('portrait-scale')),
+              turns.isEven ? findsOneWidget : findsNothing,
+            );
             expect(margin, turns.isOdd ? findsOneWidget : findsNothing);
             if (turns.isOdd) expect(tester.getSize(hud).height, 44);
             expect(buildScene(c)!.suppressScale, isFalse);
@@ -1502,14 +1637,26 @@ void main() {
               c.nightUi ? instrumentNightInk : Colors.white,
             );
             expect(progressBar.value, .85);
+            expect(progressBar.borderRadius, BorderRadius.circular(999));
+            expect(
+              tester.widget<Container>(scaleTrack).decoration,
+              isA<BoxDecoration>().having(
+                (v) => v.borderRadius,
+                'radius',
+                BorderRadius.circular(999),
+              ),
+            );
             expect(
               progressBar.color,
-              c.nightUi ? const Color(0xFFEF5350) : Colors.lightGreenAccent,
+              c.nightUi ? const Color(0xFFD32F2F) : Colors.lightGreenAccent,
             );
             expect(tester.getRect(image), scene);
             if (turns.isOdd) {
               expect(tester.getSize(margin), tester.getSize(focus));
-              expect(tester.getCenter(margin).dx, closeTo(tester.getCenter(focus).dx, .01));
+              expect(
+                tester.getCenter(margin).dx,
+                closeTo(tester.getCenter(focus).dx, .01),
+              );
               expect(tester.getSize(hud).height, 72);
               expect(tester.widget<RotatedBox>(hud).quarterTurns, turns);
               final slot = tester.getSize(scaleTrack);
@@ -1577,7 +1724,10 @@ void main() {
               final portrait = find.byKey(const ValueKey('portrait-hud'));
               expect(tester.widget<RotatedBox>(portrait).quarterTurns, turns);
               expect(tester.getSize(scaleTrack), tester.getSize(progress));
-              expect(tester.getCenter(scaleTrack).dx, closeTo(tester.getCenter(progress).dx, .01));
+              expect(
+                tester.getCenter(scaleTrack).dx,
+                closeTo(tester.getCenter(progress).dx, .01),
+              );
             }
             final track = tester.renderObject<RenderBox>(progress);
             final start = track.localToGlobal(Offset(0, track.size.height / 2));
@@ -1595,11 +1745,17 @@ void main() {
               TextDirection.ltr,
             );
             if (turns.isOdd) {
-              expect(turns == 1 ? end.dx > start.dx : end.dx < start.dx, isTrue);
+              expect(
+                turns == 1 ? end.dx > start.dx : end.dx < start.dx,
+                isTrue,
+              );
               final slot = tester.renderObject<RenderBox>(scaleTrack);
               final high = slot.localToGlobal(Offset(slot.size.width / 2, 0));
               expect(high.dx, closeTo(end.dx, .01));
-              expect((high.dy - end.dy).abs(), greaterThan(instrumentTrackWidth));
+              expect(
+                (high.dy - end.dy).abs(),
+                greaterThan(instrumentTrackWidth),
+              );
               c.scaleHigh = 43;
               c.frameTick.value++;
               await tester.pump();
@@ -1643,11 +1799,7 @@ void main() {
           await tester.pumpAndSettle();
           expect(tester.getRect(image), boundsBeforeEditing);
           expect(
-            find.text(
-              strings.text(
-                'Drag the clock or crosshair to move it.',
-              ),
-            ),
+            find.text(strings.text('Drag the clock or crosshair to move it.')),
             findsOneWidget,
           );
           c.deviceUiTurns = 3;
@@ -1756,10 +1908,16 @@ void main() {
       messenger.setMockMethodCallHandler(rear, (call) async {
         calls.add(call.method);
         return switch (call.method) {
-          'list' => [{'id': '0', 'logical': true}],
+          'list' => [
+            {'id': '0', 'logical': true},
+          ],
           'start' => {
-            'texture': 8, 'width': 1280, 'height': 720,
-            'turns': 1, 'max': 8, 'mode': '系统',
+            'texture': 8,
+            'width': 1280,
+            'height': 720,
+            'turns': 1,
+            'max': 8,
+            'mode': '系统',
           },
           'stats' => {'frames': 30, 'consumed': 28},
           _ => null,
@@ -1773,9 +1931,19 @@ void main() {
       final close = find.byKey(const ValueKey('dual-camera-close'));
       final info = find.byKey(const ValueKey('dual-camera-info'));
       expect(info, findsNothing);
-      Color? color(Finder key) => tester.widget<Material>(
-        find.descendant(of: key, matching: find.byType(Material)).first,
-      ).color;
+      Color? color(Finder key) =>
+          (tester
+                      .widget<AnimatedContainer>(
+                        find
+                            .descendant(
+                              of: key,
+                              matching: find.byType(AnimatedContainer),
+                            )
+                            .first,
+                      )
+                      .decoration
+                  as BoxDecoration)
+              .color;
 
       Future<void> configure(String name) async {
         await tester.tap(find.text('Settings'));
@@ -1816,15 +1984,15 @@ void main() {
         await tester.pumpAndSettle();
       }
 
-      final guide=find.byKey(const ValueKey('dual-center-guide'));
-      final pill=find.byKey(const ValueKey('dual-zoom-pill'));
-      expect(c.dualCenterGuide,isTrue);
-      expect(guide,findsNothing);
-      final original=buildScene(c)!;
+      final guide = find.byKey(const ValueKey('dual-center-guide'));
+      final pill = find.byKey(const ValueKey('dual-zoom-pill'));
+      expect(c.dualCenterGuide, isTrue);
+      expect(guide, findsNothing);
+      final original = buildScene(c)!;
       await configure('Dual camera');
       expect(find.text('Dual camera'), findsOneWidget);
       expect(find.text('Dual'), findsOneWidget);
-      final active = const Color(0xFFD4A84B).withValues(alpha: .13);
+      final active = const Color(0xff272013);
       await tester.tap(primary);
       await tester.pumpAndSettle();
       expect(color(primary), active);
@@ -1839,22 +2007,22 @@ void main() {
       await tester.tap(quick);
       await tester.pumpAndSettle();
       expect(color(primary), active);
-      expect(guide,findsOneWidget);
-      final exported=buildScene(c)!;
-      expect(exported.image,same(original.image));
-      expect(exported.layout,same(original.layout));
-      expect(exported.crop,original.crop);
-      expect(exported.overlay,isNull);
-      expect(exported.markers.length,original.markers.length);
+      expect(guide, findsOneWidget);
+      final exported = buildScene(c)!;
+      expect(exported.image, same(original.image));
+      expect(exported.layout, same(original.layout));
+      expect(exported.crop, original.crop);
+      expect(exported.overlay, isNull);
+      expect(exported.markers.length, original.markers.length);
       await c.setDualCenterGuide(false);
       await tester.pump();
-      expect(guide,findsNothing);
+      expect(guide, findsNothing);
       await c.setDualCenterGuide(true);
       await tester.pump(const Duration(seconds: 1));
       await tester.pump();
       expect(find.byKey(const ValueKey('dual-camera-pip')), findsOneWidget);
-      expect(pill,findsOneWidget);
-      expect(guide,findsOneWidget);
+      expect(pill, findsOneWidget);
+      expect(guide, findsOneWidget);
       await tester.tap(find.byType(Texture));
       await tester.pump();
       expect(calls, contains('focus'));
@@ -1863,8 +2031,8 @@ void main() {
       await tester.pumpAndSettle();
       expect(capture.pureView, isTrue);
       expect(primary, findsNothing);
-      expect(guide,findsOneWidget);
-      expect(pill,findsNothing);
+      expect(guide, findsOneWidget);
+      expect(pill, findsNothing);
       expect(calls.where((v) => v == 'focus'), hasLength(1));
       expect(info, findsNothing);
       expect(close, findsNothing);
@@ -1897,16 +2065,22 @@ void main() {
         await tester.tap(find.text(text));
         await tester.pumpAndSettle();
       }
+
       await panelTap('Calibrate ring');
       expect(pill, findsOneWidget);
       expect(tester.getSize(find.byType(Texture)).width, greaterThan(150));
-      final finger = await tester.startGesture(tester.getCenter(find.byType(Texture)));
+      final finger = await tester.startGesture(
+        tester.getCenter(find.byType(Texture)),
+      );
       await finger.moveBy(const Offset(40, 0));
       await tester.pump();
       await finger.moveBy(const Offset(25, 10));
       await tester.pumpAndSettle();
       expect(c.dualGuideIsCentered, isFalse);
-      expect(find.byWidgetPredicate((w) => w is AnimatedOpacity && w.opacity == .12), findsOneWidget);
+      expect(
+        find.byWidgetPredicate((w) => w is AnimatedOpacity && w.opacity == .12),
+        findsOneWidget,
+      );
       await finger.up();
       await tester.pumpAndSettle();
       final prefs = await SharedPreferences.getInstance();
@@ -1917,7 +2091,12 @@ void main() {
       await panelTap('Centre ring');
       expect(c.dualGuideIsCentered, isTrue);
       await panelTap('Done');
-      expect(tester.widget<RearProbeView>(find.byType(RearProbeView)).calibratingGuide, isFalse);
+      expect(
+        tester
+            .widget<RearProbeView>(find.byType(RearProbeView))
+            .calibratingGuide,
+        isFalse,
+      );
       tester.view.physicalSize = const Size(800, 600);
       await tester.pumpAndSettle();
       await c.setQuickActions(QuickAction.defaults);
@@ -1974,7 +2153,7 @@ void main() {
         matching: find.byType(InkWell),
       );
       final primarySurface = find
-          .descendant(of: primary, matching: find.byType(Material))
+          .descendant(of: primary, matching: find.byType(AnimatedContainer))
           .first;
       final nextPalette = Palette
           .all[(Palette.all.indexOf(c.palette) + 1) % Palette.all.length];
@@ -1990,7 +2169,7 @@ void main() {
       expect(tester.getSize(compactSwatch), const Size(22, 10));
       expect(
         tester.widget<PaletteSwatch>(largeSwatch).borderColor,
-        Colors.white54,
+        Colors.white.withValues(alpha: .2),
       );
       await tester.tap(primary);
       await tester.pumpAndSettle();
@@ -2047,8 +2226,10 @@ void main() {
         findsOneWidget,
       );
       expect(
-        tester.widget<Material>(primarySurface).color,
-        const Color(0xFFD4A84B).withValues(alpha: .13),
+        (tester.widget<AnimatedContainer>(primarySurface).decoration
+                as BoxDecoration)
+            .color,
+        const Color(0xff272013),
       );
       await tester.tap(primary);
       await tester.pumpAndSettle();
@@ -2072,12 +2253,14 @@ void main() {
       await tester.tap(find.byTooltip('Arrange display'));
       await tester.pumpAndSettle();
       final panel = find.byType(EditPanel);
+      await tester.tap(find.byKey(const ValueKey('edit-tab-1')));
+      await tester.pumpAndSettle();
       final emergency = find.descendant(
         of: panel,
         matching: find.text('Shutter'),
       );
       final emergencyInk = find
-          .ancestor(of: emergency, matching: find.byType(InkWell))
+          .ancestor(of: emergency, matching: find.byType(FilterChip))
           .first;
       await tester.ensureVisible(emergency);
       await tester.tap(emergency);
@@ -2094,7 +2277,7 @@ void main() {
         c.setStreamState(connected: connected, calibrating: calibrating);
         await tester.pump(const Duration(milliseconds: 200));
         expect(tester.widget<InkWell>(primaryInk).onTap, isNull);
-        expect(tester.widget<InkWell>(emergencyInk).onTap, isNull);
+        expect(tester.widget<FilterChip>(emergencyInk).onSelected, isNull);
         await tester.tap(emergency);
         expect(c.shutterCalls, 2);
       }
@@ -2185,8 +2368,7 @@ void main() {
       );
       final reset = find.byWidgetPredicate(
         (w) =>
-            w is Tooltip &&
-            w.message == (zh ? '重置对焦峰值' : 'Reset focus peak'),
+            w is Tooltip && w.message == (zh ? '重置对焦峰值' : 'Reset focus peak'),
       );
       controller.setZoomFactor(1);
       controller.setFocusAssistEnabled(true);
@@ -2213,6 +2395,15 @@ void main() {
       expect(quickBar.hitTestable(), findsNothing);
       expect(tester.takeException(), isNull);
 
+      Future<void> tab(int i) async {
+        await tester.tap(find.byKey(ValueKey('edit-tab-$i')));
+        await tester.pumpAndSettle();
+      }
+
+      expect(find.byType(FilterChip), findsWidgets);
+      await tab(2);
+      expect(find.text(zh ? '超分·观鸟' : 'Bird SR'), findsOneWidget);
+      await tab(1);
       final highlightLabel = zh ? '高亮带' : 'Highlight';
       final highlightToggle = find.text(highlightLabel);
       final highlightSlider = find.byWidgetPredicate(
@@ -2271,11 +2462,13 @@ void main() {
       final position = controller.layout.crosshairPos;
       expect(position.dx, closeTo(.5 - 30 / rect.width, 1e-9));
       expect(position.dy, closeTo(.5 + 24 / rect.height, 1e-9));
+      await tab(0);
       final resetLayout = find.text(zh ? '重置布局' : 'Reset layout');
       await tester.ensureVisible(resetLayout);
       await tester.tap(resetLayout);
       await tester.pumpAndSettle();
       expect(controller.layout.crosshairPos, position);
+      await tab(3);
 
       if (!landscape) {
         // A visual up step is one pixel on the sensor axis selected by both rotations.
@@ -2379,7 +2572,7 @@ void main() {
                 : controller.layout.scalePos;
             final plate = bounds(sceneRect.size, data());
             final margin = dragClock
-                ? 0
+                ? clockInset(sceneRect.size)
                 : 6 * sceneRect.size.shortestSide / 360;
             final freeW = sceneRect.width - plate.width - 2 * margin;
             final freeH = sceneRect.height - plate.height - 2 * margin;
@@ -2463,7 +2656,7 @@ void main() {
       await tester.pump(kLongPressTimeout);
       await tester.pump();
       expect(controller.measurePoints, hasLength(1));
-      expect(find.byIcon(Icons.delete_outline), findsOneWidget);
+      expect(find.byIcon(Symbols.delete_rounded), findsOneWidget);
       expect(reset, findsNothing);
       expect(quickBar, findsOneWidget);
       await pointDrag.moveBy(const Offset(0, 20));
@@ -2480,10 +2673,30 @@ void main() {
       final expand = find.byTooltip(zh ? '展开编辑' : 'Expand editing');
       final done = find.widgetWithText(FilledButton, zh ? '完成' : 'Done');
       for (final (turns, dock, closeIcon, openIcon) in [
-        (0, EditPanelDock.bottom, Icons.expand_more, Icons.expand_less),
-        (1, EditPanelDock.left, Icons.chevron_left, Icons.chevron_right),
-        (2, EditPanelDock.bottom, Icons.expand_more, Icons.expand_less),
-        (3, EditPanelDock.right, Icons.chevron_right, Icons.chevron_left),
+        (
+          0,
+          EditPanelDock.bottom,
+          Symbols.expand_more_rounded,
+          Symbols.expand_less_rounded,
+        ),
+        (
+          1,
+          EditPanelDock.left,
+          Symbols.chevron_left_rounded,
+          Symbols.chevron_right_rounded,
+        ),
+        (
+          2,
+          EditPanelDock.bottom,
+          Symbols.expand_more_rounded,
+          Symbols.expand_less_rounded,
+        ),
+        (
+          3,
+          EditPanelDock.right,
+          Symbols.chevron_right_rounded,
+          Symbols.chevron_left_rounded,
+        ),
       ]) {
         controller.deviceUiTurns = turns;
         await controller.setLayout(

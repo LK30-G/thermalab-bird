@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:material_symbols_icons/symbols.dart';
 
 import '../overlay/alignment.dart';
 import '../overlay/overlay_engine.dart';
@@ -152,7 +153,7 @@ class _OverlayCalibrationPageState extends State<OverlayCalibrationPage> {
                             dimension: 16,
                             child: CircularProgressIndicator(strokeWidth: 2),
                           )
-                        : const Icon(Icons.center_focus_strong),
+                        : const Icon(Symbols.center_focus_strong_rounded),
                     label: Text(l.text('Calibrate')),
                   ),
                   if (_result?.mirrored ?? false)

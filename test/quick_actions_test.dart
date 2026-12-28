@@ -2,12 +2,13 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:t2s_thermal/app/quick_actions.dart';
 
 void main() {
-  test('missing preference defaults to the first four shortcuts', () {
+  test('missing preference defaults to five shortcuts without RAW', () {
     expect(QuickAction.encode(QuickAction.decode(null)), [
       'palette',
       'enhanceMode',
       'plateauHe',
       'crosshair',
+      'highlight',
     ]);
   });
 

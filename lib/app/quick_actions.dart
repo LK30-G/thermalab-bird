@@ -1,5 +1,6 @@
 // ignore: deprecated_member_use
 import 'package:flutter/material.dart';
+import 'package:material_symbols_icons/symbols.dart';
 
 enum QuickAction {
   palette,
@@ -20,63 +21,67 @@ enum QuickAction {
 
   ({IconData icon, String name, String short}) get metadata => switch (this) {
     QuickAction.palette => (
-      icon: Icons.palette_outlined,
+      icon: Symbols.palette_rounded,
       name: 'Palette',
       short: 'Palette',
     ),
     QuickAction.enhanceMode => (
-      icon: Icons.auto_fix_high,
+      icon: Symbols.hd_rounded,
       name: 'Super-res',
       short: 'SR',
     ),
     QuickAction.plateauHe => (
-      icon: Icons.filter_hdr,
+      icon: Symbols.filter_hdr_rounded,
       name: 'Anti-sky',
       short: 'Sky',
     ),
     QuickAction.crosshair => (
-      icon: Icons.gps_fixed,
+      icon: Symbols.gps_fixed_rounded,
       name: 'Crosshair',
       short: 'Aim',
     ),
     QuickAction.orientation => (
-      icon: Icons.screen_rotation,
+      icon: Symbols.screen_rotation_rounded,
       name: 'Screen orientation',
       short: 'Turn',
     ),
     QuickAction.fixedScale => (
-      icon: Icons.thermostat,
+      icon: Symbols.thermostat_rounded,
       name: 'AE lock',
       short: 'AE lock',
     ),
-    QuickAction.zoom => (icon: Icons.zoom_in, name: 'Zoom', short: 'Zoom'),
+    QuickAction.zoom => (
+      icon: Symbols.zoom_in_rounded,
+      name: 'Zoom',
+      short: 'Zoom',
+    ),
     QuickAction.focusAssist => (
-      icon: Icons.center_focus_strong,
+      icon: Symbols.center_focus_strong_rounded,
       name: 'Focus assist',
       short: 'Focus',
     ),
     QuickAction.nightUi => (
-      icon: Icons.dark_mode,
+      icon: Symbols.dark_mode_rounded,
       name: 'Night vision UI',
       short: 'Night',
     ),
     QuickAction.highlight => (
-      icon: Icons.whatshot,
+      icon: Symbols.whatshot_rounded,
       name: 'Highlight',
       short: 'Heat',
     ),
     QuickAction.shutter => (
-      icon: Icons.shutter_speed,
+      icon: Symbols.shutter_speed_rounded,
       name: 'Shutter',
       short: 'Shutter',
     ),
     QuickAction.rawCapture => (
-      icon: Icons.raw_on,
+      icon: Symbols.raw_on_rounded,
       name: 'RAW capture',
       short: 'RAW',
     ),
     QuickAction.dualCamera => (
-      icon: Icons.switch_video_outlined,
+      icon: Symbols.switch_video_rounded,
       name: 'Dual camera',
       short: 'Dual',
     ),
@@ -94,6 +99,7 @@ enum QuickAction {
     enhanceMode,
     plateauHe,
     crosshair,
+    highlight,
   ];
 
   static List<QuickAction> decode(List<String>? keys) {

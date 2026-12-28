@@ -44,15 +44,18 @@ class AppStrings {
     AppLanguage.en => 'English',
   };
 
-  String enhanceLabel(EnhanceMode mode, {bool compact = false}) => switch (mode) {
-    EnhanceMode.off => isZh ? '原图' : 'Off',
-    EnhanceMode.v1 => text(compact ? 'Smooth' : 'Smooth SR'),
-    EnhanceMode.bird => text('Bird SR'),
-  };
+  String enhanceLabel(EnhanceMode mode, {bool compact = false}) =>
+      switch (mode) {
+        EnhanceMode.off => isZh ? '原图' : 'Off',
+        EnhanceMode.v1 =>
+          isZh && compact ? '柔光超分' : text(compact ? 'Smooth' : 'Smooth SR'),
+        EnhanceMode.bird => isZh && compact ? '观鸟超分' : text('Bird SR'),
+      };
 
   String quickActionName(QuickAction action) => text(action.metadata.name);
 
-  String quickActionShortName(QuickAction action) => text(action.metadata.short);
+  String quickActionShortName(QuickAction action) =>
+      text(action.metadata.short);
 
   String orientationName(String mode, {bool short = false}) =>
       text(switch (mode) {
@@ -423,13 +426,26 @@ class AppStrings {
     'Visible preview only. Drag in the viewer editor to calibrate. Never saved to photos or video.':
         '仅显示在可见光画面，可在主界面编辑中拖动校准，不写入照片或录像。',
     'Alignment ring position': '定位圆位置',
-    'Centered · Open dual camera and tap Edit to calibrate': '居中 · 开启双摄后点右上角编辑可校准',
-    'Calibrated · Open dual camera and tap Edit to adjust': '已手动校准 · 开启双摄后点右上角编辑可重调',
+    'Centered · Open dual camera and tap Edit to calibrate':
+        '居中 · 开启双摄后点右上角编辑可校准',
+    'Calibrated · Open dual camera and tap Edit to adjust':
+        '已手动校准 · 开启双摄后点右上角编辑可重调',
     'Reset': '复位',
     'Alignment ring': '定位圆',
     'Calibrate ring': '校准位置',
+    'Enabled · Drag to reorder': '已启用（可拖拽排序）',
+    'Disabled · Tap to add': '未启用（点按添加）',
+    'Copy path': '复制路径',
+    '{0} frames': '{0} 帧',
+    'Camera capabilities and connection log': '查看相机能力与连接记录',
+    'Enable to share on the same Wi-Fi': '开启后可在同一 Wi-Fi 下用浏览器观看',
+    'Calibration & diagnostics': '校准与诊断',
+    'Centre': '中心',
+    'Technical details': '技术详情',
+    '{0} dropped': '{0} 丢帧',
     'Centre ring': '复位居中',
-    'Drag the ring to align with the thermal crosshair. Turn calibration off or tap Done to lock.': '在可见光主画面拖动圆圈对齐热像准星，关闭或点完成锁定。',
+    'Drag the ring to align with the thermal crosshair. Turn calibration off or tap Done to lock.':
+        '在可见光主画面拖动圆圈对齐热像准星，关闭或点完成锁定。',
     'Dismiss error': '清除提示',
     'Reset exposure': '曝光归零',
     'Digital': '数字',

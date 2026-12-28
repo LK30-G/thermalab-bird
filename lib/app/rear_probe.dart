@@ -3,6 +3,7 @@ import 'dart:math' as math;
 import 'dart:ui' show FrameTiming, FramePhase;
 
 import 'package:flutter/material.dart';
+import 'package:material_symbols_icons/symbols.dart';
 import 'package:flutter/services.dart';
 
 import '../probe/probe_controller.dart';
@@ -539,10 +540,14 @@ class _RearProbeViewState extends State<RearProbeView>
     },
     child: DecoratedBox(
       position: DecorationPosition.foreground,
-      decoration: BoxDecoration(borderRadius: BorderRadius.circular(10),
-        border: Border.all(color: _ink.withValues(alpha: .6))),
-      child: ClipRRect(borderRadius: BorderRadius.circular(10),
-        child: IgnorePointer(child: child)),
+      decoration: BoxDecoration(
+        borderRadius: tileRadius,
+        border: Border.all(color: _ink.withValues(alpha: .6)),
+      ),
+      child: ClipRRect(
+        borderRadius: tileRadius,
+        child: IgnorePointer(child: child),
+      ),
     ),
   );
 
@@ -604,17 +609,16 @@ class _RearProbeViewState extends State<RearProbeView>
   }
 
   bool get _inverted => widget.turns == 2;
-  Color get _ink => nightColor(context, Colors.white, const Color(0xFFEF9A9A));
-  Color get _accent =>
-      nightColor(context, amber, const Color(0xFFD32F2F));
+  Color get _ink => nightColor(context, Colors.white, const Color(0xFFD32F2F));
+  Color get _accent => nightColor(context, amber, const Color(0xFFD32F2F));
   BoxDecoration get _pill => BoxDecoration(
     color: nightColor(
       context,
       const Color(0x99000000),
       const Color(0xCC1A0404),
     ),
-    borderRadius: BorderRadius.circular(24),
-    border: Border.all(width: .8, color: _ink.withValues(alpha: .55)),
+    borderRadius: pillRadius,
+    border: Border.all(color: BirdUiTokens.of(context).line),
   );
 
   Widget _small(Widget child) => Align(
@@ -709,15 +713,31 @@ class _RearProbeViewState extends State<RearProbeView>
         fit: StackFit.expand,
         children: [
           if (rear) _texture(data!) else widget.thermal,
-          if (rear && widget.onTogglePureView != null && !widget.calibratingGuide)
-            Align(alignment: _inverted ? Alignment.bottomRight : Alignment.topLeft,
-              child: RotatedBox(quarterTurns: widget.turns, child: IconButton(
-                key: const ValueKey('dual-pure'),
-                tooltip: l.text(widget.controls ? 'Pure view' : 'Exit pure view'),
-                style: IconButton.styleFrom(backgroundColor: Colors.black45, foregroundColor: _ink),
-                icon: Icon(widget.controls ? Icons.fullscreen : Icons.fullscreen_exit),
-                onPressed: widget.onTogglePureView,
-              ))),
+          if (rear &&
+              widget.onTogglePureView != null &&
+              !widget.calibratingGuide)
+            Align(
+              alignment: _inverted ? Alignment.bottomRight : Alignment.topLeft,
+              child: RotatedBox(
+                quarterTurns: widget.turns,
+                child: IconButton(
+                  key: const ValueKey('dual-pure'),
+                  tooltip: l.text(
+                    widget.controls ? 'Pure view' : 'Exit pure view',
+                  ),
+                  style: IconButton.styleFrom(
+                    backgroundColor: Colors.black45,
+                    foregroundColor: _ink,
+                  ),
+                  icon: Icon(
+                    widget.controls
+                        ? Symbols.fullscreen_rounded
+                        : Symbols.fullscreen_exit_rounded,
+                  ),
+                  onPressed: widget.onTogglePureView,
+                ),
+              ),
+            ),
           if (rear && _point != null) _focusLayer(data!, _point!, l),
           if (rear)
             _small(_pip(widget.thermal))
@@ -746,61 +766,79 @@ class _RearProbeViewState extends State<RearProbeView>
         child: Container(
           height: 48,
           padding: const EdgeInsets.symmetric(horizontal: 3),
-          child: Stack(alignment: Alignment.center, children: [
-            Positioned.fill(top: 4, bottom: 4, child: DecoratedBox(
-              key: const ValueKey('dual-zoom-pill'), decoration: _pill)),
-            Row(
-            mainAxisSize: MainAxisSize.min,
-            textDirection: _inverted ? TextDirection.rtl : TextDirection.ltr,
+          child: Stack(
+            alignment: Alignment.center,
             children: [
-              for (final z in probeZoomSteps(data['max'] as num))
-                Semantics(
-                  button: true,
-                  selected: probe.zoom == z,
-                  child: GestureDetector(
-                    behavior: HitTestBehavior.opaque,
-                    onTap: () => probe.setZoom(z),
-                    child: Container(
-                      width: 48,
-                      margin: const EdgeInsets.symmetric(vertical: 5),
-                      alignment: Alignment.center,
-                      decoration: BoxDecoration(
-                        borderRadius: BorderRadius.circular(18),
-                        color: probe.zoom == z ? _accent : null,
-                      ),
-                      child: RotatedBox(
-                        quarterTurns: widget.turns,
-                        child: Text(
-                          '$z×',
-                          style: TextStyle(
-                            fontFamily: 'monospace',
-                            fontSize: 10.5,
-                            color: probe.zoom == z ? Colors.black : _ink,
+              Positioned.fill(
+                top: 4,
+                bottom: 4,
+                child: DecoratedBox(
+                  key: const ValueKey('dual-zoom-pill'),
+                  decoration: _pill,
+                ),
+              ),
+              Row(
+                mainAxisSize: MainAxisSize.min,
+                textDirection: _inverted
+                    ? TextDirection.rtl
+                    : TextDirection.ltr,
+                children: [
+                  for (final z in probeZoomSteps(data['max'] as num))
+                    Semantics(
+                      button: true,
+                      selected: probe.zoom == z,
+                      child: GestureDetector(
+                        behavior: HitTestBehavior.opaque,
+                        onTap: () {
+                          HapticFeedback.selectionClick();
+                          probe.setZoom(z);
+                        },
+                        child: Container(
+                          width: 48,
+                          margin: const EdgeInsets.symmetric(vertical: 5),
+                          alignment: Alignment.center,
+                          decoration: BoxDecoration(
+                            borderRadius: BorderRadius.circular(18),
+                            color: probe.zoom == z
+                                ? BirdUiTokens.of(context).tonal
+                                : null,
+                          ),
+                          child: RotatedBox(
+                            quarterTurns: widget.turns,
+                            child: Text(
+                              '$z×',
+                              style: TextStyle(
+                                fontFeatures: digits,
+                                fontWeight: FontWeight.w600,
+                                fontSize: 12,
+                                color: probe.zoom == z ? _accent : _ink,
+                              ),
+                            ),
                           ),
                         ),
                       ),
                     ),
-                  ),
-                ),
-              if (probe.zoom > 1)
-                Padding(
-                  padding: const EdgeInsets.symmetric(horizontal: 4),
-                  child: RotatedBox(
-                    quarterTurns: widget.turns,
-                    child: Text(
-                      mode,
-                      style: TextStyle(
-                        fontSize: widget.turns.isOdd && !l.isZh ? 7.4 : 9.5,
-                        color: _ink,
+                  if (probe.zoom > 1)
+                    Padding(
+                      padding: const EdgeInsets.symmetric(horizontal: 4),
+                      child: RotatedBox(
+                        quarterTurns: widget.turns,
+                        child: Text(
+                          mode,
+                          style: TextStyle(
+                            fontSize: widget.turns.isOdd && !l.isZh ? 7.4 : 9.5,
+                            color: _ink,
+                          ),
+                          textScaler: TextScaler.noScaling,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                        ),
                       ),
-                      textScaler: TextScaler.noScaling,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
                     ),
-                  ),
-                ),
+                ],
+              ),
             ],
-          ),]),
+          ),
         ),
       ),
     );
@@ -911,6 +949,7 @@ class _RearProbeViewState extends State<RearProbeView>
                           width: 56,
                           height: 56,
                           decoration: BoxDecoration(
+                            borderRadius: BorderRadius.circular(8),
                             border: Border.all(color: _accent, width: 1.4),
                           ),
                         ),
@@ -943,10 +982,14 @@ class _RearProbeViewState extends State<RearProbeView>
               padding: const EdgeInsets.only(top: 4),
               child: Column(
                 children: [
-                  Icon(Icons.wb_sunny_outlined, color: _accent, size: 16),
+                  Icon(Symbols.wb_sunny_rounded, color: _accent, size: 16),
                   Text(
                     probe.exposureLabel,
-                    style: TextStyle(color: _ink, fontSize: 11),
+                    style: TextStyle(
+                      color: _ink,
+                      fontSize: 11,
+                      fontFeatures: digits,
+                    ),
                   ),
                 ],
               ),

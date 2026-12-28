@@ -17,14 +17,7 @@ ThemeData birdTheme({required bool nightUi}) {
     tertiary: amber,
     surface: Colors.black,
     surfaceContainerLowest: Colors.black,
-    surfaceContainerLow: Color(0xFF101012),
-    surfaceContainer: Color(0xFF171719),
-    surfaceContainerHigh: Color(0xFF202023),
     surfaceContainerHighest: Color(0xFF29292C),
-    primaryContainer: Color(0xFF332B19),
-    secondaryContainer: Color(0xFF332B19),
-    onSecondaryContainer: amber,
-    onPrimaryContainer: amber,
     onSurfaceVariant: Color(0xFFBBBBBF),
     outline: Color(0xFF757578),
     outlineVariant: Color(0xFF38383B),
@@ -33,21 +26,14 @@ ThemeData birdTheme({required bool nightUi}) {
   const scheme = ColorScheme.dark(
     primary: _brightRed,
     onPrimary: Colors.black,
-    primaryContainer: _mutedRed,
-    onPrimaryContainer: _brightRed,
     secondary: _mutedRed,
     onSecondary: Colors.black,
-    secondaryContainer: Color(0xFF260B0B),
-    onSecondaryContainer: _brightRed,
     tertiary: _mutedRed,
     onTertiary: Colors.black,
     surface: Colors.black,
     onSurface: _red,
     onSurfaceVariant: _mutedRed,
-    surfaceContainerLow: Color(0xFF100404),
     surfaceContainerHighest: Color(0xFF260B0B),
-    surfaceContainer: Color(0xFF140505),
-    surfaceContainerHigh: Color(0xFF1D0808),
     outline: _mutedRed,
     outlineVariant: Color(0xFF390E0E),
     inverseSurface: _mutedRed,
@@ -56,9 +42,50 @@ ThemeData birdTheme({required bool nightUi}) {
     error: _brightRed,
     onError: Colors.black,
   );
-  return ThemeData(
-    useMaterial3: true,
-    colorScheme: nightUi ? scheme : normal,
+  final ui = BirdUiTokens(night: nightUi);
+  final colors = (nightUi ? scheme : normal).copyWith(
+    surfaceContainerLow: ui.low,
+    surfaceContainer: ui.well,
+    surfaceContainerHigh: ui.raised,
+    primaryContainer: ui.tonal,
+    onPrimaryContainer: ui.accent,
+    secondaryContainer: ui.chip,
+    onSecondaryContainer: ui.accent,
+  );
+  final base = ThemeData(useMaterial3: true, colorScheme: colors);
+  TextStyle? numeric(TextStyle? style) => style?.copyWith(fontFeatures: digits);
+  final text = base.textTheme;
+  return base.copyWith(
+    extensions: [ui],
+    textTheme: text.copyWith(
+      displaySmall: numeric(text.displaySmall),
+      displayMedium: numeric(text.displayMedium),
+      displayLarge: numeric(text.displayLarge),
+      headlineSmall: numeric(text.headlineSmall),
+      headlineMedium: numeric(text.headlineMedium),
+      headlineLarge: numeric(text.headlineLarge),
+      titleSmall: numeric(text.titleSmall),
+      titleMedium: numeric(text.titleMedium),
+      titleLarge: numeric(text.titleLarge),
+      bodySmall: numeric(text.bodySmall),
+      bodyMedium: numeric(text.bodyMedium),
+      bodyLarge: numeric(text.bodyLarge),
+      labelSmall: numeric(text.labelSmall),
+      labelMedium: numeric(text.labelMedium),
+      labelLarge: numeric(text.labelLarge),
+    ),
+    cardTheme: CardThemeData(
+      color: ui.well,
+      elevation: 0,
+      shape: const RoundedRectangleBorder(borderRadius: cardRadius),
+    ),
+    filledButtonTheme: FilledButtonThemeData(
+      style: FilledButton.styleFrom(
+        backgroundColor: ui.chip,
+        foregroundColor: ui.accent,
+      ),
+    ),
+
     sliderTheme: SliderThemeData(
       trackHeight: 4,
       thumbColor: nightUi ? _brightRed : amber,
@@ -69,16 +96,21 @@ ThemeData birdTheme({required bool nightUi}) {
       overlayColor: (nightUi ? _brightRed : amber).withValues(alpha: .12),
     ),
     bottomSheetTheme: BottomSheetThemeData(
-      backgroundColor: (nightUi ? scheme : normal).surfaceContainer,
+      backgroundColor: colors.surfaceContainer,
       shape: const RoundedRectangleBorder(borderRadius: sheetRadius),
     ),
     snackBarTheme: SnackBarThemeData(
-      backgroundColor: (nightUi ? scheme : normal).surfaceContainerHigh,
-      contentTextStyle: TextStyle(color: (nightUi ? scheme : normal).onSurface),
-      actionTextColor: (nightUi ? scheme : normal).primary,
+      backgroundColor: colors.surfaceContainerHigh,
+      contentTextStyle: TextStyle(color: colors.onSurface),
+      actionTextColor: colors.primary,
     ),
     scaffoldBackgroundColor: Colors.black,
-    iconTheme: IconThemeData(color: nightUi ? _red : Colors.white70),
+    iconTheme: IconThemeData(
+      weight: 400,
+      opticalSize: 24,
+      fill: 0,
+      color: nightUi ? _red : Colors.white70,
+    ),
     iconButtonTheme: IconButtonThemeData(
       style: IconButton.styleFrom(
         foregroundColor: nightUi ? _red : Colors.white70,
@@ -88,4 +120,4 @@ ThemeData birdTheme({required bool nightUi}) {
 }
 
 Color nightColor(BuildContext context, Color normal, Color dim) =>
-    Theme.of(context).colorScheme.primary == _brightRed ? dim : normal;
+    BirdUiTokens.of(context).night ? dim : normal;

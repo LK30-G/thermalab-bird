@@ -241,7 +241,7 @@ void paintScene(Canvas canvas, Size size, SceneData data) {
       ..strokeWidth = 1.5 * unit
       ..color = data.nightUi
           ? const Color(0xFFB71C1C)
-          : const Color(0xFFD4A84B);
+          : const Color(0xFFD9AE54);
     if (data.layout.showScale && !data.suppressScale) {
       _dashedRect(canvas, scaleRect(size, data).inflate(2 * unit), frame, unit);
     }
@@ -301,7 +301,7 @@ void _paintCrosshair(Canvas canvas, Size size, SceneData data, double unit) {
   draw(accent, 1.2, 1.2);
   if (data.editing) {
     paint
-      ..color = data.nightUi ? const Color(0xFFB71C1C) : const Color(0xFFD4A84B)
+      ..color = data.nightUi ? const Color(0xFFB71C1C) : const Color(0xFFD9AE54)
       ..style = PaintingStyle.stroke
       ..strokeWidth = 1.5 * unit;
     final Rect ring = Rect.fromCircle(center: center, radius: 22 * unit);
@@ -549,11 +549,13 @@ void _paintMarker(
 }) {
   final Offset o = markerOffset(size, data, m.x, m.y);
   if (!(Offset.zero & size).contains(o)) return;
-  final Color color = switch (m.kind) {
-    MarkerKind.hottest => const Color(0xFFFF5252),
-    MarkerKind.coldest => const Color(0xFF40C4FF),
-    MarkerKind.user => const Color(0xFFFFEB3B),
-  };
+  final Color color = data.nightUi
+      ? instrumentNightInk
+      : switch (m.kind) {
+          MarkerKind.hottest => const Color(0xFFFF5252),
+          MarkerKind.coldest => const Color(0xFF40C4FF),
+          MarkerKind.user => const Color(0xFFFFEB3B),
+        };
   final double r = (highlighted ? 11 : 7) * unit;
   final Paint outline = Paint()
     ..style = PaintingStyle.stroke
@@ -574,6 +576,7 @@ void _paintMarker(
           color: Colors.black,
           fontSize: (highlighted ? 13 : 10.5) * unit,
           fontWeight: FontWeight.w800,
+          fontFeatures: const [ui.FontFeature.tabularFigures()],
           height: 1.0,
         ),
       ),
@@ -641,17 +644,12 @@ void _paintTemperature(
     data.uiTurns,
   );
   final Offset o = Offset(x * local.width, y * local.height);
-  final double margin = 3 * unit;
-  double dx = o.dx + reach + margin;
-  if (dx + tp.width > local.width - margin) {
-    dx = o.dx - reach - margin - tp.width;
-  }
-  final Offset textAt = Offset(
-    dx.clamp(margin, math.max(margin, local.width - tp.width - margin)),
-    (o.dy - tp.height / 2).clamp(
-      margin,
-      math.max(margin, local.height - tp.height - margin),
-    ),
+  final textAt = temperatureLabelOrigin(
+    local,
+    o,
+    tp.size,
+    reach: reach,
+    inset: 5 * unit,
   );
   canvas.save();
   canvas.clipRect(Offset.zero & size);
@@ -764,11 +762,11 @@ void _paintScale(Canvas canvas, Size size, SceneData data, double unit) {
   canvas.restore();
 }
 
-const instrumentPlateColor = Color(0xFF181818);
-const instrumentRadius = 5.0;
+const instrumentPlateColor = Color(0xFF121216);
+const instrumentRadius = 16.0;
 const instrumentStroke = .8;
-const instrumentTrackWidth = 9.0;
-const instrumentNightInk = Color(0xFFEF9A9A);
+const instrumentTrackWidth = 6.5;
+const instrumentNightInk = Color(0xFFD32F2F);
 const instrumentNightBorder = Color(0xFFB71C1C);
 
 List<Color> colourScaleStops(Palette palette) => [
@@ -806,8 +804,8 @@ void _paintColourScale(
   }
 
   final colors = colourScaleStops(palette);
-  canvas.drawRect(
-    bar,
+  canvas.drawRRect(
+    RRect.fromRectAndRadius(bar, Radius.circular(bar.width / 2)),
     Paint()
       ..shader = ui.Gradient.linear(
         bar.topCenter,
@@ -818,8 +816,8 @@ void _paintColourScale(
         ],
       ),
   );
-  canvas.drawRect(
-    bar,
+  canvas.drawRRect(
+    RRect.fromRectAndRadius(bar, Radius.circular(bar.width / 2)),
     Paint()
       ..style = PaintingStyle.stroke
       ..strokeWidth = instrumentStroke * unit
@@ -843,8 +841,10 @@ void _paintColourScale(
     minUnitX,
     g.plate.right - 2 * unit - g.unitLabel.width,
   );
-  final double unitX =
-      (bar.center.dx - g.unitLabel.width / 2).clamp(minUnitX, maxUnitX);
+  final double unitX = (bar.center.dx - g.unitLabel.width / 2).clamp(
+    minUnitX,
+    maxUnitX,
+  );
   g.unitLabel.paint(
     canvas,
     Offset(unitX, bar.top - 2 * unit - g.unitLabel.height),
@@ -863,11 +863,11 @@ String formatTimestamp(DateTime t) {
 TextPainter _clockText(Size size, SceneData data) => _text(
   formatTimestamp(data.timestamp),
   11 * _unit(size),
-  Colors.white,
+  data.nightUi ? instrumentNightInk : Colors.white,
   weight: FontWeight.w500,
 );
 
-/// Box of the timestamp; it sits flush against the image edges.
+double clockInset(Size size) => 4 * _unit(size);
 Rect clockRect(Size size, SceneData data) {
   final double unit = _unit(size);
   final TextPainter tp = _clockText(size, data);
@@ -880,7 +880,7 @@ Rect _clockBounds(Size size, SceneData data, TextPainter text, double unit) {
     data.layout.clockPos,
     Size(text.width + 10 * unit, text.height + 5 * unit),
     data.uiTurns,
-    0,
+    clockInset(size),
   );
 }
 
@@ -892,7 +892,10 @@ void _paintTimestamp(Canvas canvas, Size size, SceneData data, double unit) {
     _clockBounds(size, data, tp, unit),
     data.uiTurns,
   );
-  canvas.drawRect(plate, Paint()..color = const Color(0x8C000000));
+  canvas.drawRRect(
+    RRect.fromRectAndRadius(plate, Radius.circular(6 * unit)),
+    Paint()..color = const Color(0x940A0A0C),
+  );
   tp.paint(canvas, plate.topLeft + Offset(5 * unit, 2.5 * unit));
   canvas.restore();
 }

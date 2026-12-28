@@ -13,7 +13,17 @@ void main() {
   final AppStrings chinese = AppStrings.forLocale(const Locale('zh', 'CN'));
 
   test('crosshair choices are localized', () {
-    for (final label in ['Dot', 'Cross + dot', 'Cross', 'Ring', 'Cyan', 'Green', 'White', 'Amber', 'Red']) {
+    for (final label in [
+      'Dot',
+      'Cross + dot',
+      'Cross',
+      'Ring',
+      'Cyan',
+      'Green',
+      'White',
+      'Amber',
+      'Red',
+    ]) {
       expect(chinese.text(label), isNot(label));
       expect(english.text(label), label);
     }
@@ -26,7 +36,11 @@ void main() {
       (EnhanceMode.bird, '超分·观鸟', 'Bird SR', 'Bird SR'),
     ]) {
       expect(chinese.enhanceLabel(mode), zh);
-      expect(chinese.enhanceLabel(mode, compact: true), zh);
+      expect(chinese.enhanceLabel(mode, compact: true), switch (mode) {
+        EnhanceMode.off => '原图',
+        EnhanceMode.v1 => '柔光超分',
+        EnhanceMode.bird => '观鸟超分',
+      });
       expect(english.enhanceLabel(mode), full);
       expect(english.enhanceLabel(mode, compact: true), compact);
     }
