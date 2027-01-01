@@ -255,6 +255,7 @@ struct uvc_stream_handle {
   pthread_mutex_t cb_mutex;
   pthread_cond_t cb_cond;
   pthread_t cb_thread;
+  int cb_active; /* protected by cb_mutex; cleared on caller exit */
   uint32_t last_polled_seq;
   uvc_frame_callback_t *user_cb;
   void *user_ptr;

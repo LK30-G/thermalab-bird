@@ -89,7 +89,11 @@ class _T2sThermalAppState extends State<T2sThermalApp> {
         },
         title: 'thermaLab Bird',
         debugShowCheckedModeBanner: false,
-        theme: birdTheme(nightUi: controller.nightUi),
+        themeAnimationDuration: Duration.zero,
+        theme: birdTheme(
+          nightUi: controller.nightUi,
+          themeColor: controller.themeColor,
+        ),
         home: child,
       ),
     );

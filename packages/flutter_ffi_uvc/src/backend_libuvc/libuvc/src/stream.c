@@ -848,7 +848,7 @@ void LIBUSB_CALL _uvc_stream_callback(struct libusb_transfer *transfer) {
         transfer->status,
         transfer->actual_length,
         transfer->num_iso_packets,
-        strmh ? strmh->running : -1);
+        strmh ? __atomic_load_n(&strmh->running, __ATOMIC_RELAXED) : -1);
     callback_log_count++;
   }
 
@@ -913,52 +913,22 @@ void LIBUSB_CALL _uvc_stream_callback(struct libusb_transfer *transfer) {
     break;
   }
   
-  if ( resubmit ) {
-    if ( strmh->running ) {
-      int libusbRet = libusb_submit_transfer(transfer);
-      if (libusbRet < 0)
-      {
-        int i;
-        pthread_mutex_lock(&strmh->cb_mutex);
-
-        /* Mark transfer as deleted. */
-        for (i = 0; i < LIBUVC_NUM_TRANSFER_BUFS; i++) {
-          if (strmh->transfers[i] == transfer) {
-            UVC_DEBUG("Freeing failed transfer %d (%p)", i, transfer);
-            free(transfer->buffer);
-            libusb_free_transfer(transfer);
-            strmh->transfers[i] = NULL;
-            break;
-          }
-        }
-        if (i == LIBUVC_NUM_TRANSFER_BUFS) {
-          UVC_DEBUG("failed transfer %p not found; not freeing!", transfer);
-        }
-
-        pthread_cond_broadcast(&strmh->cb_cond);
-        pthread_mutex_unlock(&strmh->cb_mutex);
-      }
-    } else {
-      int i;
-      pthread_mutex_lock(&strmh->cb_mutex);
-
-      /* Mark transfer as deleted. */
-      for(i=0; i < LIBUVC_NUM_TRANSFER_BUFS; i++) {
-        if(strmh->transfers[i] == transfer) {
-          UVC_DEBUG("Freeing orphan transfer %d (%p)", i, transfer);
+  if (resubmit) {
+    // Serialize resubmission with cancellation. Otherwise cancel can miss
+    // the window between checking running and submitting again.
+    pthread_mutex_lock(&strmh->cb_mutex);
+    if (!strmh->running || libusb_submit_transfer(transfer) < 0) {
+      for (int i = 0; i < LIBUVC_NUM_TRANSFER_BUFS; ++i) {
+        if (strmh->transfers[i] == transfer) {
           free(transfer->buffer);
           libusb_free_transfer(transfer);
           strmh->transfers[i] = NULL;
           break;
         }
       }
-      if(i == LIBUVC_NUM_TRANSFER_BUFS ) {
-        UVC_DEBUG("orphan transfer %p not found; not freeing!", transfer);
-      }
-
       pthread_cond_broadcast(&strmh->cb_cond);
-      pthread_mutex_unlock(&strmh->cb_mutex);
     }
+    pthread_mutex_unlock(&strmh->cb_mutex);
   }
 }
 
@@ -1456,7 +1426,13 @@ submit_transfers:
    * with the contents of each frame.
    */
   if (cb) {
-    pthread_create(&strmh->cb_thread, NULL, _uvc_user_caller, (void*) strmh);
+    strmh->cb_active = 1;
+    if (pthread_create(&strmh->cb_thread, NULL, _uvc_user_caller, (void*) strmh)) {
+      strmh->cb_active = 0;
+      strmh->user_cb = NULL;
+      uvc_stream_stop(strmh);
+      return UVC_ERROR_OTHER;
+    }
   }
 
   UVC_EXIT(ret);
@@ -1504,6 +1480,8 @@ void *_uvc_user_caller(void *arg) {
     }
 
     if (!strmh->running) {
+      strmh->cb_active = 0;
+      pthread_cond_broadcast(&strmh->cb_cond);
       pthread_mutex_unlock(&strmh->cb_mutex);
       break;
     }
@@ -1695,9 +1673,8 @@ uvc_error_t uvc_stream_stop(uvc_stream_handle_t *strmh) {
   if (!strmh->running)
     return UVC_ERROR_INVALID_PARAM;
 
-  strmh->running = 0;
-
   pthread_mutex_lock(&strmh->cb_mutex);
+  __atomic_store_n(&strmh->running, 0, __ATOMIC_RELAXED);
 
   /* Attempt to cancel any running transfers, we can't free them just yet because they aren't
    *   necessarily completed but they will be free'd in _uvc_stream_callback().
@@ -1707,18 +1684,29 @@ uvc_error_t uvc_stream_stop(uvc_stream_handle_t *strmh) {
       libusb_cancel_transfer(strmh->transfers[i]);
   }
 
-  /* Wait for transfers to complete/cancel */
-  do {
-    for(i=0; i < LIBUVC_NUM_TRANSFER_BUFS; i++) {
-      if(strmh->transfers[i] != NULL)
-        break;
-    }
-    if(i == LIBUVC_NUM_TRANSFER_BUFS )
-      break;
-    pthread_cond_wait(&strmh->cb_cond, &strmh->cb_mutex);
-  } while(1);
-  // Kick the user thread awake
+  // Wake the caller now. Only join after it has exited user code.
+  // A deadline expires the request, never ownership of callback memory.
+  // The quarantined worker rechecks until the last owner signals release.
   pthread_cond_broadcast(&strmh->cb_cond);
+  struct timespec deadline;
+  clock_gettime(CLOCK_REALTIME, &deadline);
+  deadline.tv_sec++;
+  int expired = 0;
+  for (;;) {
+    int active = 0;
+    for (i = 0; i < LIBUVC_NUM_TRANSFER_BUFS; ++i)
+      active += strmh->transfers[i] != NULL;
+    if (!active && !strmh->cb_active) break;
+    if (expired) {
+      UVC_LOGW("UVC_STREAM", "stop drain timeout stream=%p active=%d caller=%d",
+               (void *)strmh, active, strmh->cb_active);
+      clock_gettime(CLOCK_REALTIME, &deadline);
+      deadline.tv_sec += 5;
+    }
+    expired = pthread_cond_timedwait(&strmh->cb_cond, &strmh->cb_mutex,
+                                     &deadline) != 0;
+  }
+  UVC_LOGI("UVC_STREAM", "stop drained stream=%p active=0", (void *)strmh);
   pthread_mutex_unlock(&strmh->cb_mutex);
 
   /** @todo stop the actual stream, camera side? */

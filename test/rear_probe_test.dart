@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import 'package:flutter/material.dart';
+import 'package:material_symbols_icons/symbols.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:t2s_thermal/app/rear_probe.dart';
@@ -119,14 +120,14 @@ void main() {
       expect(starts, 1);
       expect(probe.busy, isTrue);
       expect(find.text('Cancel'), findsNothing);
-      expect(find.byIcon(Icons.info_outline), findsNothing);
+      expect(find.byIcon(Symbols.info_rounded), findsNothing);
       await probe.toggle();
       opening.complete({'texture': 8});
       await pending;
       await tester.pump();
       expect(probe.running, isFalse);
       expect(stops, 1);
-      expect(find.byIcon(Icons.info_outline), findsNothing);
+      expect(find.byIcon(Symbols.info_rounded), findsNothing);
       await probe.toggle();
       await tester.pump();
       expect(probe.active, isTrue);
@@ -159,7 +160,7 @@ void main() {
       await tester.tap(find.text('Dismiss error'));
       await tester.pumpAndSettle();
       expect(probe.error, isNull);
-      expect(find.byIcon(Icons.info_outline), findsNothing);
+      expect(find.byIcon(Symbols.info_rounded), findsNothing);
       expect(find.text('P9'), findsNothing);
     },
   );
@@ -302,7 +303,7 @@ void _testSensor(int sensor) {
       await tester.pump();
       expect(probe.summary, contains('并行'));
       expect(find.textContaining('并行'), findsNothing);
-      expect(find.byIcon(Icons.swap_horiz), findsNothing);
+      expect(find.byIcon(Symbols.swap_horiz_rounded), findsNothing);
       expect(find.byKey(const ValueKey('dual-zoom-pill')), findsNothing);
       expect(find.byKey(const ValueKey('dual-camera-info')), findsNothing);
       Future<void> verifyTexture(double fraction) async {
@@ -354,7 +355,7 @@ void _testSensor(int sensor) {
       expect(probe.firstMs, isNull);
       expect(probe.swapMs, isNull);
       expect(calls.last, 'stop');
-      expect(find.byIcon(Icons.info_outline), findsNothing);
+      expect(find.byIcon(Symbols.info_rounded), findsNothing);
       await probe.toggle();
       await tester.pump();
       tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
@@ -494,7 +495,7 @@ void _interactionTests() {
               final rgb = tester.getRect(texture);
               final center = tester.getCenter(guide);
               expect(center, rgb.center);
-              final colors = night ? const Color(0xFFEF9A9A) : Colors.white;
+              final colors = night ? const Color(0xFFD32F2F) : Colors.white;
               expect(close, findsNothing);
               expect(info, findsNothing);
               expect(tester.getRect(guide), rgb);

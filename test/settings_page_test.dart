@@ -9,6 +9,9 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:t2s_thermal/app/app_strings.dart';
 import 'package:t2s_thermal/app/night_ui.dart';
+import 'package:t2s_thermal/app/ui_tokens.dart';
+import 'package:t2s_thermal/render/scene_layout.dart';
+import 'dart:io';
 import 'package:t2s_thermal/app/quick_actions.dart';
 import 'package:t2s_thermal/app/settings_page.dart';
 import 'package:t2s_thermal/capture/capture_service.dart';
@@ -133,7 +136,7 @@ Future<_Fixture> _mount(
         // ignore: deprecated_member_use
         localizationsDelegates: GlobalMaterialLocalizations.delegates,
         locale: c.appLanguage.locale,
-        theme: birdTheme(nightUi: c.nightUi),
+        theme: birdTheme(nightUi: c.nightUi, themeColor: c.themeColor),
         home: child,
       ),
     ),
@@ -185,7 +188,146 @@ Future<void> _choose(
 }
 
 void main() {
-  testWidgets('app icon shows launcher selection and changes it', (tester) async {
+  testWidgets(
+    'Theme picker updates controls, persists and isolates night vision',
+    (tester) async {
+      final f = await _mount(tester);
+      expect(f.c.themeColor, AppThemeColor.iceBlue);
+      ThemeData theme() => Theme.of(tester.element(find.byType(SettingsPage)));
+      const selected = {WidgetState.selected};
+      for (final color in AppThemeColor.values) {
+        await _tap(tester, 'Theme color');
+        final choice = find.text(color.description);
+        await tester.ensureVisible(choice);
+        await tester.pumpAndSettle();
+        await tester.tap(choice);
+        await tester.pumpAndSettle();
+        expect(f.prefs.getString('themeColor'), color.name);
+        final t = theme();
+        final ui = t.extension<BirdUiTokens>()!;
+        expect(ui.tonal, color.tonal);
+        expect(ui.activeBorder.color, color.border);
+        expect(t.colorScheme.primary, color.accent);
+        expect(t.sliderTheme.thumbColor, color.accent);
+        expect(t.switchTheme.trackColor!.resolve(selected), color.accent);
+        if (color == AppThemeColor.leicaSilver) {
+          expect(t.colorScheme.onPrimary, const Color(0xff0c0d10));
+          expect(
+            t.switchTheme.thumbColor!.resolve(selected),
+            const Color(0xff0c0d10),
+          );
+        }
+      }
+      final restored = _Controller();
+      addTearDown(restored.dispose);
+      await restored.loadPreferences();
+      expect(restored.themeColor, AppThemeColor.softIris);
+      await f.c.applySetting('nightUi', true);
+      for (final color in AppThemeColor.values) {
+        await f.c.setThemeColor(color);
+        await tester.pumpAndSettle();
+        final t = theme();
+        expect(t.colorScheme.primary, const Color(0xffd32f2f));
+        expect(t.extension<BirdUiTokens>()!.tonal, const Color(0xff260909));
+        expect(
+          t.switchTheme.trackColor!.resolve(selected),
+          t.colorScheme.primary,
+        );
+        expect(t.sliderTheme.activeTrackColor, t.colorScheme.primary);
+      }
+    },
+  );
+
+  test(
+    'AMOLED themes use tonal controls, tabular digits and current release',
+    () {
+      expect(
+        File('pubspec.yaml').readAsLinesSync(),
+        contains('version: $birdVersion'),
+      );
+      for (final night in [true, false]) {
+        final theme = birdTheme(nightUi: night);
+        final ui = theme.extension<BirdUiTokens>()!;
+        expect(theme.scaffoldBackgroundColor, Colors.black);
+        expect(ui.low, Color(night ? 0xff100404 : 0xff121216));
+        expect(ui.tonal, Color(night ? 0xff260909 : 0xff12263a));
+        expect(ui.accent, isNot(ui.tonal));
+        expect(
+          theme.textTheme.bodyMedium!.fontFeatures,
+          contains(const FontFeature.tabularFigures()),
+        );
+      }
+    },
+  );
+  test('temperature labels flip and preserve a five pixel safe area', () {
+    for (final size in [const Size(256, 192), const Size(192, 256)]) {
+      final frame = Offset.zero & size;
+      for (final marker in [
+        frame.topRight,
+        frame.topLeft,
+        frame.bottomLeft,
+        frame.bottomRight,
+        frame.center,
+      ]) {
+        const label = Size(68, 18);
+        final origin = temperatureLabelOrigin(
+          size,
+          marker,
+          label,
+          reach: 8,
+          inset: 5,
+        );
+        final rect = origin & label;
+        expect(rect.intersect(frame.deflate(5)), rect);
+        if (marker.dx == size.width) {
+          expect(rect.right, lessThan(marker.dx - 8));
+        }
+      }
+    }
+  });
+  testWidgets('live hero and Chinese diagnostics use the current readouts', (
+    tester,
+  ) async {
+    final fixture = await _mount(tester, preferences: {'appLanguage': 'zh'});
+    final c = fixture.c;
+    expect(find.byKey(const ValueKey('camera-hero')), findsOneWidget);
+    c.simulateConnection(busy: false);
+    c.fps = 24.9;
+    await tester.pumpAndSettle();
+    expect(find.text('24.9 fps'), findsOneWidget);
+    c.fps = 25;
+    c.frameTick.value++;
+    await tester.pump();
+    expect(find.text('25.0 fps'), findsOneWidget);
+    c.stats = const FrameStats(
+      minCount: 1,
+      maxCount: 3,
+      meanCount: 2,
+      stdDev: 1,
+      centerCount: 2,
+      minTemp: 13.5,
+      maxTemp: 14,
+      centerTemp: 13.8,
+      centerTempAlt: 13.8,
+      pointTempAlt: null,
+      pointCount: null,
+      pointTemp: null,
+      hottest: (0, 0),
+      coldest: (255, 0),
+      nanCount: 0,
+      scaleLow: 13,
+      scaleHigh: 15,
+    );
+    await _tap(tester, 'Test thermal camera');
+    await _tap(tester, '诊断');
+    await _show(tester, find.text('中心'));
+    expect(find.text('Centre'), findsNothing);
+    expect(find.text('13.5 °C'), findsOneWidget);
+  });
+
+  testWidgets('app icon shows launcher selection and changes it', (
+    tester,
+  ) async {
     const channel = MethodChannel('t2s_thermal/icon');
     final messenger = tester.binding.defaultBinaryMessenger;
     var current = 'lens';
@@ -199,7 +341,13 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('Dual lens'), findsOneWidget);
     await _tap(tester, 'App icon');
-    expect(find.descendant(of: find.byType(BottomSheet), matching: find.byType(Image)), findsNWidgets(4));
+    expect(
+      find.descendant(
+        of: find.byType(BottomSheet),
+        matching: find.byType(Image),
+      ),
+      findsNWidgets(4),
+    );
     await tester.tap(find.text('Forest owl'));
     await tester.pumpAndSettle();
     expect(current, 'scops_forest');
@@ -230,7 +378,7 @@ void main() {
       }
       await _tap(tester, 'About');
       expect(find.byType(AboutDialog), findsOneWidget);
-      expect(find.text('1.14.0'), findsOneWidget);
+      expect(find.text('1.15.0+24'), findsOneWidget);
       expect(find.text('GNU General Public License v3.0'), findsOneWidget);
     },
   );
@@ -341,7 +489,7 @@ void main() {
         ]);
         await tester.tap(find.byType(BackButton));
         await tester.pumpAndSettle();
-        expect(find.text(l.text('{0} selected', [5])), findsOneWidget);
+        expect(find.text(l.text('{0} selected', [6])), findsOneWidget);
         expect(c.primaryToolbarAction, QuickAction.dualCamera);
       },
     );
@@ -381,14 +529,23 @@ void main() {
     expect(prefs.getDouble('dualGuideY'), .5);
   });
 
-  testWidgets('shortcut order persists and restoring defaults can be undone', (tester) async {
+  testWidgets('shortcut order persists and restoring defaults can be undone', (
+    tester,
+  ) async {
     final (:c, :prefs, capture: _) = await _mount(tester);
     await _tap(tester, 'Viewer shortcuts');
-    final order = tester.widget<ReorderableListView>(find.byType(ReorderableListView));
+    expect(find.text('Enabled · Drag to reorder'), findsOneWidget);
+    expect(find.text('Disabled · Tap to add'), findsOneWidget);
+    final order = tester.widget<ReorderableListView>(
+      find.byType(ReorderableListView),
+    );
     order.onReorderItem!(0, 2);
     await tester.pumpAndSettle();
     expect(c.quickActions[2], QuickAction.palette);
-    expect(prefs.getStringList('quickActions'), QuickAction.encode(c.quickActions));
+    expect(
+      prefs.getStringList('quickActions'),
+      QuickAction.encode(c.quickActions),
+    );
     await _tap(tester, 'Reset defaults');
     expect(c.quickActions, QuickAction.defaults);
     await _tap(tester, 'Undo');
@@ -400,13 +557,16 @@ void main() {
   ) async {
     final (:c, :prefs, capture: _) = await _mount(tester);
     await _tap(tester, 'Viewer shortcuts');
-    expect(find.byType(CheckboxListTile), findsNWidgets(12));
+    expect(
+      find.byType(CheckboxListTile),
+      findsNWidgets(QuickAction.values.length),
+    );
     await tester.tap(find.widgetWithText(CheckboxListTile, 'Palette'));
     await tester.pumpAndSettle();
     expect(prefs.getStringList('quickActions'), isNot(contains('palette')));
     await tester.tap(find.byType(BackButton));
     await tester.pumpAndSettle();
-    expect(find.text('3 selected'), findsOneWidget);
+    expect(find.text('4 selected'), findsOneWidget);
     await _tap(tester, 'Viewer shortcuts');
     await _tap(tester, 'Zoom');
     expect(c.quickActions, contains(QuickAction.zoom));
@@ -414,7 +574,7 @@ void main() {
     expect(c.quickActions, QuickAction.defaults);
     await tester.tap(find.byType(BackButton));
     await tester.pumpAndSettle();
-    expect(find.text('4 selected'), findsOneWidget);
+    expect(find.text('5 selected'), findsOneWidget);
   });
 
   testWidgets(
@@ -459,7 +619,35 @@ void main() {
     'recording page retains settings, reports stream errors and refreshes counts',
     (tester) async {
       final (:capture, :prefs, c: _) = await _mount(tester);
+      capture.controller.rawCapture.last = (
+        path: '/storage/example/thermal_123.rawseq',
+        count: 125,
+      );
       await _tap(tester, 'Recording & sharing');
+      expect(find.text('thermal_123.rawseq'), findsOneWidget);
+      expect(find.textContaining('/storage/'), findsNothing);
+      expect(find.byTooltip('Copy path'), findsOneWidget);
+      expect(find.textContaining('PIN below'), findsNothing);
+      expect(
+        tester.getTopLeft(find.text('Capture RAW frame')).dx,
+        tester.getTopLeft(find.text('Record 5-second RAW sequence')).dx,
+      );
+      expect(
+        tester
+            .widget<ListTile>(
+              find.widgetWithText(ListTile, 'Capture RAW frame'),
+            )
+            .enabled,
+        isFalse,
+      );
+      expect(
+        tester
+            .widget<ListTile>(
+              find.widgetWithText(ListTile, 'Record 5-second RAW sequence'),
+            )
+            .enabled,
+        isFalse,
+      );
       await _tap(tester, 'CSV logging');
       await _tap(tester, '5 s');
       expect(prefs.getBool('csvEnabled'), isTrue);
@@ -470,6 +658,7 @@ void main() {
       expect(find.textContaining('Live stream failed:'), findsOneWidget);
       capture.liveServer.failStart = false;
       await _tap(tester, 'Stream to browsers');
+      expect(capture.needsThermalFrames, isTrue);
       await _tap(tester, 'Allow remote control');
       await _tap(tester, '25 fps');
       expect(prefs.containsKey('streaming'), isFalse);

@@ -1123,6 +1123,22 @@ class UvcAutoPreviewResult {
   UvcCameraMode? get mode => selected?.mode;
 }
 
+/// Optional capability for recovery after closing a failed USB session.
+abstract interface class UvcUsbReset {
+  Future<bool> resetUsbDevice(int deviceId);
+}
+
+/// Existing camera backends need not implement USB bus recovery.
+extension UvcCameraRecovery on UvcCamera {
+  Future<bool> resetUsbDevice(int deviceId) {
+    final camera = this;
+    if (camera is UvcUsbReset) {
+      return (camera as UvcUsbReset).resetUsbDevice(deviceId);
+    }
+    return Future.value(false);
+  }
+}
+
 /// High-level camera API. One instance drives one camera.
 ///
 /// [uvcCamera] is the shared default instance. Create more with

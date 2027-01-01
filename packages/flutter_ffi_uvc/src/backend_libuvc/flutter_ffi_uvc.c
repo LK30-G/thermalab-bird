@@ -3,6 +3,11 @@
 
 #include <stdatomic.h>
 
+#if defined(__ANDROID__) || defined(__linux__)
+#include <linux/usbdevice_fs.h>
+#include <sys/ioctl.h>
+#endif
+
 #include <inttypes.h>
 #include <setjmp.h>
 #include <stdarg.h>
@@ -1684,7 +1689,9 @@ FFI_PLUGIN_EXPORT int uvc_open_fd(uvc_session_t *s, int fd) {
   pthread_mutex_unlock(&s->mutex);
 
   if (should_stop_streaming) {
+    UVC_LOGI("UVC_NATIVE", "session=%llu %s draining", (unsigned long long)s->id, __func__);
     uvc_stop_streaming(devh_to_stop);
+    UVC_LOGI("UVC_NATIVE", "session=%llu %s drained", (unsigned long long)s->id, __func__);
     pthread_mutex_unlock(&s->usb_mutex);
   }
 
@@ -1796,7 +1803,9 @@ FFI_PLUGIN_EXPORT int uvc_start_preview(
   pthread_mutex_unlock(&s->mutex);
 
   if (should_stop_streaming) {
+    UVC_LOGI("UVC_NATIVE", "session=%llu %s draining", (unsigned long long)s->id, __func__);
     uvc_stop_streaming(devh_to_stop);
+    UVC_LOGI("UVC_NATIVE", "session=%llu %s drained", (unsigned long long)s->id, __func__);
     pthread_mutex_unlock(&s->usb_mutex);
   }
 
@@ -2211,7 +2220,9 @@ FFI_PLUGIN_EXPORT void uvc_stop_preview(uvc_session_t *s) {
 
   if (should_stop_streaming) {
     UVC_LOGD("UVC_NATIVE", "uvc_stop_preview before uvc_stop_streaming");
+    UVC_LOGI("UVC_NATIVE", "session=%llu %s draining", (unsigned long long)s->id, __func__);
     uvc_stop_streaming(devh_to_stop);
+    UVC_LOGI("UVC_NATIVE", "session=%llu %s drained", (unsigned long long)s->id, __func__);
     UVC_LOGD("UVC_NATIVE", "uvc_stop_preview after uvc_stop_streaming");
     pthread_mutex_unlock(&s->usb_mutex);
   }
@@ -2249,7 +2260,9 @@ FFI_PLUGIN_EXPORT void uvc_close_device(uvc_session_t *s) {
   pthread_mutex_unlock(&s->mutex);
 
   if (should_stop_streaming) {
+    UVC_LOGI("UVC_NATIVE", "session=%llu %s draining", (unsigned long long)s->id, __func__);
     uvc_stop_streaming(devh_to_stop);
+    UVC_LOGI("UVC_NATIVE", "session=%llu %s drained", (unsigned long long)s->id, __func__);
     pthread_mutex_unlock(&s->usb_mutex);
   }
 
@@ -2305,6 +2318,15 @@ Java_com_cornpip_flutter_1ffi_1uvc_FlutterFfiUvcPlugin_nativeAttachSurface(
   clear_last_error(s);
   uvc_session_release(s);
   return UVC_SUCCESS;
+}
+
+// The platform owns this temporary fd. Never reset a session's borrowed fd.
+JNIEXPORT jboolean JNICALL
+Java_com_cornpip_flutter_1ffi_1uvc_FlutterFfiUvcPlugin_nativeResetUsbDevice(
+    JNIEnv *env, jobject thiz, jint fd) {
+  (void)env;
+  (void)thiz;
+  return fd >= 0 && ioctl(fd, USBDEVFS_RESET, 0) == 0;
 }
 
 // Hands the platform's fd to a queued open. Returns 0 when the session

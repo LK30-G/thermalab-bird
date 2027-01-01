@@ -118,6 +118,13 @@ class CaptureService extends ChangeNotifier {
     page: () => rootBundle.loadString('assets/web/index.html'),
   );
   bool get streaming => liveServer.running;
+
+  bool get needsThermalFrames =>
+      recording ||
+      _state == _RecordingState.starting ||
+      streaming ||
+      csv.recording ||
+      controller.rawCapture.accepting;
   String? streamUrl;
   late final Future<void> _prefsLoaded;
   Future<void> get preferencesLoaded => _prefsLoaded;
@@ -290,7 +297,10 @@ class CaptureService extends ChangeNotifier {
     } catch (e) {
       return 'Recording failed: $e';
     } finally {
-      if (_state == _RecordingState.starting) _state = _RecordingState.idle;
+      if (_state == _RecordingState.starting) {
+        _state = _RecordingState.idle;
+        if (!_disposed) notifyListeners();
+      }
     }
   }
 

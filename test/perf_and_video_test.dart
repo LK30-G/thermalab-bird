@@ -47,6 +47,10 @@ class _Camera implements UvcCamera {
   @override
   Future<void> openUsbDevice(int deviceId) async {}
   @override
+  Future<void> closeUsbDevice() async {}
+  @override
+  Future<void> stopPreview() async {}
+  @override
   List<UvcCameraMode> supportedModes() => [
     const UvcCameraMode(
       frameFormat: 3,
@@ -229,7 +233,7 @@ void main() {
       await c.setAppLanguage(AppLanguage.zh);
       await c.applySetting('nightUi', true);
       expect(themes, 2);
-      expect(c.appThemeTick.value, (AppLanguage.zh, true));
+      expect(c.appThemeTick.value, (AppLanguage.zh, true, c.themeColor));
     },
   );
 
@@ -289,7 +293,9 @@ void main() {
       expect(await service.startRecording(), isNotNull);
       start.complete();
       expect(await opening, isNull);
+      expect(service.needsThermalFrames, isTrue);
       final stopping = service.stopRecording();
+      expect(service.needsThermalFrames, isFalse);
       expect(await service.startRecording(), isNotNull);
       stop.complete();
       await stopping;

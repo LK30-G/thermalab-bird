@@ -1,4 +1,23 @@
-import 'dart:ui' show Offset;
+import 'dart:math' as math;
+import 'dart:ui' show Offset, Size;
+
+/// Prefer the right side of a marker, then flip and clamp in display space.
+Offset temperatureLabelOrigin(
+  Size viewport,
+  Offset marker,
+  Size label, {
+  required double reach,
+  required double inset,
+}) {
+  final right = marker.dx + reach + inset;
+  final lastX = math.max(inset, viewport.width - label.width - inset);
+  final lastY = math.max(inset, viewport.height - label.height - inset);
+  final x = right <= lastX ? right : marker.dx - reach - inset - label.width;
+  return Offset(
+    x.clamp(inset, lastX),
+    (marker.dy - label.height / 2).clamp(inset, lastY),
+  );
+}
 
 enum CrosshairStyle {
   dot('Dot'), crossDot('Cross + dot'), cross('Cross'), ring('Ring');

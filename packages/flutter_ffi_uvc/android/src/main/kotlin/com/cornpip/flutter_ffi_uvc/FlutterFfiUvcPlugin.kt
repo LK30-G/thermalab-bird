@@ -48,6 +48,9 @@ class FlutterFfiUvcPlugin :
         // until it reports onDeviceReleased. Process-wide, like sessions, so
         // it outlives an engine and is reachable from the native hooks.
         private val connections = ConcurrentHashMap<Long, OpenConnection>()
+        // Main-thread only. Do not open or reset the same device twice
+        // while a worker owns the temporary fd.
+        private val resetting = mutableSetOf<Int>()
 
         // Plugins attached to engines in this process, for texture
         // bookkeeping. Sessions are not tied to an engine.
@@ -358,6 +361,30 @@ class FlutterFfiUvcPlugin :
                 )
             }
 
+            "resetUsbDevice" -> {
+                val manager = usbManager
+                val id = call.argument<Int>("deviceId")
+                if (manager == null || id == null || pendingUsbOpens.containsKey(id) ||
+                    !resetting.add(id)
+                ) {
+                    result.success(false)
+                    return
+                }
+                // USB reset may block while the kernel re-enumerates the device.
+                kotlin.concurrent.thread(name = "uvc-usb-reset") {
+                    val ok = try {
+                        resetUsbDevice(manager, id)
+                    } catch (e: Exception) {
+                        Log.w(TAG, "USB reset failed for $id", e)
+                        false
+                    }
+                    mainHandler.post {
+                        resetting.remove(id)
+                        result.success(ok)
+                    }
+                }
+            }
+
             "openUsbDevice" -> {
                 val sessionHandle = sessionHandleArg(call, result) ?: return
                 val requestId = call.argument<Number>("requestId")?.toLong() ?: 0L
@@ -442,12 +469,28 @@ class FlutterFfiUvcPlugin :
         return handle
     }
 
+    private fun resetUsbDevice(manager: UsbManager, id: Int): Boolean {
+        if (connections.values.any { it.device.deviceId == id }) return false
+        val device = manager.deviceList.values.firstOrNull { it.deviceId == id } ?: return false
+        if (!isVideoDevice(device) || !manager.hasPermission(device)) return false
+        val temporary = manager.openDevice(device) ?: return false
+        return try {
+            nativeResetUsbDevice(temporary.fileDescriptor)
+        } finally {
+            temporary.close()
+        }
+    }
+
     private fun openDevice(
         sessionHandle: Long,
         requestId: Long,
         device: UsbDevice,
         result: MethodChannel.Result,
     ) {
+        if (device.deviceId in resetting) {
+            result.error("reset_in_progress", "USB device is being reset", null)
+            return
+        }
         val connection = usbManager?.openDevice(device)
         if (connection == null) {
             result.error("open_failed", "Unable to open USB device", null)
@@ -559,5 +602,6 @@ class FlutterFfiUvcPlugin :
 
     private external fun nativeAttachSurface(sessionHandle: Long, surface: Surface): Int
     private external fun nativeDetachSurface(sessionHandle: Long)
+    private external fun nativeResetUsbDevice(fd: Int): Boolean
     private external fun nativeSupplyFd(sessionHandle: Long, requestId: Long, fd: Int): Int
 }

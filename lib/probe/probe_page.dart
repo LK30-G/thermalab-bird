@@ -1,7 +1,10 @@
 import 'package:flutter/material.dart';
+import 'package:material_symbols_icons/symbols.dart';
 import 'package:flutter_ffi_uvc/flutter_ffi_uvc.dart';
 
 import '../render/geometry.dart';
+import '../render/scene_layout.dart';
+import '../app/ui_tokens.dart';
 import '../render/palette.dart';
 import '../render/thermal_enhance.dart';
 import '../t2s/t2s_frame.dart';
@@ -50,19 +53,19 @@ class _ProbePageState extends State<ProbePage> {
           actions: <Widget>[
             IconButton(
               tooltip: AppStrings.of(context).text('Search devices'),
-              icon: const Icon(Icons.usb),
+              icon: const Icon(Symbols.usb_rounded),
               onPressed: c.busy ? null : c.refreshDevices,
             ),
             IconButton(
               tooltip: AppStrings.of(context).text('Save locally'),
-              icon: const Icon(Icons.save_alt),
+              icon: const Icon(Symbols.save_alt_rounded),
               onPressed: _exporting
                   ? null
                   : () => _export(c.saveSnapshotLocally),
             ),
             IconButton(
               tooltip: AppStrings.of(context).text('Export snapshot'),
-              icon: const Icon(Icons.ios_share),
+              icon: const Icon(Symbols.ios_share_rounded),
               onPressed: _exporting ? null : () => _export(c.exportSnapshot),
             ),
           ],
@@ -89,9 +92,9 @@ class _ProbePageState extends State<ProbePage> {
                 ),
               ),
               const SizedBox(height: 12),
-              _modelControls(),
+              _group(_modelControls()),
               const SizedBox(height: 12),
-              _cameraControls(),
+              _group(_cameraControls()),
             ],
             const SizedBox(height: 12),
             ListenableBuilder(
@@ -105,7 +108,12 @@ class _ProbePageState extends State<ProbePage> {
     );
   }
 
+  Widget _group(Widget child) => Card(
+    child: Padding(padding: const EdgeInsets.all(14), child: child),
+  );
+
   Widget _statusCard() {
+    final l = AppStrings.of(context);
     final UvcUsbDevice? d = c.device;
     final ResolvedSerial serial = c.resolvedSerial;
     final HardwareRevision? revision = c.knownModel?.revision;
@@ -129,52 +137,83 @@ class _ProbePageState extends State<ProbePage> {
                   fontWeight: FontWeight.w600,
                 ),
               ),
-              if (d != null)
-                Text(
-                  '${d.displayName}  •  USB ${usbId(d.vendorId, d.productId)}$knownId',
-                ),
-              if (!serial.isEmpty)
-                Text(
-                  AppStrings.of(context).text('Serial {0}{1}', [
-                    serial.serial,
-                    serial.fromMetadata
-                        ? AppStrings.of(context).text(' (from frame metadata)')
-                        : '',
-                  ]),
-                ),
-              Text(
-                AppStrings.of(context).text(
-                  'Enhance {0}  •  sharp {1}%{2}  •  anti-sky {3}  •  shader {4}',
-                  [
-                    c.enhanceMode.name.toUpperCase(),
-                    (c.enhanceStrength * 100).round(),
-                    c.enhanceMode == EnhanceMode.bird
-                        ? '  •  DDE ${(c.ddeStrength * 100).round()}%'
-                        : '',
-                    c.plateauHe
-                        ? AppStrings.of(context).text('on')
-                        : AppStrings.of(context).text('off'),
-                    c.enhanceProgram != null
-                        ? AppStrings.of(context).text('ready')
-                        : AppStrings.of(context).text('fallback'),
+              const SizedBox(height: 8),
+              Wrap(
+                spacing: 6,
+                runSpacing: 6,
+                children: [
+                  ValuePill(
+                    c.settings.revision.name.toUpperCase(),
+                    active: true,
+                  ),
+                  if (c.streaming) ...[
+                    ValuePill('${c.fps.toStringAsFixed(1)} fps'),
+                    ValuePill(l.text('{0} dropped', [c.sequenceGaps])),
                   ],
-                ),
+                  ValuePill(
+                    'Shader ${l.text(c.enhanceProgram != null ? 'ready' : 'fallback')}',
+                  ),
+                ],
               ),
-              if (c.mode != null)
-                Text(AppStrings.of(context).text('Mode {0}', [c.mode!.label])),
-              if (c.streaming)
-                Text(
-                  AppStrings.of(
-                    context,
-                  ).text('{0} fps  •  {1} frames  •  {2} undecodable', [
-                    c.fps.toStringAsFixed(1),
-                    c.framesReceived,
-                    c.undecodableFrames,
-                  ]),
-                ),
               if (c.coldPreview)
-                Text(AppStrings.of(context).text('Cold preview · temperatures paused')),
-              if (c.lastFrameInfo.isNotEmpty) Text(c.lastFrameInfo),
+                Text(l.text('Cold preview · temperatures paused')),
+              ExpansionTile(
+                tilePadding: EdgeInsets.zero,
+                expandedAlignment: Alignment.centerLeft,
+                expandedCrossAxisAlignment: CrossAxisAlignment.start,
+                title: Text(l.text('Technical details')),
+                children: [
+                  if (d != null)
+                    Text(
+                      '${d.displayName}  •  USB ${usbId(d.vendorId, d.productId)}$knownId',
+                    ),
+                  if (!serial.isEmpty)
+                    Text(
+                      AppStrings.of(context).text('Serial {0}{1}', [
+                        serial.serial,
+                        serial.fromMetadata
+                            ? AppStrings.of(
+                                context,
+                              ).text(' (from frame metadata)')
+                            : '',
+                      ]),
+                    ),
+                  Text(
+                    AppStrings.of(context).text(
+                      'Enhance {0}  •  sharp {1}%{2}  •  anti-sky {3}  •  shader {4}',
+                      [
+                        c.enhanceMode.name.toUpperCase(),
+                        (c.enhanceStrength * 100).round(),
+                        c.enhanceMode == EnhanceMode.bird
+                            ? '  •  DDE ${(c.ddeStrength * 100).round()}%'
+                            : '',
+                        c.plateauHe
+                            ? AppStrings.of(context).text('on')
+                            : AppStrings.of(context).text('off'),
+                        c.enhanceProgram != null
+                            ? AppStrings.of(context).text('ready')
+                            : AppStrings.of(context).text('fallback'),
+                      ],
+                    ),
+                  ),
+                  if (c.mode != null)
+                    Text(
+                      AppStrings.of(context).text('Mode {0}', [c.mode!.label]),
+                    ),
+                  if (c.streaming)
+                    Text(
+                      AppStrings.of(
+                        context,
+                      ).text('{0} fps  •  {1} frames  •  {2} undecodable', [
+                        c.fps.toStringAsFixed(1),
+                        c.framesReceived,
+                        c.undecodableFrames,
+                      ]),
+                    ),
+
+                  if (c.lastFrameInfo.isNotEmpty) Text(c.lastFrameInfo),
+                ],
+              ),
               if (c.busy) const LinearProgressIndicator(),
             ],
           ),
@@ -199,7 +238,7 @@ class _ProbePageState extends State<ProbePage> {
       children: <Widget>[
         for (final UvcUsbDevice d in c.devices)
           ListTile(
-            leading: const Icon(Icons.videocam),
+            leading: const Icon(Symbols.videocam_rounded),
             title: Text(d.displayName),
             subtitle: Text(
               'USB ${usbId(d.vendorId, d.productId)}'
@@ -255,6 +294,7 @@ class _ProbePageState extends State<ProbePage> {
                 ),
                 CustomPaint(
                   painter: _OverlayPainter(
+                    night: c.nightUi,
                     width: f.width,
                     height: f.height,
                     stats: c.stats,
@@ -282,13 +322,18 @@ class _ProbePageState extends State<ProbePage> {
         SizedBox(width: 72, child: Text(fmt(s.scaleLow))),
         Expanded(
           child: Container(
-            height: 14,
+            height: 6.5,
             decoration: BoxDecoration(
+              borderRadius: pillRadius,
               gradient: LinearGradient(
                 colors: <Color>[
                   for (int i = 0; i < 256; i += 32)
-                    Color(_abgrToArgb(c.activePalette.rgba[i])),
-                  Color(_abgrToArgb(c.activePalette.rgba[255])),
+                    BirdUiTokens.of(
+                      context,
+                    ).paletteInk(Color(_abgrToArgb(c.activePalette.rgba[i]))),
+                  BirdUiTokens.of(
+                    context,
+                  ).paletteInk(Color(_abgrToArgb(c.activePalette.rgba[255]))),
                 ],
               ),
             ),
@@ -308,23 +353,42 @@ class _ProbePageState extends State<ProbePage> {
   Widget _readouts() {
     final FrameStats? s = c.stats;
     if (s == null) return const SizedBox.shrink();
-    String t(double? v) =>
-        v == null || c.coldPreview ? '–' : (v.isNaN ? 'NaN' : '${v.toStringAsFixed(1)} °C');
+    String t(double? v) => v == null || c.coldPreview
+        ? '–'
+        : (v.isNaN ? 'NaN' : '${v.toStringAsFixed(1)} °C');
     Widget cell(String label, String value, String sub) => Expanded(
-      child: Column(
-        children: <Widget>[
-          Text(label, style: const TextStyle(fontSize: 12)),
-          Text(
-            value,
-            style: const TextStyle(fontSize: 18, fontWeight: FontWeight.w600),
+      child: Container(
+        padding: const EdgeInsets.symmetric(vertical: 10, horizontal: 4),
+        decoration: BoxDecoration(
+          color: BirdUiTokens.of(context).well,
+          borderRadius: tileRadius,
+        ),
+        child: FittedBox(
+          fit: BoxFit.scaleDown,
+          child: Column(
+            children: <Widget>[
+              Text(label, style: const TextStyle(fontSize: 12)),
+              Text(
+                value,
+                style: const TextStyle(
+                  fontSize: 18,
+                  fontFeatures: digits,
+                  fontWeight: FontWeight.w600,
+                ),
+              ),
+              Text(
+                sub,
+                style: const TextStyle(fontSize: 11, fontFeatures: digits),
+              ),
+            ],
           ),
-          Text(sub, style: const TextStyle(fontSize: 11)),
-        ],
+        ),
       ),
     );
     return Column(
       children: <Widget>[
         Row(
+          spacing: 4,
           children: <Widget>[
             cell(
               AppStrings.of(context).text('Centre'),
@@ -363,7 +427,7 @@ class _ProbePageState extends State<ProbePage> {
           ),
           style: TextStyle(
             fontSize: 12,
-            color: s.nanCount > 0 ? Colors.orange : null,
+            color: s.nanCount > 0 ? BirdUiTokens.of(context).accent : null,
           ),
         ),
       ],
@@ -428,7 +492,9 @@ class _ProbePageState extends State<ProbePage> {
               c.setDisplaySource(v.first),
         ),
         const SizedBox(height: 8),
-        Row(
+        Wrap(
+          spacing: 8,
+          crossAxisAlignment: WrapCrossAlignment.center,
           children: <Widget>[
             Text("${AppStrings.of(context).text('Palette')}  "),
             DropdownButton<Palette>(
@@ -444,7 +510,6 @@ class _ProbePageState extends State<ProbePage> {
                 if (p != null) c.setPalette(p);
               },
             ),
-            const Spacer(),
             Text(
               AppStrings.of(
                 context,
@@ -519,7 +584,7 @@ class _ProbePageState extends State<ProbePage> {
         ),
         OutlinedButton.icon(
           onPressed: c.rotate,
-          icon: const Icon(Icons.rotate_90_degrees_cw),
+          icon: const Icon(Symbols.rotate_90_degrees_cw_rounded),
           label: Text(
             AppStrings.of(context).text('Rotate ({0}°)', [c.quarterTurns * 90]),
           ),
@@ -636,6 +701,7 @@ class _ProbePageState extends State<ProbePage> {
 
 class _OverlayPainter extends CustomPainter {
   _OverlayPainter({
+    required this.night,
     required this.width,
     required this.height,
     required this.stats,
@@ -643,6 +709,7 @@ class _OverlayPainter extends CustomPainter {
     required this.quarterTurns,
   });
 
+  final bool night;
   final int width;
   final int height;
   final FrameStats? stats;
@@ -666,7 +733,8 @@ class _OverlayPainter extends CustomPainter {
       ..style = PaintingStyle.stroke
       ..strokeWidth = 1.5;
 
-    void cross(Offset o, Color color, String label) {
+    void cross(Offset o, Color normal, String label) {
+      final color = night ? const Color(0xffd32f2f) : normal;
       stroke.color = Colors.black54;
       stroke.strokeWidth = 3;
       canvas.drawLine(o - const Offset(8, 0), o + const Offset(8, 0), stroke);
@@ -682,12 +750,16 @@ class _OverlayPainter extends CustomPainter {
             color: color,
             fontSize: 12,
             fontWeight: FontWeight.w600,
+            fontFeatures: digits,
             shadows: const <Shadow>[Shadow(blurRadius: 3)],
           ),
         ),
         textDirection: TextDirection.ltr,
       )..layout();
-      tp.paint(canvas, o + const Offset(6, 4));
+      tp.paint(
+        canvas,
+        temperatureLabelOrigin(size, o, tp.size, reach: 8, inset: 5),
+      );
     }
 
     String t(double v) => v.isNaN ? '' : '${v.toStringAsFixed(1)}°';
