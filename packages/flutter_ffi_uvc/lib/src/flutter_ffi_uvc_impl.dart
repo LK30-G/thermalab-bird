@@ -24,7 +24,7 @@ class _PreviewRequest {
 }
 
 /// Package implementation of [UvcCamera]. Construct through `UvcCamera()`.
-class FfiUvcCamera implements UvcCamera, Finalizable {
+class FfiUvcCamera implements UvcCamera, UvcUsbReset, Finalizable {
   FfiUvcCamera();
   static const MethodChannel _textureChannel = MethodChannel(
     'flutter_ffi_uvc/texture',
@@ -637,6 +637,21 @@ class FfiUvcCamera implements UvcCamera, Finalizable {
         .whereType<Map<Object?, Object?>>()
         .map(UvcUsbDevice.fromMap)
         .toList();
+  }
+
+  @override
+  Future<bool> resetUsbDevice(int deviceId) async {
+    if (!Platform.isAndroid || _disposed || _deviceHolder(deviceId) != null) {
+      return false;
+    }
+    try {
+      return await _usbChannel.invokeMethod<bool>('resetUsbDevice', {
+            'deviceId': deviceId,
+          }) ??
+          false;
+    } on MissingPluginException {
+      return false;
+    }
   }
 
   @override

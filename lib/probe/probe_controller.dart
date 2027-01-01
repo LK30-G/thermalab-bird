@@ -117,6 +117,8 @@ class FrameStats {
   final double scaleHigh;
 }
 
+enum _UsbStart { started, failed, retryable }
+
 class ProbeController extends ChangeNotifier {
   static const Duration defaultStallTimeout = Duration(seconds: 2);
   static const Duration defaultCalibrationTimeout = Duration(seconds: 6);
@@ -130,6 +132,8 @@ class ProbeController extends ChangeNotifier {
     DateTime Function()? now,
     Duration Function()? monotonic,
     this.decodePixels = _decodePixels,
+    this.backgroundReleaseDelay = const Duration(seconds: 3),
+    this.usbResetDelay = const Duration(milliseconds: 400),
     Duration stallTimeout = defaultStallTimeout,
     Duration calibrationTimeout = defaultCalibrationTimeout,
     Duration rawModeDelay = const Duration(milliseconds: 500),
@@ -188,12 +192,18 @@ class ProbeController extends ChangeNotifier {
         'USB ${event.type.name}: ${event.device.displayName} '
         '(${usbId(event.device.vendorId, event.device.productId)})',
       );
+      // Reset can generate its own detach/attach pair. Its rescan owns both.
+      if (_pendingReset != null) return;
       if (event.type == UvcDeviceEventType.detached &&
           event.device.deviceId == device?.deviceId) {
-        unawaited(disconnect(keepLog: true));
+        unawaited(_disconnect(keepLog: true));
         refreshDevices();
       } else if (event.type == UvcDeviceEventType.attached && !streaming) {
-        unawaited(autoConnect());
+        // A slow re-enumeration can arrive after the reset rescan. Allow
+        // opening the returned device, but never chain resets via broadcasts.
+        final previous = _lastReset;
+        final retry = previous != null && _sameModel(previous, event.device);
+        unawaited(_scanAndConnect(2, allowReset: !retry));
       } else {
         refreshDevices();
       }
@@ -208,12 +218,16 @@ class ProbeController extends ChangeNotifier {
           (!classified.isWarmupTransient &&
               ++_consecutiveStreamErrors >= maxConsecutiveStreamErrors)) {
         log('Fatal stream error, disconnecting: ${e.message}');
-        unawaited(disconnect(keepLog: true, finalStatus: 'Camera stream lost'));
+        unawaited(
+          _disconnect(keepLog: true, finalStatus: 'Camera stream lost'),
+        );
       }
     });
   }
 
   final DateTime Function() _now;
+  final Duration backgroundReleaseDelay;
+  final Duration usbResetDelay;
   final Duration _stallTimeout;
   final Duration _calibrationTimeout;
   final Duration _rawModeDelay;
@@ -287,13 +301,22 @@ class ProbeController extends ChangeNotifier {
   bool _pollingPaused = false;
   bool get pollingPaused => _pollingPaused;
   bool _background = false;
+  Timer? _bgReleaseTimer;
+  bool _releasedForBackground = false;
+  bool _manuallyDisconnected = false;
+  Future<UvcUsbDevice?>? _pendingReset;
+  UvcUsbDevice? _lastReset;
   bool _skipGap = false;
 
   void updateLifecycle(ui.AppLifecycleState? state, {required bool active}) {
     if (_disposed) return;
     if (state == ui.AppLifecycleState.resumed && _background) {
       _background = false;
-      if (streaming && device != null) unawaited(_checkResumedUsb(_connectGen));
+      if (_releasedForBackground) {
+        unawaited(_resumeReleasedUsb(_connectGen));
+      } else if (streaming && device != null) {
+        unawaited(_checkResumedUsb(_connectGen));
+      }
     }
     if (state == ui.AppLifecycleState.hidden ||
         state == ui.AppLifecycleState.paused) {
@@ -301,8 +324,11 @@ class ProbeController extends ChangeNotifier {
     }
     final pause = _background && !active;
     if (pause == pollingPaused) return;
+    _bgReleaseTimer?.cancel();
+    _bgReleaseTimer = null;
     _pollingPaused = pause;
     if (pause) {
+      _bgReleaseTimer = Timer(backgroundReleaseDelay, _releaseIdleUsb);
       _interruptColdPreview();
       _pollTimer?.cancel();
       _pollTimer = null;
@@ -318,6 +344,46 @@ class ProbeController extends ChangeNotifier {
     }
   }
 
+  Future<void> _releaseIdleUsb() async {
+    _bgReleaseTimer = null;
+    if (_disposed ||
+        !_background ||
+        !pollingPaused ||
+        _releasedForBackground ||
+        _manuallyDisconnected) {
+      return;
+    }
+    if (!streaming &&
+        !busy &&
+        !_previewStarted &&
+        _pendingStart == null &&
+        _camera.openedDeviceId == null) {
+      return;
+    }
+
+    _releasedForBackground = true;
+    _usbRetry?.cancel();
+    _connectGen++;
+    busy = false;
+    await _disconnectInternal(
+      keepLog: true,
+      finalStatus: 'Paused in background',
+      preserveSession: true,
+    );
+  }
+
+  Future<void> _resumeReleasedUsb(int gen) async {
+    await _pendingTeardown;
+    // A cancelled open may finish after close and release its own late fd.
+    if (_pendingStart != null) await _pendingStart;
+    if (_pendingReset != null) await _pendingReset;
+    if (!_isCurrent(gen) || _background || !_releasedForBackground) return;
+    status = 'Not connected';
+    await autoConnect();
+    // connect() consumes the flag when a camera is found.
+    if (_isCurrent(gen) && !_background) _releasedForBackground = false;
+  }
+
   // A suspended Android process may miss the detach broadcast.
   Future<void> _checkResumedUsb(int gen) async {
     try {
@@ -328,7 +394,7 @@ class ProbeController extends ChangeNotifier {
           found.any((d) => d.deviceId == device?.deviceId)) {
         return;
       }
-      await disconnect(keepLog: true, finalStatus: 'Camera stream lost');
+      await _disconnect(keepLog: true, finalStatus: 'Camera stream lost');
       if (_isCurrent(gen + 1) && !_background) await autoConnect();
     } catch (error) {
       if (_isCurrent(gen)) log('USB resume check failed: $error');
@@ -1334,15 +1400,29 @@ class ProbeController extends ChangeNotifier {
   void setUsbForeground(bool foreground) {
     _usbForeground = foreground;
     _usbRetry?.cancel();
-    if (foreground && !_disposed && !busy && !streaming && !_scanning) {
+    if (foreground &&
+        !_disposed &&
+        !busy &&
+        !streaming &&
+        !_scanning &&
+        !_manuallyDisconnected &&
+        !_releasedForBackground) {
       _usbRetry = Timer(const Duration(milliseconds: 350), autoConnect);
     }
   }
 
   Future<void> autoConnect() => _scanAndConnect(2);
 
-  Future<void> _scanAndConnect(int retries) async {
-    if (_disposed || !_usbForeground || streaming || busy || _scanning) return;
+  Future<void> _scanAndConnect(int retries, {bool allowReset = true}) async {
+    if (_disposed ||
+        !_usbForeground ||
+        _background ||
+        streaming ||
+        busy ||
+        _scanning) {
+      return;
+    }
+    _manuallyDisconnected = false;
     _usbRetry?.cancel();
     final gen = _connectGen;
     _scanning = true;
@@ -1351,7 +1431,13 @@ class ProbeController extends ChangeNotifier {
     } finally {
       _scanning = false;
     }
-    if (!_isCurrent(gen) || !_usbForeground || streaming || busy) return;
+    if (!_isCurrent(gen) ||
+        !_usbForeground ||
+        _background ||
+        streaming ||
+        busy) {
+      return;
+    }
     final List<UvcUsbDevice> known = devices
         .where(
           (UvcUsbDevice d) =>
@@ -1366,37 +1452,79 @@ class ProbeController extends ChangeNotifier {
     final List<UvcUsbDevice> pick = known.isNotEmpty ? known : devices;
     if (pick.length == 1) {
       log('Auto-connecting to ${pick.first.displayName}');
-      await connect(pick.first);
-      // Do not re-request access after a permission dialog or explicit disconnect.
-      if (!_isCurrent(gen + 1) ||
-          !pick.first.hasPermission ||
-          (status != 'Connect failed' && status != 'Stream did not start')) {
-        return;
-      }
+      await _connect(pick.first, allowReset: allowReset);
+      // Only retry empty scans. connect owns the single hardware retry.
+      return;
     } else if (pick.isNotEmpty) {
       return;
     }
     if (retries > 0 && _usbForeground && !busy && !streaming) {
       _usbRetry = Timer(
         Duration(milliseconds: retries == 2 ? 500 : 1000),
-        () => _scanAndConnect(retries - 1),
+        () => _scanAndConnect(retries - 1, allowReset: allowReset),
       );
     }
   }
 
-  Future<void> connect(UvcUsbDevice target) async {
-    if (_disposed || busy) return;
-    _usbRetry?.cancel();
-    busy = true;
-    final int gen = ++_connectGen;
+  static bool _sameModel(UvcUsbDevice a, UvcUsbDevice b) =>
+      a.vendorId == b.vendorId && a.productId == b.productId;
+
+  static bool _canReset(UvcErrorCode? code, String? message) {
+    if (code == UvcErrorCode.access ||
+        code == UvcErrorCode.interrupted ||
+        code == UvcErrorCode.busy ||
+        code == UvcErrorCode.invalidMode ||
+        code == UvcErrorCode.notSupported) {
+      return false;
+    }
+    return !RegExp(
+      r'permission|access denied|EACCES|EPERM',
+      caseSensitive: false,
+    ).hasMatch(message ?? '');
+  }
+
+  Future<UvcUsbDevice?> _resetAndFind(UvcUsbDevice target, int gen) async {
+    try {
+      final before = await _camera.listUsbDevices();
+      if (!_isCurrent(gen)) return null;
+      if (!before.any(
+        (d) =>
+            d.deviceId == target.deviceId &&
+            _sameModel(d, target) &&
+            d.hasPermission,
+      )) {
+        log('USB reset skipped: original device absent or not authorized');
+        return null;
+      }
+      _lastReset = target;
+      final ok = await _camera.resetUsbDevice(target.deviceId);
+      if (!_isCurrent(gen)) return null;
+      log(
+        'USB reset ${target.deviceId}: ${ok ? "succeeded" : "failed or unavailable"}',
+      );
+      await Future<void>.delayed(usbResetDelay);
+      if (!_isCurrent(gen)) return null;
+      final after = await _camera.listUsbDevices();
+      if (!_isCurrent(gen)) return null;
+      devices = after;
+      final matches = after.where((d) => _sameModel(d, target)).toList();
+      for (final d in matches) {
+        if (d.deviceId == target.deviceId) return d;
+      }
+      // Never guess between multiple cameras of the same model.
+      if (matches.length == 1) return matches.single;
+      log('USB retry stopped: no unique device after reset');
+    } catch (error) {
+      if (_isCurrent(gen)) log('USB reset failed: $error');
+    }
+    return null;
+  }
+
+  Future<_UsbStart> _openPreview(UvcUsbDevice target, int gen) async {
     Completer<void>? starting;
     UvcCamera? opening;
+    var hardwareOperation = false;
     try {
-      await _disconnectInternal(
-        keepLog: true,
-        finalStatus: 'Opening ${target.displayName}…',
-      );
-      if (!_isCurrent(gen)) return;
       device = target;
       final String id = usbId(target.vendorId, target.productId);
       final KnownCamera? known = knownCamera(
@@ -1408,21 +1536,23 @@ class ProbeController extends ChangeNotifier {
       log('Opening $id (${known?.name ?? 'model not in the catalogue'})');
       // Android requires CAMERA before it grants USB access to a UVC device.
       final bool cameraGranted = await _camera.ensureCameraPermission();
-      if (!_isCurrent(gen)) return;
+      if (!_isCurrent(gen)) return _UsbStart.failed;
       log('Camera permission ${cameraGranted ? 'granted' : 'DENIED'}');
       if (!cameraGranted) {
         status = 'Camera permission denied';
-        return;
+        return _UsbStart.failed;
       }
       if (_pendingStart != null) {
         await _pendingStart;
-        if (!_isCurrent(gen)) return;
+        if (!_isCurrent(gen)) return _UsbStart.failed;
       }
       opening = _camera;
       starting = Completer<void>();
       _pendingStart = starting.future;
-      await _camera.openUsbDevice(target.deviceId);
-      if (!_isCurrent(gen)) return;
+      hardwareOperation = true;
+      await opening.openUsbDevice(target.deviceId);
+      hardwareOperation = false;
+      if (!_isCurrent(gen)) return _UsbStart.failed;
       log('USB device opened');
 
       modes = _camera.supportedModes();
@@ -1436,11 +1566,12 @@ class ProbeController extends ChangeNotifier {
       if (choice == null) {
         status = 'Camera not supported';
         log('No supported stream layout among the offered modes');
-        return;
+        return _UsbStart.failed;
       }
       mode = modes[choice.modeIndex];
       family = choice.family;
       log('Protocol ${family.name}: ${choice.reason}');
+      final previous = settings;
       if (family == CameraFamily.tiny1c) {
         // The module corrects itself; nothing to wait for.
         settings = settings.copyWith(revision: HardwareRevision.v1);
@@ -1469,19 +1600,25 @@ class ProbeController extends ChangeNotifier {
         }
         cameraName = known?.name ?? 'Xtherm thermal camera';
       }
+      if (_manualRevision) {
+        _revisionPending = false;
+        settings = settings.copyWith(revision: previous.revision);
+      }
+      if (_manualShutterSource) {
+        settings = settings.copyWith(shutterSource: previous.shutterSource);
+      }
       log('Starting ${mode!.label}');
       _streamErrorClassifier.resetForConnect(
         requiresRawMode: family == CameraFamily.xtherm,
       );
-      final UvcPreviewStartResult result = await _camera.startPreview(
+      hardwareOperation = true;
+      final UvcPreviewStartResult result = await opening.startPreview(
         mode!,
         policy: UvcPreviewPolicy.sequenceOnly,
         timeout: const Duration(seconds: 6),
       );
-      if (!_isCurrent(gen)) return;
-      starting.complete();
-      _pendingStart = null;
-      starting = null;
+      if (!_isCurrent(gen)) return _UsbStart.failed;
+      hardwareOperation = false;
       log(
         'Preview start: success=${result.success} '
         'frames=${result.validFrameCount} errors=${result.errorCount} '
@@ -1490,13 +1627,78 @@ class ProbeController extends ChangeNotifier {
       if (!result.success) {
         _streamErrorClassifier.reset();
         status = 'Stream did not start';
-        return;
+        return _canReset(result.errorCode, result.lastError)
+            ? _UsbStart.retryable
+            : _UsbStart.failed;
       }
       _previewStarted = true;
+      return _UsbStart.started;
+    } catch (error) {
+      if (!_isCurrent(gen)) return _UsbStart.failed;
+      status = 'Connect failed';
+      log('Connect failed: $error');
+      if (!hardwareOperation ||
+          (error is PlatformException && error.code != 'open_failed') ||
+          !_canReset(error is UvcException ? error.code : null, '$error')) {
+        return _UsbStart.failed;
+      }
+      return _UsbStart.retryable;
+    } finally {
+      if (starting != null) {
+        if (!_previewStarted && identical(opening, _camera)) {
+          await _teardownHardware();
+        }
+        starting.complete();
+        if (identical(_pendingStart, starting.future)) _pendingStart = null;
+      }
+    }
+  }
+
+  Future<void> connect(UvcUsbDevice target) =>
+      _connect(target, allowReset: true);
+
+  Future<void> _connect(UvcUsbDevice target, {required bool allowReset}) async {
+    if (_disposed || busy) return;
+    _usbRetry?.cancel();
+    _manuallyDisconnected = false;
+    if (pollingPaused) {
+      _bgReleaseTimer ??= Timer(backgroundReleaseDelay, _releaseIdleUsb);
+    }
+    final preserve =
+        _releasedForBackground &&
+        device?.deviceId == target.deviceId &&
+        _sameModel(device!, target);
+    _releasedForBackground = false;
+    busy = true;
+    final int gen = ++_connectGen;
+    try {
+      await _disconnectInternal(
+        keepLog: true,
+        finalStatus: 'Opening ${target.displayName}…',
+        preserveSession: preserve,
+      );
+      if (_pendingReset != null) await _pendingReset;
+      if (!_isCurrent(gen)) return;
+      final session = _camera;
+      var outcome = await _openPreview(target, gen);
+      if (!_isCurrent(gen)) return;
+      // A timed-out session can still own the original fd. Leave it isolated.
+      if (allowReset &&
+          outcome == _UsbStart.retryable &&
+          identical(session, _camera)) {
+        final recovery = _pendingReset = _resetAndFind(target, gen);
+        final retry = await recovery.whenComplete(() => _pendingReset = null);
+        if (!_isCurrent(gen) || retry == null) return;
+        log('Retrying USB open once for ${retry.deviceId}');
+        outcome = await _openPreview(retry, gen);
+        if (!_isCurrent(gen)) return;
+        if (outcome != _UsbStart.started) log('USB retry failed: $status');
+      }
+      if (outcome != _UsbStart.started) return;
+      _lastReset = null;
       _exposureResume = null;
-      _connectedFor
-        ..reset()
-        ..start();
+      if (!coldPreview) _connectedFor.reset();
+      _connectedFor.start();
       _startPolling();
       await _loadCalibration();
       if (!_isCurrent(gen)) return;
@@ -1527,11 +1729,6 @@ class ProbeController extends ChangeNotifier {
       status = 'Connect failed';
       log('Connect failed: $e');
     } finally {
-      if (starting != null) {
-        if (identical(opening, _camera)) await _teardownHardware();
-        starting.complete();
-        if (identical(_pendingStart, starting.future)) _pendingStart = null;
-      }
       if (_isCurrent(gen)) {
         busy = false;
         notifyListeners();
@@ -1642,7 +1839,7 @@ class ProbeController extends ChangeNotifier {
   Future<void> reconnect() async {
     if (_disposed) return;
     final UvcUsbDevice? target = device;
-    final closing = disconnect(keepLog: true);
+    final closing = _disconnect(keepLog: true);
     final gen = _connectGen;
     await closing;
     if (!_isCurrent(gen)) return;
@@ -1668,9 +1865,18 @@ class ProbeController extends ChangeNotifier {
   Future<void> disconnect({
     bool keepLog = false,
     String finalStatus = 'Not connected',
+  }) {
+    _manuallyDisconnected = true;
+    return _disconnect(keepLog: keepLog, finalStatus: finalStatus);
+  }
+
+  Future<void> _disconnect({
+    required bool keepLog,
+    String finalStatus = 'Not connected',
   }) async {
     if (_disposed) return;
     _usbRetry?.cancel();
+    _releasedForBackground = false;
     _connectGen++;
     busy = false;
     await _disconnectInternal(keepLog: keepLog, finalStatus: finalStatus);
@@ -1709,9 +1915,11 @@ class ProbeController extends ChangeNotifier {
       _ownsCamera = true;
       _camera = cameraFactory();
       _listenToCamera();
-      status = e is TimeoutException
-          ? 'USB stop timed out. Reconnect camera'
-          : 'USB close failed. Reconnect camera';
+      if (!_releasedForBackground) {
+        status = e is TimeoutException
+            ? 'USB stop timed out. Reconnect camera'
+            : 'USB close failed. Reconnect camera';
+      }
       log('USB $stage isolated old session: $e');
     }
   }
@@ -1719,6 +1927,7 @@ class ProbeController extends ChangeNotifier {
   Future<void> _disconnectInternal({
     required bool keepLog,
     required String finalStatus,
+    bool preserveSession = false,
   }) async {
     _pollTimer?.cancel();
     _pollTimer = null;
@@ -1730,9 +1939,15 @@ class ProbeController extends ChangeNotifier {
     _shutterHoldToken = 0;
     _v1ReadyAt = null;
     _shutterReleased.stop();
-    _coldGuard.reset();
-    _coldRecovery = null;
-    _coldHeld = 0;
+    if (preserveSession) {
+      _interruptColdPreview();
+    } else {
+      _coldGuard.reset();
+      _coldRecovery = null;
+      _coldHeld = 0;
+      _manualRevision = false;
+      _manualShutterSource = false;
+    }
     _lastStatsFrame = 0;
     _ticksAtLastStats = frameTick.value;
     _renderDirty = false;
@@ -1754,8 +1969,6 @@ class ProbeController extends ChangeNotifier {
     frame = null;
     _correctionAttempted = false;
     _revisionPending = false;
-    _manualRevision = false;
-    _manualShutterSource = false;
     _metadataFallbackTriggered = false;
     knownModel = null;
     hotMarker = null;
@@ -3407,6 +3620,7 @@ class ProbeController extends ChangeNotifier {
     _disposed = true;
     _resumeCalibration?.complete();
     _resumeCalibration = null;
+    _bgReleaseTimer?.cancel();
     rawCapture.dispose();
     _usbRetry?.cancel();
     _connectGen++;
