@@ -32,18 +32,54 @@ void main() {
     expect(guard.active, isFalse);
   });
 
-  test('alternating cold phases keep high frames without a stale view', () {
-    expect(push(1687), ColdAction.relative);
-    for (int i = 0; i < 40; i++) {
-      expect(push(9448), ColdAction.relative);
-      expect(push(9568), ColdAction.relative);
-      expect(push(1740), ColdAction.hold);
-      expect(push(1664), ColdAction.hold);
+  test('only a missing initial high can hold, for at most 160 ms', () {
+    for (int i = 0; i < 4; i++) {
+      expect(push(1687), ColdAction.hold);
     }
-    expect(push(1688), ColdAction.hold);
-    expect(push(1640), ColdAction.relative);
-    expect(push(1660), ColdAction.relative);
+    expect(push(1687), ColdAction.relative);
+    expect(guard.highPhase, isFalse);
+    expect(push(9448), ColdAction.relative);
+    for (int i = 0; i < 8; i++) {
+      expect(push(1740), ColdAction.recover);
+    }
+    guard.resetTemporal();
     expect(guard.active, isTrue);
+    expect(push(1740), ColdAction.hold);
+  });
+
+  test('cold sky follows jumps even inside the old neutral band', () {
+    expect(push(8077), ColdAction.normal);
+    expect(push(400), ColdAction.recover);
+    for (int i = 0; i < 40; i++) {
+      expect(push(8077), ColdAction.relative);
+      expect(guard.highPhase, isTrue);
+      expect(push(400), ColdAction.recover);
+      expect(guard.active, isTrue);
+    }
+    expect(push(8100, raw: 9918), ColdAction.relative);
+    expect(push(4200, raw: 9918), ColdAction.recover);
+    expect(push(7800, raw: 9918), ColdAction.relative);
+    expect(guard.highPhase, isTrue);
+  });
+
+  test('ongoing jumps in the neutral band cannot count as settled', () {
+    push(9500);
+    push(1500);
+    for (int i = 0; i < 40; i++) {
+      expect(push(8000, raw: 9916), ColdAction.relative);
+      expect(push(4000, raw: 9916), ColdAction.recover);
+    }
+    expect(guard.active, isTrue);
+  });
+
+  test('jump threshold is strict and excludes invalid shutter samples', () {
+    expect(push(7600), ColdAction.normal);
+    expect(push(4100), ColdAction.normal);
+    expect(push(8000, shutter: 3601), ColdAction.normal);
+    expect(push(4100), ColdAction.normal);
+    expect(push(8000), ColdAction.relative);
+    expect(push(400, shutter: 2399), ColdAction.relative);
+    expect(push(400), ColdAction.hold);
   });
 
   test(
@@ -57,7 +93,8 @@ void main() {
         expect(push(4500, raw: 9916), ColdAction.relative);
       }
       push(9613, raw: 9921);
-      for (int i = 0; i < 14; i++) {
+      expect(push(4500, raw: 9916), ColdAction.recover);
+      for (int i = 1; i < 14; i++) {
         expect(push(4500, raw: 9916), ColdAction.relative);
       }
       expect(push(4500, raw: 9916), ColdAction.shutter);
@@ -154,6 +191,6 @@ void main() {
     push(9700);
     guard.reset();
     expect(push(4600, raw: 9900), ColdAction.normal);
-    expect(push(1660), ColdAction.relative);
+    expect(push(1660), ColdAction.hold);
   });
 }

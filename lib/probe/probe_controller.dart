@@ -30,6 +30,7 @@ import '../t2s/temperature_model.dart';
 import '../t2s/tiny1c_commands.dart';
 import 'probe_diagnostics.dart';
 import 't2_cold_guard.dart';
+import 't2_cold_recoverer.dart';
 
 /// USB IDs of cameras known to be T2S+ V2 units.
 final Set<String> kKnownV2UsbIds = <String>{
@@ -302,6 +303,7 @@ class ProbeController extends ChangeNotifier {
     if (pause == pollingPaused) return;
     _pollingPaused = pause;
     if (pause) {
+      _interruptColdPreview();
       _pollTimer?.cancel();
       _pollTimer = null;
       _invalidateRender();
@@ -702,6 +704,15 @@ class ProbeController extends ChangeNotifier {
   ui.Image? paletteLutImage;
   final PlateauEqualizer _plateau = PlateauEqualizer();
   final _coldGuard = T2ColdGuard();
+  T2ColdRecoverer? _coldRecovery;
+  double? _coldLoOff, _coldHiOff;
+
+  void _interruptColdPreview() {
+    _coldGuard.resetTemporal();
+    _coldRecovery?.resetTemporal();
+    _heldColdFrame = false;
+  }
+
   bool get coldShutterFailed => _coldGuard.shutterFailed;
   bool get coldPreview => _coldGuard.active;
   int _coldHeld = 0;
@@ -710,7 +721,7 @@ class ProbeController extends ChangeNotifier {
   Duration? _exposureTime, _exposureResume;
   void _resetExposure() {
     _exposureTime = null;
-
+    _coldLoOff = _coldHiOff = null;
     _plateau.reset();
     _meter.reset();
     _lastToneCurve = null;
@@ -1235,7 +1246,8 @@ class ProbeController extends ChangeNotifier {
     if (f == null || counts == null || t == null || s == null) return;
     final bool showTemp =
         !coldPreview && displaySource == DisplaySource.temperature;
-    final Uint16List shown = displaySource == DisplaySource.rawCounts
+    final Uint16List shown =
+        !coldPreview && displaySource == DisplaySource.rawCounts
         ? f.counts
         : counts;
     if (_holdShutter ||
@@ -1719,6 +1731,7 @@ class ProbeController extends ChangeNotifier {
     _v1ReadyAt = null;
     _shutterReleased.stop();
     _coldGuard.reset();
+    _coldRecovery = null;
     _coldHeld = 0;
     _lastStatsFrame = 0;
     _ticksAtLastStats = frameTick.value;
@@ -1801,12 +1814,13 @@ class ProbeController extends ChangeNotifier {
     final gen = _connectGen;
     final failed = coldShutterFailed;
     final sent = await _coldGuard.tryShutter(
-      _connectedFor.elapsed,
+      _elapsed,
       () => sendCommand(T2sCommand.shutter, 'shutter'),
       () => _isCurrent(gen) && streaming,
     );
     if (!_isCurrent(gen) || !streaming) return;
     if (sent) {
+      _interruptColdPreview();
       _resetExposure();
       if (startup) {
         _v1ReadyAt = _elapsed + const Duration(milliseconds: 1200);
@@ -2451,7 +2465,7 @@ class ProbeController extends ChangeNotifier {
         ? 'publication'
         : null;
     if (stage == null) return;
-    // Alternating low frames cannot grant unlimited grace to a stuck decoder.
+    // Only the bounded wait for an initial high grants publication grace.
     if (stage == 'publication' &&
         _heldColdFrame &&
         now - (_published ?? _grace) < _stallTimeout + T2ColdGuard.maxHold) {
@@ -2542,6 +2556,7 @@ class ProbeController extends ChangeNotifier {
     // interruption, and otherwise integrate the actual time between frames.
     if (_decoded != null &&
         now - _decoded! >= const Duration(milliseconds: 500)) {
+      _interruptColdPreview();
       _resetExposure();
     }
     _decoded = now;
@@ -2549,21 +2564,32 @@ class ProbeController extends ChangeNotifier {
     if (_coldGuard.sending) return;
     if (_v1ReadyAt != null && now < _v1ReadyAt!) return;
     _v1ReadyAt = null;
-    if (!_acceptColdFrame(decoded)) {
-      _heldColdFrame = true;
-      return;
+    final action = _coldAction(decoded);
+    _heldColdFrame = action == ColdAction.hold;
+    if (_heldColdFrame || action == ColdAction.shutter) return;
+    // Keep frame and both RAW exporters on the untouched sensor snapshot.
+    Uint16List? preview;
+    if (coldPreview) {
+      final recovery = _coldRecovery ??= T2ColdRecoverer();
+      if (action == ColdAction.recover) {
+        preview = recovery.low(decoded.counts, previous: frame?.counts);
+      } else if (_coldGuard.highPhase) {
+        preview = recovery.high(decoded.counts);
+      } else {
+        preview = recovery.unpaired(decoded.counts);
+      }
     }
     final firstSerial =
         resolvedSerial.isEmpty &&
         (decoded.meta?.serialNumber.isNotEmpty ?? false);
     frame = decoded;
     if (firstSerial) unawaited(_loadCalibration());
-    _process(decoded);
+    _process(decoded, preview);
   }
 
   // Decide before replacing frame/table/stats, so a held frame is coherent
   // even if the user changes palette or takes a snapshot between UVC polls.
-  bool _acceptColdFrame(T2sFrame f) {
+  ColdAction _coldAction(T2sFrame f) {
     final meta = f.meta;
     final wasCold = coldPreview;
     if (meta == null ||
@@ -2575,20 +2601,23 @@ class ProbeController extends ChangeNotifier {
         settings.range != MeasurementRange.normal) {
       if (wasCold) {
         _coldGuard.reset();
+        _coldRecovery = null;
+        _resetExposure();
         _overlayChanged();
       }
-      return true;
+      return ColdAction.normal;
     }
     if (!wasCold &&
         (meta.fpaRaw < T2ColdGuard.coldStart ||
             meta.shutterRaw < 2400 ||
             meta.shutterRaw > 3600)) {
-      return true;
+      _coldGuard.resetTemporal();
+      return ColdAction.normal;
     }
     if (wasCold &&
         _shutterReleased.isRunning &&
         _shutterReleased.elapsed < const Duration(milliseconds: 800)) {
-      return false;
+      return ColdAction.shutter;
     }
     // Approximate the whole-scene mean on a strided grid, never a single
     // pixel (a moving bird must not switch the phase).
@@ -2602,10 +2631,12 @@ class ProbeController extends ChangeNotifier {
       fpaRaw: meta.fpaRaw,
       shutterRaw: meta.shutterRaw,
       mean: mean,
-      now: _connectedFor.elapsed,
+      fpaAverage: meta.fpaAverage,
+      now: _elapsed,
       allowShutter: _correctionAttempted && autoShutter && !busy,
     );
     if (coldPreview != wasCold) {
+      if (!coldPreview) _coldRecovery = null;
       _resetExposure();
       _hotTarget = _coldTarget = null;
       hotMarker = coldMarker = null;
@@ -2621,15 +2652,11 @@ class ProbeController extends ChangeNotifier {
         'shutter=${meta.shutterRaw} mean=${mean.round()} action=${action.name}',
       );
     }
-    if (action == ColdAction.hold) {
-      _coldHeld++;
-      return false;
+    if (action == ColdAction.hold) _coldHeld++;
+    if (action == ColdAction.shutter && autoShutter && !busy) {
+      unawaited(triggerShutter());
     }
-    if (action == ColdAction.shutter) {
-      if (autoShutter && !busy) unawaited(triggerShutter());
-      return false;
-    }
-    return true;
+    return action;
   }
 
   /// Count-to-°C table for a frame: the radiometric model for Xtherm
@@ -2691,7 +2718,7 @@ class ProbeController extends ChangeNotifier {
 
     final usePlateau = plateauHe && !relative && !unsettled && !suspended;
     final (lowCount, highCount) = relative
-        ? (_percentile(histogram, n, .005), _percentile(histogram, n, .995))
+        ? (_percentile(histogram, n, .02), _percentile(histogram, n, .995))
         : _meter.measure(
             shown,
             f.width,
@@ -2723,15 +2750,21 @@ class ProbeController extends ChangeNotifier {
     if (low > high) (low, high) = (high, low);
     final double rawSpan = high - low;
     if (relative) {
-      // Never pass a cold phase through the folded part of the temperature
-      // curve. Centre on the scene, reject outliers and cap noise gain.
-      final mid = _percentile(histogram, n, .5);
-      final half = math.max(
-        80.0,
-        math.max(mid - lowCount, highCount - mid).toDouble(),
-      );
-      low = mid - half;
-      high = mid + half;
+      // Follow shifts in DC immediately, but integrate the contrast limits
+      // relative to that anchor so clipped sky cannot pump the exposure.
+      final anchor = (_percentile(histogram, n, .35) +
+              _percentile(histogram, n, .50) +
+              _percentile(histogram, n, .65) +
+              _percentile(histogram, n, .80)) / 4;
+      final lo = lowCount - anchor, hi = highCount - anchor;
+      final prevLo = _coldLoOff ?? lo, prevHi = _coldHiOff ?? hi;
+      _coldLoOff = prevLo + .06 * (lo - prevLo);
+      _coldHiOff = prevHi + .06 * (hi - prevHi);
+      low = anchor + _coldLoOff!;
+      high = anchor + _coldHiOff!;
+      final padding = math.max(0.0, (120 - (high - low)) / 2);
+      low -= padding;
+      high += padding;
     } else if (showTemp && fixedScale && fixedMax > fixedMin) {
       low = fixedMin;
       high = fixedMax;
@@ -2786,7 +2819,7 @@ class ProbeController extends ChangeNotifier {
     return !unsettled && !suspended;
   }
 
-  void _process(T2sFrame f) {
+  void _process(T2sFrame f, Uint16List? preview) {
     // While the shutter is closed the picture shows only the shutter; keep
     // the last image on screen like commercial cameras do.
     if (_holdShutter ||
@@ -2825,7 +2858,7 @@ class ProbeController extends ChangeNotifier {
             out: _processedScratch,
             level: anchorToModel ? t.shutterLevel : null,
           )
-        : f.counts;
+        : preview ?? f.counts;
     // Calibration retains samples across awaits. Copy before in-place shading.
     _preFlatCounts = _collectingFlatField ? Uint16List.fromList(counts) : null;
     if (useFlatField) {
@@ -2885,7 +2918,9 @@ class ProbeController extends ChangeNotifier {
     final double std = math.sqrt(math.max(0, sumSq / n - mean * mean));
 
     if (valid == 0) minC = maxC = counts.first;
-    final shown = displaySource == DisplaySource.rawCounts ? f.counts : counts;
+    final shown = !relative && displaySource == DisplaySource.rawCounts
+        ? f.counts
+        : counts;
     final ready = _meterDisplay(f, shown, t, showTemp);
     final low = scaleLow, high = scaleHigh;
     final toneCurve = _lastToneCurve;

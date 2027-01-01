@@ -312,7 +312,7 @@ void main() {
     expect(c.stats!.centerCount, 5700);
   });
 
-  testWidgets('cold V1 holds phase, suppresses readings and recovers', (
+  testWidgets('cold V1 publishes both phases, preserves RAW and suppresses readings', (
     tester,
   ) async {
     final c = controller(tester);
@@ -324,20 +324,28 @@ void main() {
     await tester.pump();
     await tester.pump(ms(80));
     expect(c.coldPreview, isTrue);
+    expect(c.frame, isNull);
+    camera.publishT2(2, 8077);
+    await tester.pump(ms(40));
     expect(c.stats!.centerTemp, isNaN);
     expect(c.temperatureAt(0, 0), isNull);
     expect(c.temperatureGrid(), isNull);
-    expect(c.scaleLow, 1741 - 80);
-    expect(c.scaleHigh, 1741 + 80);
+    expect(c.scaleLow, 8192 - 60);
+    expect(c.scaleHigh, 8192 + 60);
     expect(c.frame!.counts.first, 16000);
     expect(await c.calibrateFlatField(), 'Cold preview · temperatures paused');
-    camera.publishT2(2, 9613);
-    await tester.pump(ms(40));
     final good = c.frame;
-    expect(c.stats!.centerCount, 9613);
-    camera.publishT2(3, 1741);
+    final tick = c.frameTick.value;
+    expect(c.stats!.centerCount, 8192);
+    camera.publishT2(3, 400);
+    final original = Uint8List.fromList(camera.raw!.bytes);
     await tester.pump(ms(40));
-    expect(c.frame, same(good));
+    expect(c.frame, isNot(same(good)));
+    expect(c.frameTick.value, greaterThan(tick));
+    expect(c.frame!.counts[100], 400);
+    expect(c.frame!.rawBytes, original);
+    expect(c.processedCounts![100], 8192);
+    expect(c.stats!.centerTemp, isNaN);
     expect(c.framesReceived, 3);
     await tester.pump(ms(50));
     await opening;
@@ -355,6 +363,79 @@ void main() {
     expect(c.temperatureGrid(), isNotNull);
     expect(c.scaleLow, c.fixedMin);
     expect(c.scaleHigh, c.fixedMax);
+  });
+
+  testWidgets('cold metering smooths span and retires stale high references', (
+    tester,
+  ) async {
+    final c = controller(tester)..autoShutter = false;
+    addTearDown(c.dispose);
+    void publish(int seq, int span) {
+      camera.publishT2(seq, 9000);
+      final words = ByteData.sublistView(camera.raw!.bytes);
+      for (int i = 0; i < 1000; i++) {
+        words.setUint16(2 * i, 9000 + span, Endian.little);
+      }
+    }
+
+    publish(1, 400);
+    final opening = c.connect(device(1, v1: true));
+    await tester.pump();
+    await tester.pump(ms(210));
+    await opening;
+    expect(c.scaleHigh - c.scaleLow, 400);
+    publish(2, 800);
+    await tester.pump(ms(40));
+    expect(c.scaleHigh - c.scaleLow, 424);
+    await tester.pump(ms(480));
+    camera.publishT2(3, 1500);
+    await tester.pump(ms(40));
+    expect(c.frame!.counts[2000], 9000);
+    publish(4, 800);
+    await tester.pump(ms(40));
+    expect(c.scaleHigh - c.scaleLow, 800);
+    c.updateLifecycle(ui.AppLifecycleState.paused, active: false);
+    camera.publishT2(5, 1500);
+    c.updateLifecycle(ui.AppLifecycleState.resumed, active: false);
+    await tester.pump(ms(40));
+    expect(c.frame!.counts[2000], 9000);
+    expect(c.coldPreview, isTrue);
+  });
+
+  test('both RAW formats preserve every byte of a recovered low frame', () async {
+    final dir = await Directory.systemTemp.createTemp('cold-raw');
+    final raw = RawCapture(directory: () async => dir);
+    final c = ProbeController(
+      camera: camera,
+      rawCapture: raw,
+      rawModeDelay: Duration.zero,
+      settleDelay: ms(80),
+      decodePixels: (_, _, _) async => newImage(),
+    )..autoShutter = false;
+    try {
+      camera.publishT2(1, 9300);
+      await c.connect(device(1, v1: true));
+      for (final sequence in [false, true]) {
+        expect(c.startRaw(sequence: sequence), isTrue);
+        final received = c.framesReceived;
+        camera.publishT2(sequence ? 3 : 2, sequence ? 1600 : 1500);
+        final original = Uint8List.fromList(camera.raw!.bytes);
+        while (c.framesReceived == received && raw.accepting) {
+          await Future<void>.delayed(ms(10));
+        }
+        await raw.stop();
+        expect(c.coldPreview, isTrue);
+        expect(c.processedCounts![100], 8192);
+        expect(c.frame!.rawBytes, original);
+        final frames = await RawCapture.read(File(raw.last!.path));
+        expect(frames.single.bytes, original);
+      }
+    } finally {
+      await c.disconnect();
+      c.dispose();
+      await raw.stop();
+      await dir.delete(recursive: true);
+    }
   });
 
   testWidgets('same VID/PID on V2 does not engage the cold guard', (
@@ -754,7 +835,7 @@ void main() {
     expect(c.image, same(current));
   });
 
-  testWidgets('alternating intentional holds cannot mask a broken renderer', (
+  testWidgets('recovered low frames cannot mask a broken renderer', (
     tester,
   ) async {
     var fail = false;
@@ -771,7 +852,8 @@ void main() {
     for (int seq = 3; seq <= 58; seq++) {
       camera.publishT2(seq, seq.isOdd ? 9500 : 1700);
       await tester.pump(ms(40));
-      if (seq == 52) expect(c.streamStalled, isFalse);
+      if (seq == 51) expect(c.streamStalled, isFalse);
+      if (seq == 52) expect(c.streamStalled, isTrue);
     }
     expect(c.coldPreview, isTrue);
     expect(c.streamStalled, isTrue);
